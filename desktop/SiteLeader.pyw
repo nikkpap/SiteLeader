@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2305,6 +2305,21 @@ def _status_html(t):
     return f'<font color="{STATUS_COLOR[s]}"><b>{STATUS_LABEL[s]}</b></font>'
 
 
+def _sched_rows(p, c):
+    si = sched_info(p, c) if p["tasks"] else None
+    if not si:
+        return []
+    v = f"{si['start']:%d/%m/%Y} – {si['finish']:%d/%m/%Y}"
+    if si["done"]:
+        v += f"  ·  ολοκληρώθηκε {si['forecast']:%d/%m/%Y}"
+    elif si["delay"]:
+        v += f"  ·  εκτίμηση λήξης {si['forecast']:%d/%m/%Y} (+{si['delay']} ημ.)"
+    rows = [("Χρονοδιάγραμμα", v)]
+    if si.get("title"):
+        rows.append(("Πηγή χρονοδιαγράμματος", " ".join(si["title"].split())))
+    return rows
+
+
 def build_full_pdf(path, store, p, opts):
     from reportlab.platypus import Spacer, PageBreak, KeepTogether, Table
     k = PdfKit()
@@ -2322,7 +2337,8 @@ def build_full_pdf(path, store, p, opts):
     story.append(k.info_table([("Τοποθεσία", p.get("location")), ("Κύριος έργου", p.get("client")),
                                ("Ανάδοχος", p.get("contractor")), ("Υπεύθυνος", p.get("manager")),
                                ("Μέτρηση ημερών", DAY_MODES[c.mode] +
-                                (f" – {len(c.stops)} ημέρες διακοπής εξαιρούνται" if c.stops else ""))]))
+                                (f" – {len(c.stops)} ημέρες διακοπής εξαιρούνται" if c.stops else ""))] +
+                              _sched_rows(p, c)))
     story.append(Spacer(1, 4 * mm))
     pct = c.overall(tasks)
     cnt = c.status_counts(tasks)
@@ -2749,11 +2765,497 @@ def excel_export(path, p):
     for r in [["Έργο", p["name"]], ["Συνολική πρόοδος %", round(c.overall(p["tasks"]), 2)],
               ["Προγρ. σήμερα %", round(sc["planned"], 2) if sc else None],
               ["Καθυστέρηση (ημ.)", sc["delay"] if sc else None],
+              ["Λήξη χρονοδιαγράμματος", (sched_info(p, c) or {}).get("finish")],
+              ["Εκτίμηση λήξης", (sched_info(p, c) or {}).get("forecast")],
               ["Ημερομηνία", dt.date.today()], ["Πρόγραμμα", f"{APP_NAME} v{APP_VERSION} – {CREDIT}"]]:
         ws5.append(r)
     ws5.column_dimensions["A"].width = 22
     ws5.column_dimensions["B"].width = 40
     wb.save(path)
+
+
+# ════════════════════════════════════════════════════════════════════
+#  9b. ΧΡΟΝΟΔΙΑΓΡΑΜΜΑ MS PROJECT (.mpp / .xml / .mpx / Primavera …)
+#      .xml (MSPDI) διαβάζεται κατευθείαν · .mpp κ.ά. μέσω MPXJ (Java):
+#      τα πάντα κατεβαίνουν μόνα τους την 1η φορά (pip mpxj+JPype1, Java runtime).
+# ════════════════════════════════════════════════════════════════════
+MSP_EXT = ("mpp", "mpt", "mpx", "xml", "xer", "pmxml", "pp", "pod", "gan", "planner", "sdef", "cdpx", "fts", "prx")
+MSP_FILTER = ("Χρονοδιάγραμμα (" + " ".join(f"*.{e} *.{e.upper()}" for e in MSP_EXT) +
+              ");;MS Project (*.mpp *.xml *.mpx);;Όλα τα αρχεία (*.*)")
+
+_MSP_HELPER = r'''
+import sys
+import mpxj, jpype
+jpype.startJVM(convertStrings=True)
+try:
+    from org.mpxj.reader import UniversalProjectReader
+    from org.mpxj.mspdi import MSPDIWriter
+except Exception:
+    from net.sf.mpxj.reader import UniversalProjectReader
+    from net.sf.mpxj.mspdi import MSPDIWriter
+p = UniversalProjectReader().read(sys.argv[1])
+if p is None:
+    sys.stderr.write("UNSUPPORTED")
+    sys.exit(3)
+MSPDIWriter().write(p, sys.argv[2])
+'''
+
+
+def _msp_dt(s):
+    try:
+        return dt.datetime.fromisoformat(str(s)[:19]).date() if s else None
+    except Exception:
+        return parse_date(s)
+
+
+def _xml_dur_min(s):
+    import re
+    m = re.match(r"-?PT(\d+(?:\.\d+)?)H(\d+(?:\.\d+)?)M(\d+(?:\.\d+)?)S", s or "")
+    return float(m.group(1)) * 60 + float(m.group(2)) + float(m.group(3)) / 60 if m else 0.0
+
+
+def msp_parse_xml(path):
+    """MS Project XML (MSPDI) → dict με εργασίες, ημερομηνίες, ημερολόγιο."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != "Project":
+        raise ValueError("NOT_MSPDI")
+    ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+
+    def g(el, name):
+        x = el.find(ns + name)
+        return (x.text or "").strip() if x is not None and x.text else ""
+
+    mpd = float(g(root, "MinutesPerDay") or 480) or 480
+    out = {"title": g(root, "Title") or g(root, "Name") or os.path.splitext(os.path.basename(path))[0],
+           "start": _msp_dt(g(root, "StartDate")), "finish": _msp_dt(g(root, "FinishDate")),
+           "status": _msp_dt(g(root, "StatusDate")), "sat": None, "sun": None, "holidays": [], "tasks": []}
+    cals = {g(c, "UID"): c for c in root.iter(ns + "Calendar")}
+
+    def week(cal, depth=0):
+        sat = sun = None
+        for wd in cal.iter(ns + "WeekDay"):
+            if wd.find(ns + "TimePeriod") is not None:
+                continue
+            t, w = g(wd, "DayType"), g(wd, "DayWorking")
+            if t == "1":
+                sun = w == "1"
+            elif t == "7":
+                sat = w == "1"
+        base = cals.get(g(cal, "BaseCalendarUID"))
+        if (sat is None or sun is None) and base is not None and depth < 5:
+            bs, bu = week(base, depth + 1)
+            sat = bs if sat is None else sat
+            sun = bu if sun is None else sun
+        return sat, sun
+
+    cal = cals.get(g(root, "CalendarUID"))
+    if cal is not None:
+        out["sat"], out["sun"] = week(cal)
+        for ex in cal.iter(ns + "Exception"):
+            if g(ex, "DayWorking") == "0":
+                tp = ex.find(ns + "TimePeriod")
+                if tp is not None:
+                    d1, d2 = _msp_dt(g(tp, "FromDate")), _msp_dt(g(tp, "ToDate"))
+                    if d1 and d2 and (d2 - d1).days < 40:
+                        while d1 <= d2:
+                            out["holidays"].append((d1, g(ex, "Name")))
+                            d1 += dt.timedelta(days=1)
+    stack = []
+    rows = []
+    for t in root.iter(ns + "Task"):
+        uid = g(t, "UID")
+        if not uid or g(t, "IsNull") == "1":
+            continue
+        rows.append((int(g(t, "ID") or 0), t))
+    rows.sort(key=lambda x: x[0])
+    for _, t in rows:
+        lvl = int(g(t, "OutlineLevel") or 0)
+        while stack and stack[-1][0] >= lvl:
+            stack.pop()
+        uid = g(t, "UID")
+        d = {"uid": uid, "id": g(t, "ID"), "wbs": g(t, "WBS") or g(t, "OutlineNumber"),
+             "name": " ".join(g(t, "Name").split()), "level": lvl,
+             "summary": g(t, "Summary") == "1", "milestone": g(t, "Milestone") == "1",
+             "start": _msp_dt(g(t, "Start")), "finish": _msp_dt(g(t, "Finish")),
+             "days": round(_xml_dur_min(g(t, "Duration")) / mpd, 2),
+             "pct": int(float(g(t, "PercentComplete") or 0)),
+             "act_start": _msp_dt(g(t, "ActualStart")), "act_finish": _msp_dt(g(t, "ActualFinish")),
+             "preds": [g(pl, "PredecessorUID") for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
+             "parents": [s[1] for s in stack], "notes": g(t, "Notes")}
+        out["tasks"].append(d)
+        stack.append((lvl, uid))
+    return out
+
+
+def _java_major(java):
+    try:
+        r = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=30,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        import re
+        m = re.search(r'version "(\d+)(?:\.(\d+))?', r.stderr + r.stdout)
+        if not m:
+            return 0
+        a = int(m.group(1))
+        return int(m.group(2) or 0) if a == 1 else a
+    except Exception:
+        return 0
+
+
+def _java_home_of(java):
+    try:
+        r = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True, timeout=30,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        for ln in (r.stderr + r.stdout).splitlines():
+            if "java.home =" in ln:
+                return ln.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return os.path.dirname(os.path.dirname(os.path.realpath(java)))
+
+
+def msp_java_home():
+    """Java ≥ 11 που υπάρχει ήδη (δικό μας ή του συστήματος) – αλλιώς None."""
+    exe = "java.exe" if os.name == "nt" else "java"
+    own = os.path.join(local_dir(), "java")
+    if os.path.isdir(own):
+        for r, _d, files in os.walk(own):
+            if exe in files and os.path.basename(r) == "bin":
+                return os.path.dirname(r)
+    cands = []
+    if os.environ.get("JAVA_HOME"):
+        cands.append(os.path.join(os.environ["JAVA_HOME"], "bin", exe))
+    w = shutil.which("java")
+    if w:
+        cands.append(w)
+    for j in cands:
+        if os.path.isfile(j) and _java_major(j) >= 11:
+            return _java_home_of(j)
+    return None
+
+
+def msp_download_java(cb=None):
+    """Κατεβάζει φορητό Java (Eclipse Temurin JRE 21, ~45 MB) στον φάκελο της εφαρμογής – μία φορά."""
+    import platform
+    import tarfile
+    import zipfile
+    osn = {"nt": "windows"}.get(os.name) or ("mac" if sys.platform == "darwin" else "linux")
+    mach = platform.machine().lower()
+    arch = "aarch64" if mach in ("arm64", "aarch64") else ("arm" if mach.startswith("arm") else "x64")
+    urls = [f"https://api.adoptium.net/v3/binary/latest/21/ga/{osn}/{arch}/jre/hotspot/normal/eclipse?project=jdk"]
+    try:
+        rel = http_json("https://api.github.com/repos/adoptium/temurin21-binaries/releases/latest")
+        key = f"jre_{arch}_{osn}_hotspot"
+        for a in rel.get("assets", []):
+            n = a.get("name", "")
+            if key in n and (n.endswith(".zip") or n.endswith(".tar.gz")):
+                urls.append(a["browser_download_url"])
+    except Exception:
+        pass
+    dest = os.path.join(local_dir(), "java")
+    tmp = os.path.join(local_dir(), "java_download.tmp")
+    last = None
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    b = r.read(1 << 16)
+                    if not b:
+                        break
+                    fh.write(b)
+                    got += len(b)
+                    if cb:
+                        cb(f"Κατέβασμα Java… {got / 1e6:.0f}" + (f" / {total / 1e6:.0f} MB" if total else " MB"),
+                           int(got * 100 / total) if total else None)
+            if cb:
+                cb("Αποσυμπίεση Java…", None)
+            shutil.rmtree(dest, ignore_errors=True)
+            os.makedirs(dest, exist_ok=True)
+            if zipfile.is_zipfile(tmp):
+                with zipfile.ZipFile(tmp) as z:
+                    z.extractall(dest)
+            else:
+                with tarfile.open(tmp) as z:
+                    z.extractall(dest)
+            os.remove(tmp)
+            if os.name != "nt":
+                for r_, _d, files in os.walk(dest):
+                    if os.path.basename(r_) == "bin":
+                        for f in files:
+                            os.chmod(os.path.join(r_, f), 0o755)
+            h = msp_java_home()
+            if h:
+                return h
+        except Exception as ex:
+            last = ex
+    raise RuntimeError(f"Δεν κατέβηκε το Java ({last}). Ελέγξτε τη σύνδεση internet.")
+
+
+def _py_console():
+    py = sys.executable
+    if os.name == "nt" and os.path.basename(py).lower() == "pythonw.exe":
+        c = os.path.join(os.path.dirname(py), "python.exe")
+        if os.path.isfile(c):
+            py = c
+    return py
+
+
+def msp_convert(path, cb=None):
+    """Οποιοδήποτε χρονοδιάγραμμα → MS Project XML (μέσω MPXJ). Επιστρέφει τη διαδρομή του XML."""
+    importlib.invalidate_caches()
+    if importlib.util.find_spec("mpxj") is None or importlib.util.find_spec("jpype") is None:
+        if cb:
+            cb("Εγκατάσταση αναγνώστη MS Project (μία φορά, 1–2 λεπτά)…", None)
+        if not _pip_install(["mpxj", "JPype1"]):
+            raise RuntimeError("Δεν εγκαταστάθηκε το πακέτο «mpxj». Χρειάζεται internet.")
+        try:
+            site.addsitedir(site.getusersitepackages())
+        except Exception:
+            pass
+    home = msp_java_home()
+    if not home:
+        if cb:
+            cb("Κατέβασμα Java (μία φορά, ~45 MB)…", 0)
+        home = msp_download_java(cb)
+    if cb:
+        cb("Ανάγνωση χρονοδιαγράμματος…", None)
+    import tempfile
+    tdir = tempfile.mkdtemp(prefix="siteleader_msp_")
+    out = os.path.join(tdir, "schedule.xml")
+    env = dict(os.environ, JAVA_HOME=home)
+    env["PATH"] = os.path.join(home, "bin") + os.pathsep + env.get("PATH", "")
+    r = subprocess.run([_py_console(), "-c", _MSP_HELPER, os.path.abspath(path), out], capture_output=True, text=True,
+                       cwd=tdir, env=env, timeout=300, creationflags=0x08000000 if os.name == "nt" else 0)
+    if r.returncode == 3:
+        raise RuntimeError("Η μορφή του αρχείου δεν αναγνωρίστηκε.")
+    if r.returncode != 0 or not os.path.isfile(out):
+        err = [ln for ln in (r.stderr or "").splitlines() if ln.strip() and "Log4j" not in ln]
+        if any("password" in ln.lower() for ln in err):
+            raise RuntimeError("Το αρχείο έχει κωδικό. Ανοίξτε το στο MS Project και αποθηκεύστε το χωρίς κωδικό.")
+        raise RuntimeError("Σφάλμα ανάγνωσης:\n" + "\n".join(err[-6:]))
+    return out
+
+
+def msp_read(path, cb=None):
+    """Διαβάζει .mpp/.xml/.mpx/.xer… → dict χρονοδιαγράμματος."""
+    if path.lower().endswith(".xml"):
+        try:
+            return msp_parse_xml(path)
+        except ValueError:
+            pass
+    xmlp = msp_convert(path, cb)
+    try:
+        return msp_parse_xml(xmlp)
+    finally:
+        shutil.rmtree(os.path.dirname(xmlp), ignore_errors=True)
+
+
+def msp_day_mode(s):
+    if s.get("sat") is None and s.get("sun") is None:
+        return None
+    if s.get("sun"):
+        return 0
+    return 1 if s.get("sat") else 2
+
+
+def msp_leaves(s, milestones=False):
+    return [t for t in s["tasks"] if t["level"] >= 1 and not t["summary"] and t["start"] and t["finish"]
+            and t["name"] and (milestones or not (t["milestone"] or t["days"] == 0))]
+
+
+def _anc_short(name):
+    import re
+    m = re.search(r"\(([^()]{3,})\)\s*$", name or "")
+    return m.group(1).strip() if m else name
+
+
+def msp_unit_names(s, leaves):
+    """Ομάδα (γονικό summary) κάθε εργασίας → όνομα θεμελίου/ζώνης, μοναδικό."""
+    by = {t["uid"]: t for t in s["tasks"]}
+    chains = {}
+    for t in leaves:
+        ch = tuple(u for u in t["parents"] if u in by and by[u]["level"] >= 1)
+        chains[ch] = [by[u]["name"] for u in ch]
+    depth = {k: 1 for k in chains}
+
+    def label(k):
+        names = chains[k]
+        if not names:
+            return "Γενικά"
+        n = depth[k]
+        parts = names[-n:]
+        return " › ".join([_anc_short(x) for x in parts[:-1]] + [parts[-1]])
+
+    for _ in range(8):
+        seen = {}
+        for k in chains:
+            seen.setdefault(label(k), []).append(k)
+        clash = [ks for ks in seen.values() if len(ks) > 1]
+        if not clash:
+            break
+        grew = False
+        for ks in clash:
+            for k in ks:
+                if depth[k] < len(chains[k]):
+                    depth[k] += 1
+                    grew = True
+        if not grew:
+            break
+    return {k: label(k) for k in chains}, {t["uid"]: tuple(u for u in t["parents"] if u in by and by[u]["level"] >= 1)
+                                           for t in leaves}
+
+
+def _lib_tokens(s):
+    return {w[:5] for w in _norm(s).replace("/", " ").replace("&", " ").split() if len(w) >= 4}
+
+
+def msp_lib_match(name, library):
+    tk = _lib_tokens(name)
+    best, score = None, 0.0
+    for x in library:
+        lt = _lib_tokens(x["name"])
+        if not lt:
+            continue
+        sc = len(tk & lt) / len(lt)
+        if sc > score + 1e-9:
+            best, score = x, sc
+    if not best:
+        return None
+    first = _lib_tokens(best["name"].split()[0])
+    return best if score >= 0.66 or (score >= 0.5 and first and first <= tk) else None
+
+
+def msp_weights(leaves, mode="dur"):
+    if mode != "dur":
+        return {t["uid"]: 5 for t in leaves}
+    ds = {t["uid"]: max(t["days"] or 0, 0.5) for t in leaves}
+    mx = max(ds.values() or [1])
+    return {u: max(1, min(10, int(round(10 * d / mx)))) for u, d in ds.items()}
+
+
+def msp_apply(p, s, opts, library=()):
+    """Περνά το χρονοδιάγραμμα s στο έργο p.
+    opts: update(bool), weights('dur'|'equal'), units('groups'|'one'), skip(set uid), unit_names{key:name},
+          progress(bool), day_mode(bool), file, mtime"""
+    upd = bool(opts.get("update"))
+    leaves = [t for t in msp_leaves(s) if t["uid"] not in opts.get("skip", set())]
+    if not leaves:
+        raise ValueError("Δεν βρέθηκαν εργασίες με ημερομηνίες στο χρονοδιάγραμμα.")
+    if not upd:
+        if p.get("_placeholder") or not p.get("name") or p["name"] == "Νέο έργο":
+            p["name"] = " ".join((s.get("title") or "Έργο").split())
+        p.pop("_placeholder", None)
+    dm = msp_day_mode(s)
+    if dm is not None and opts.get("day_mode", True):
+        p["day_mode"] = dm
+    mode = int(p.get("day_mode", 0))
+    names, keyof = msp_unit_names(s, leaves)
+    names.update(opts.get("unit_names") or {})
+    one = opts.get("units") == "one"
+    unit_by_name = {u["name"]: u["id"] for u in p["units"]}
+    if not upd:
+        empty = [u for u in p["units"] if not any(t.get("unit") == u["id"] for t in p["tasks"])]
+        p["units"] = [u for u in p["units"] if u not in empty]
+        unit_by_name = {u["name"]: u["id"] for u in p["units"]}
+
+    def unit_id(name):
+        if name not in unit_by_name:
+            u = {"id": new_id(), "name": name}
+            p["units"].append(u)
+            unit_by_name[name] = u["id"]
+        return unit_by_name[name]
+
+    one_name = " ".join((s.get("title") or "Χρονοδιάγραμμα").split())[:60] if one else ""
+    weights = msp_weights(leaves, opts.get("weights", "dur"))
+    existing = {t.get("msp_uid"): t for t in p["tasks"] if t.get("msp_uid")} if upd else {}
+    by_uid, added, updated, moved = {}, 0, 0, 0
+    for L in leaves:
+        ps, pe = L["start"], L["finish"]
+        t = existing.get(L["uid"])
+        uname = one_name or names.get(keyof[L["uid"]], "Γενικά")
+        if t is None:
+            t = {"id": new_id(), "msp_uid": L["uid"], "name": L["name"], "weight": weights[L["uid"]],
+                 "unit": unit_id(uname)}
+            lib = msp_lib_match(L["name"], library)
+            if lib:
+                t["category"] = lib.get("category", "")
+                t["uom"] = lib.get("uom", "")
+                t["checklist"] = [{"text": c, "done": False} for c in lib.get("checklist", [])]
+            migrate_task(t, p)
+            p["tasks"].append(t)
+            added += 1
+        else:
+            if t.get("plan_start") != ps.isoformat() or t.get("plan_end") != pe.isoformat():
+                moved += 1
+            t["name"] = L["name"]
+            updated += 1
+        t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
+        t["wbs"] = L.get("wbs", "")
+        if opts.get("progress", True) and L["pct"] > 0 and not t.get("start"):
+            t["start"] = (L["act_start"] or ps).isoformat()
+            if L["pct"] >= 100:
+                t["end"] = (L["act_finish"] or pe).isoformat()
+                t["progress"] = 100
+            else:
+                t["progress"] = min(99, L["pct"])
+        by_uid[L["uid"]] = t
+    leaf_of = {}
+    by = {x["uid"]: x for x in s["tasks"]}
+    for L in leaves:
+        for a in L["parents"]:
+            leaf_of.setdefault(a, []).append(L["uid"])
+    for L in leaves:
+        deps = []
+        for u in L["preds"]:
+            for v in ([u] if u in by_uid else leaf_of.get(u, []) if by.get(u, {}).get("summary") else []):
+                if v in by_uid and by_uid[v]["id"] not in deps and v != L["uid"]:
+                    deps.append(by_uid[v]["id"])
+        by_uid[L["uid"]]["deps"] = deps
+    order = {L["uid"]: i for i, L in enumerate(leaves)}
+    p["tasks"].sort(key=lambda t: (0, order[t["msp_uid"]]) if t.get("msp_uid") in order else (1, 0))
+    known = {L["uid"] for L in msp_leaves(s, True)}
+    gone = sum(1 for t in p["tasks"] if t.get("msp_uid") and t["msp_uid"] not in known)
+    used = {t.get("unit") for t in p["tasks"]}
+    if len(p["units"]) > 1:
+        p["units"] = [u for u in p["units"] if u["id"] in used] or p["units"][:1]
+    if not p["units"]:
+        p["units"] = [{"id": new_id(), "name": "Γενικά"}]
+    hol = [d for d, _n in s.get("holidays", [])]
+    p["schedule"] = {"title": s.get("title", ""), "start": (s.get("start") or min(L["start"] for L in leaves)).isoformat(),
+                     "finish": (s.get("finish") or max(L["finish"] for L in leaves)).isoformat(),
+                     "status": s["status"].isoformat() if s.get("status") else "",
+                     "file": opts.get("file", ""), "mtime": opts.get("mtime", 0),
+                     "imported": dt.datetime.now().isoformat(timespec="seconds"), "tasks": len(leaves),
+                     "holidays": [d.isoformat() for d in hol][:400]}
+    return {"added": added, "updated": updated, "moved": moved, "gone": gone, "units": len(p["units"]),
+            "tasks": len(leaves), "day_mode": mode}
+
+
+def sched_info(p, c=None):
+    """Αρχή/λήξη χρονοδιαγράμματος + εκτίμηση λήξης βάσει καθυστέρησης."""
+    c = c or Calc(p)
+    s = p.get("schedule") or {}
+    pl = [t for t in p["tasks"] if t.get("plan_start") and t.get("plan_end")]
+    ps = parse_date(s.get("start")) or (min(parse_date(t["plan_start"]) for t in pl) if pl else None)
+    pe = parse_date(s.get("finish")) or (max(parse_date(t["plan_end"]) for t in pl) if pl else None)
+    if not pe:
+        return None
+    sc = c.schedule(p["tasks"])
+    delay = sc["delay"] if sc else 0
+    done = p["tasks"] and all(t.get("end") for t in p["tasks"])
+    fc = pe
+    if done:
+        fc = max(parse_date(t["end"]) for t in p["tasks"])
+    elif delay:
+        fc = add_work_days(next_work(pe + dt.timedelta(days=1), c.mode), delay, c.mode)
+    today = c.today
+    left = count_days(today, pe, c.mode) if today <= pe else -count_days(pe + dt.timedelta(days=1), today, c.mode)
+    return {"start": ps, "finish": pe, "forecast": fc, "delay": delay, "left": left, "done": bool(done),
+            "title": s.get("title", ""), "file": s.get("file", ""), "imported": s.get("imported", "")}
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -4442,10 +4944,22 @@ class TodayPanel(QWidget):
             u = w.update_info
             return ("upd", f"🆕 <b>Νέα έκδοση v{u['version']}</b> είναι διαθέσιμη. Η ενημέρωση γίνεται με ένα κλικ "
                            "(τα δεδομένα σας μένουν ως έχουν).", "⬇ Ενημέρωση τώρα", w.do_update)
+        sch = p.get("schedule") or {}
+        f = sch.get("file")
+        if f and not w.readonly:
+            try:
+                mt = os.path.getmtime(f) if os.path.isfile(f) else 0
+            except Exception:
+                mt = 0
+            if mt > float(sch.get("mtime") or 0) + 2:
+                return (f"msp{int(mt)}", f"📅 Το χρονοδιάγραμμα <b>{_h(os.path.basename(f))}</b> άλλαξε. "
+                                         "Να περάσουν οι νέες ημερομηνίες; (η πρόοδος που έχετε γράψει μένει)",
+                        "🔄 Ενημέρωση χρονοδιαγράμματος", lambda: w.import_msp(f, True))
         if not p["tasks"]:
             if p.get("_placeholder") or len(p["units"]) <= 1:
                 return ("wiz", "👋 <b>Καλωσήρθες!</b> Ο οδηγός σε βάζει σε λειτουργία σε 1 λεπτό: "
-                               "όνομα έργου → πόσα θεμέλια → ποιες εργασίες → πότε ξεκινάτε.",
+                               "όνομα έργου → πόσα θεμέλια → ποιες εργασίες → πότε ξεκινάτε. "
+                               "Έχεις χρονοδιάγραμμα <b>MS Project</b>; Σύρε το .mpp μέσα στο παράθυρο.",
                         "🧙 Ξεκίνα τον οδηγό", w.new_project)
             return ("tasks", "<b>Βήμα 2:</b> Πρόσθεσε εργασίες στα θεμέλια (π.χ. όλη τη Θεμελίωση).",
                     "➕ Εργασίες σε θεμέλια", lambda: w.multi_add(preselect_cat="Θεμελίωση", unit_id=None))
@@ -4475,6 +4989,19 @@ class TodayPanel(QWidget):
                     "📡 Σύνδεση κινητών", w.settings)
         return ("ok", "✅ <b>Όλα ενημερωμένα.</b> Καλή δουλειά!", "", None)
 
+    @staticmethod
+    def _sched_txt(p, c):
+        si = sched_info(p, c) if p["tasks"] else None
+        if not si:
+            return ""
+        if si["done"]:
+            return f"  ·  🏁 Τέλος {si['forecast']:%d/%m/%Y}"
+        s = f"  ·  📅 Λήξη {si['finish']:%d/%m/%Y}"
+        s += f" (σε {si['left']} ημ.)" if si["left"] >= 0 else f" (πέρασε {-si['left']} ημ.)"
+        if si["delay"]:
+            s += f" → εκτίμηση {si['forecast']:%d/%m/%Y}"
+        return s
+
     def refresh(self):
         w = self.win
         p, c = w.project, w.calc
@@ -4503,7 +5030,7 @@ class TodayPanel(QWidget):
         td = dt.date.today()
         wx = p.get("weather", {}).get(td.isoformat())
         self.h_info.setText(f"{GR_DAYS[td.weekday()]} {td:%d/%m/%Y}" + (f"  ·  {weather_short(wx)}" if wx else "")
-                            + f"  ·  ✔ {k['done']}  ◐ {k['progress']}  ○ {k['todo']} εργασίες")
+                            + f"  ·  ✔ {k['done']}  ◐ {k['progress']}  ○ {k['todo']} εργασίες" + self._sched_txt(p, c))
         sc = c.schedule(p["tasks"])
         if not p["tasks"]:
             self.h_light.setText("⚪ Χωρίς εργασίες")
@@ -4544,6 +5071,143 @@ class TodayPanel(QWidget):
                                                    f"<span style='color:{T['faint']}'>τίποτα ακόμα</span>"))
 
 
+class _ProgSig(QObject):
+    msg = pyqtSignal(str, object)
+
+
+class MspImportDialog(QDialog):
+    """📅 Προεπισκόπηση χρονοδιαγράμματος MS Project πριν την εισαγωγή."""
+
+    def __init__(self, win, s, path, update_default=False):
+        super().__init__(win)
+        from PyQt6.QtWidgets import QRadioButton
+        self.win, self.s, self.path = win, s, path
+        self.setWindowTitle("📅 Εισαγωγή χρονοδιαγράμματος")
+        self.leaves = msp_leaves(s)
+        self.names, self.keyof = msp_unit_names(s, self.leaves)
+        self.over = {}
+        cur = win.project
+        lay = QVBoxLayout(self)
+        dm = msp_day_mode(s)
+        groups = len(set(self.keyof.values()))
+        title = " ".join((s.get("title") or os.path.basename(path)).split())
+        head = QLabel(
+            f"<div style='font-size:17px;font-weight:bold;color:{T['text']}'>📅 {_h(title)}</div>"
+            f"<div style='font-size:14px;color:{T['muted']};margin-top:4px'>"
+            f"Έναρξη <b style='color:{T['text']}'>{fmt_date((s.get('start') or dt.date.today()).isoformat())}</b> → "
+            f"Λήξη <b style='color:{C_ORANGE}'>{fmt_date((s.get('finish') or dt.date.today()).isoformat())}</b>"
+            f"  ·  <b style='color:{T['text']}'>{len(self.leaves)}</b> εργασίες  ·  <b style='color:{T['text']}'>{groups}</b> ομάδες"
+            + (f"  ·  {DAY_MODES[dm]}" if dm is not None else "") + "</div>")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        box = QGroupBox("Πού να μπει;")
+        bl = QVBoxLayout(box)
+        self.r_new = QRadioButton("🆕 Νέο έργο")
+        nm = " ".join(cur["name"].split())
+        self.r_upd = QRadioButton(f"🔄 Ενημέρωση του έργου «{nm[:70]}» – αλλάζουν οι ημερομηνίες, "
+                                  "η πρόοδος που έχετε γράψει μένει")
+        empty = cur.get("_placeholder") and not cur["tasks"]
+        self.r_upd.setVisible(not empty)
+        (self.r_upd if update_default and not empty else self.r_new).setChecked(True)
+        bl.addWidget(self.r_new)
+        bl.addWidget(self.r_upd)
+        lay.addWidget(box)
+        f = QFormLayout()
+        self.cb_w = QComboBox()
+        self.cb_w.addItems(["⚖ Ανάλογα με τη διάρκεια (αυτόματα 1–10)", "Ίδια για όλες (5)"])
+        self.cb_u = QComboBox()
+        self.cb_u.addItems(["🧱 Από τις ομάδες του χρονοδιαγράμματος", "Όλες σε μία ζώνη"])
+        self.ck_prog = QCheckBox("Να περάσει και η % ολοκλήρωσης από το χρονοδιάγραμμα")
+        self.ck_prog.setChecked(True)
+        self.ck_prog.setVisible(any(L["pct"] for L in self.leaves))
+        f.addRow("Βαρύτητα:", self.cb_w)
+        f.addRow("Θεμέλια / ζώνες:", self.cb_u)
+        f.addRow("", self.ck_prog)
+        lay.addLayout(f)
+        hint = QLabel(f"<span style='color:{T['muted']}'>Ξετσεκάρετε ό,τι δεν θέλετε · διπλό κλικ στη «Ζώνη» για μετονομασία "
+                      "(αλλάζει σε όλη την ομάδα)</span>")
+        lay.addWidget(hint)
+        self.tbl = QTableWidget(0, 7)
+        self.tbl.setHorizontalHeaderLabels(["✓", "WBS", "Εργασία", "Ζώνη", "Έναρξη", "Λήξη", "Βαρ."])
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setAlternatingRowColors(True)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        for i, w in ((0, 34), (1, 80), (3, 260), (4, 92), (5, 92), (6, 50)):
+            self.tbl.setColumnWidth(i, w)
+        lay.addWidget(self.tbl, 1)
+        self._fill()
+        self.tbl.itemChanged.connect(self._edited)
+        self.cb_w.currentIndexChanged.connect(self._fill)
+        self.cb_u.currentIndexChanged.connect(self._fill)
+        h = QHBoxLayout()
+        h.addStretch()
+        b = QPushButton("Άκυρο")
+        b.clicked.connect(self.reject)
+        ok = QPushButton("✔ Εισαγωγή")
+        ok.setStyleSheet(BIG_BTN % (C_GREEN, "#1e8449"))
+        ok.setMinimumHeight(42)
+        ok.clicked.connect(self.accept)
+        h.addWidget(b)
+        h.addWidget(ok)
+        lay.addLayout(h)
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1100, int(scr.width() * 0.9)), min(720, int(scr.height() * 0.85)))
+
+    def _fill(self, *_):
+        self.tbl.blockSignals(True)
+        skip = self.skip() if self.tbl.rowCount() else set()
+        w = msp_weights(self.leaves, "dur" if self.cb_w.currentIndex() == 0 else "equal")
+        one = self.cb_u.currentIndex() == 1
+        self.tbl.setRowCount(len(self.leaves))
+        for r, L in enumerate(self.leaves):
+            k = self.keyof[L["uid"]]
+            un = " ".join((self.s.get("title") or "").split())[:60] if one else self.over.get(k, self.names[k])
+            vals = ["", L.get("wbs", ""), L["name"], un, fmt_date(L["start"].isoformat()),
+                    fmt_date(L["finish"].isoformat()), str(w[L["uid"]])]
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if c == 0:
+                    it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setCheckState(Qt.CheckState.Unchecked if L["uid"] in skip else Qt.CheckState.Checked)
+                elif c == 3 and not one:
+                    it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable)
+                    it.setToolTip("Διπλό κλικ για μετονομασία της ζώνης")
+                else:
+                    it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                if c == 2:
+                    it.setToolTip(L["name"])
+                self.tbl.setItem(r, c, it)
+        self.tbl.blockSignals(False)
+
+    def _edited(self, it):
+        if it.column() != 3:
+            return
+        L = self.leaves[it.row()]
+        txt = " ".join(it.text().split())
+        if not txt:
+            self._fill()
+            return
+        self.over[self.keyof[L["uid"]]] = txt
+        self._fill()
+
+    def skip(self):
+        return {self.leaves[r]["uid"] for r in range(self.tbl.rowCount())
+                if self.tbl.item(r, 0) and self.tbl.item(r, 0).checkState() != Qt.CheckState.Checked}
+
+    def opts(self):
+        try:
+            mt = os.path.getmtime(self.path)
+        except Exception:
+            mt = 0
+        return {"update": self.r_upd.isChecked() and self.r_upd.isVisible(),
+                "weights": "dur" if self.cb_w.currentIndex() == 0 else "equal",
+                "units": "one" if self.cb_u.currentIndex() == 1 else "groups",
+                "skip": self.skip(), "unit_names": dict(self.over),
+                "progress": self.ck_prog.isChecked(), "file": os.path.abspath(self.path), "mtime": mt}
+
+
 class NewProjectWizard(QDialog):
     """🧙 Οδηγός νέου έργου – 5 απλές ερωτήσεις, μετά όλα έτοιμα."""
 
@@ -4565,6 +5229,14 @@ class NewProjectWizard(QDialog):
 
         # 1. έργο
         w = QWidget(); f = QFormLayout(w)
+        self.msp = False
+        bm = QPushButton("📅  Έχω ήδη χρονοδιάγραμμα MS Project (.mpp / .xml) – φέρ' το έτοιμο")
+        bm.setStyleSheet(BIG_BTN % (C_GREEN, "#1e8449"))
+        bm.setMinimumHeight(46)
+        bm.setToolTip("Εργασίες, ομάδες/θεμέλια, ημερομηνίες έναρξης-λήξης και εξαρτήσεις περνούν αυτόματα")
+        bm.clicked.connect(lambda: (setattr(self, "msp", True), self.accept()))
+        f.addRow(bm)
+        f.addRow(QLabel(f"<span style='color:{T['muted']}'>— ή φτιάξ' το από την αρχή σε 5 βήματα: —</span>"))
         f.addRow(QLabel("<h2>1. Πώς λέγεται το έργο;</h2>"))
         self.ed_name = QLineEdit(p["name"] if p and not p.get("_placeholder") else "")
         self.ed_name.setPlaceholderText("π.χ. BESS Αμύνταιο II – Θεμέλια")
@@ -4938,6 +5610,12 @@ HELP_HTML = f"""
 <p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>
 <h3>Νέο έργο</h3>
 <p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσα θεμέλια, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>
+<h3>📅 Χρονοδιάγραμμα MS Project</h3>
+<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θεμέλια/ζώνες,
+ημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.
+Βαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει
+<b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.
+(την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>
 <h3>Κινητά & server</h3>
 <ul style="line-height:160%">
 <li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>
@@ -5019,6 +5697,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} – Πρόοδος εργασιών εργοταξίου" +
                             ("   [ΜΟΝΟ ΑΝΑΓΝΩΣΗ]" if self.readonly else ""))
         self.resize(1360, 860)
+        self.setAcceptDrops(True)
         self._build_ui()
         last = self.store.data.get("last_project")
         idx = next((i for i, p in enumerate(self.store.projects) if p["id"] == last), 0)
@@ -5071,6 +5750,8 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
         self._act(tb, "🧙 Νέο έργο", self.new_project, True)
         self._act(tb, "⚙ Στοιχεία έργου", self.edit_project, True)
+        a = self._act(tb, "📅 MS Project", lambda: self.import_msp(), True)
+        a.setToolTip("Εισαγωγή / ενημέρωση χρονοδιαγράμματος από MS Project (.mpp, .xml) – ή σύρετε το αρχείο στο παράθυρο")
         tb.addSeparator()
         self._act(tb, "📓 Γράψε τι έγινε", lambda: self.log_add(), True)
         a = self._act(tb, "↶ Αναίρεση", self.undo, True)
@@ -5103,6 +5784,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Εξαγωγή CSV…", self.export_csv)
         self._act(m, "Πρότυπο Excel για εισαγωγή…", self.excel_template)
         self._act(m, "Εισαγωγή από Excel…", self.import_excel, True)
+        self._act(m, "📅 Εισαγωγή χρονοδιαγράμματος MS Project (.mpp / .xml)…", lambda: self.import_msp(), True)
         m.addSeparator()
         self._act(m, "Εξαγωγή έργου (.json)…", self.export_json)
         self._act(m, "Εισαγωγή έργου (.json)…", self.import_json, True)
@@ -5451,8 +6133,11 @@ class MainWindow(QMainWindow):
         self.calc = c = Calc(p)
         tasks = self.filtered()
         bits = [x for x in (p.get("location"), p.get("client")) if x]
+        si = sched_info(p, c) if p["tasks"] else None
         self.lbl_info.setText(("  ·  ".join(bits) + "  ·  " if bits else "") + DAY_MODES[c.mode] +
-                              (f"  ·  {len(c.stops)} ημ. διακοπής" if c.stops else ""))
+                              (f"  ·  {len(c.stops)} ημ. διακοπής" if c.stops else "") +
+                              (f"  ·  📅 Χρονοδιάγραμμα {si['start']:%d/%m/%Y} – {si['finish']:%d/%m/%Y}" +
+                               (f" (εκτίμηση {si['forecast']:%d/%m/%Y})" if si["delay"] else "") if si else ""))
         self.row_tasks = tasks
         multi = len(p["units"]) > 1
         self.table.setColumnHidden(1, not multi)
@@ -6124,6 +6809,9 @@ class MainWindow(QMainWindow):
         w = NewProjectWizard(self, cur if reuse else None)
         if not w.exec():
             return
+        if w.msp:
+            self.import_msp()
+            return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             if reuse:
@@ -6273,6 +6961,97 @@ class MainWindow(QMainWindow):
             f = f if f.lower().endswith(".xlsx") else f + ".xlsx"
             excel_template(f)
             self.open_file(f)
+
+    # ── 📅 χρονοδιάγραμμα MS Project
+    def dragEnterEvent(self, e):
+        u = [x.toLocalFile() for x in e.mimeData().urls()] if e.mimeData().hasUrls() else []
+        if u and os.path.splitext(u[0])[1].lower().lstrip(".") in MSP_EXT:
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        u = [x.toLocalFile() for x in e.mimeData().urls()]
+        if u:
+            QTimer.singleShot(50, lambda: self.import_msp(u[0]))
+
+    def import_msp(self, path=None, update=False):
+        if self._ro():
+            return
+        if not path:
+            last = (self.project.get("schedule") or {}).get("file", "")
+            start = os.path.dirname(last) if last and os.path.isdir(os.path.dirname(last)) else self._docs("")
+            path, _ = QFileDialog.getOpenFileName(self, "📅 Χρονοδιάγραμμα (MS Project κ.ά.)", start, MSP_FILTER)
+            if not path:
+                return
+        if not os.path.isfile(path):
+            QMessageBox.warning(self, "Χρονοδιάγραμμα", f"Δεν βρέθηκε το αρχείο:\n{path}")
+            return
+        from PyQt6.QtWidgets import QProgressDialog
+        pd = QProgressDialog("Άνοιγμα χρονοδιαγράμματος…", "", 0, 0, self)
+        pd.setCancelButton(None)
+        pd.setWindowTitle("📅 Χρονοδιάγραμμα")
+        pd.setWindowModality(Qt.WindowModality.WindowModal)
+        pd.setMinimumDuration(0)
+        pd.setMinimumWidth(460)
+        pd.show()
+        sig = self._msp_sig = _ProgSig(self)
+
+        def on_msg(m, pct):
+            pd.setLabelText(m)
+            if pct is None:
+                pd.setRange(0, 0)
+            else:
+                pd.setRange(0, 100)
+                pd.setValue(int(pct))
+        sig.msg.connect(on_msg)
+
+        def done(s, ex):
+            pd.close()
+            if ex:
+                QMessageBox.critical(self, "Χρονοδιάγραμμα",
+                                     f"Δεν ήταν δυνατή η ανάγνωση του αρχείου:\n\n{ex}\n\n"
+                                     "Συμβουλή: στο MS Project «Αρχείο → Αποθήκευση ως → XML» και ξαναδοκιμάστε με το .xml.")
+                return
+            self._msp_preview(s, path, update)
+        self._msp_worker = run_bg(self, lambda: msp_read(path, lambda m, pc=None: sig.msg.emit(m, pc)), done)
+
+    def _msp_preview(self, s, path, update=False):
+        cur = self.project
+        if not msp_leaves(s):
+            QMessageBox.warning(self, "Χρονοδιάγραμμα", "Το αρχείο δεν έχει εργασίες με ημερομηνίες.")
+            return
+        upd = update or any(t.get("msp_uid") for t in cur["tasks"])
+        d = MspImportDialog(self, s, path, upd)
+        if not d.exec():
+            return
+        o = d.opts()
+        if o["update"] or (cur.get("_placeholder") and not cur["tasks"]):
+            p = cur
+        else:
+            p = new_project()
+        try:
+            st = msp_apply(p, s, o, self.store.library)
+        except Exception as ex:
+            QMessageBox.critical(self, "Χρονοδιάγραμμα", f"Σφάλμα:\n{ex}")
+            return
+        if p not in self.store.projects:
+            self.store.projects.append(p)
+        self._save()
+        self._fill_projects(self.store.projects.index(p))
+        self.tabs.setCurrentWidget(self.tab_today)
+        si = sched_info(p)
+        msg = [f"✔ {' '.join(p['name'].split())}", "",
+               f"📅 Έναρξη {si['start']:%d/%m/%Y}  →  Λήξη {si['finish']:%d/%m/%Y}" if si else "",
+               f"🧱 {st['units']} θεμέλια / ζώνες  ·  {DAY_MODES[st['day_mode']]}"]
+        if st["added"]:
+            msg.append(f"➕ {st['added']} νέες εργασίες")
+        if st["updated"]:
+            msg.append(f"🔄 {st['updated']} ενημερώθηκαν ({st['moved']} με νέες ημερομηνίες)")
+        if st["gone"]:
+            msg.append(f"⚠ {st['gone']} εργασίες δεν υπάρχουν πια στο χρονοδιάγραμμα (δεν σβήστηκαν – δείτε τις)")
+        msg += ["", "Τώρα πατάτε ▶ / ✔ στα πλακίδια όπως πάντα: η καμπύλη S, η καθυστέρηση και η εκτίμηση λήξης "
+                    "βγαίνουν αυτόματα από το χρονοδιάγραμμα."]
+        QMessageBox.information(self, "📅 Χρονοδιάγραμμα", "\n".join(x for x in msg if x is not None))
+        QTimer.singleShot(400, lambda: self.weather_fetch(True))
 
     def import_excel(self):
         if self._ro():
