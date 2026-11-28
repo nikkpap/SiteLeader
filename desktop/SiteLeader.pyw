@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2862,6 +2862,14 @@ def msp_parse_xml(path):
                         while d1 <= d2:
                             out["holidays"].append((d1, g(ex, "Name")))
                             d1 += dt.timedelta(days=1)
+    res = {g(r, "UID"): g(r, "Name") for r in root.iter(ns + "Resource") if g(r, "Name")}
+    t_res = {}
+    for a in root.iter(ns + "Assignment"):
+        rn = res.get(g(a, "ResourceUID"))
+        if rn:
+            t_res.setdefault(g(a, "TaskUID"), [])
+            if rn not in t_res[g(a, "TaskUID")]:
+                t_res[g(a, "TaskUID")].append(rn)
     stack = []
     rows = []
     for t in root.iter(ns + "Task"):
@@ -2883,7 +2891,11 @@ def msp_parse_xml(path):
              "pct": int(float(g(t, "PercentComplete") or 0)),
              "act_start": _msp_dt(g(t, "ActualStart")), "act_finish": _msp_dt(g(t, "ActualFinish")),
              "preds": [g(pl, "PredecessorUID") for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
-             "parents": [s[1] for s in stack], "notes": g(t, "Notes")}
+             "parents": [s[1] for s in stack], "notes": g(t, "Notes"),
+             "critical": g(t, "Critical") == "1", "res": t_res.get(uid, []), "bl_start": None, "bl_finish": None}
+        for bl in t.findall(ns + "Baseline"):
+            if (g(bl, "Number") or "0") == "0":
+                d["bl_start"], d["bl_finish"] = _msp_dt(g(bl, "Start")), _msp_dt(g(bl, "Finish"))
         out["tasks"].append(d)
         stack.append((lvl, uid))
     return out
@@ -3052,6 +3064,144 @@ def msp_read(path, cb=None):
         return msp_parse_xml(xmlp)
     finally:
         shutil.rmtree(os.path.dirname(xmlp), ignore_errors=True)
+
+
+_MSP_DATES = ("start", "finish", "status")
+_MSP_TDATES = ("start", "finish", "act_start", "act_finish", "bl_start", "bl_finish")
+
+
+def _msp_dump(s):
+    def iso(v):
+        return v.isoformat() if isinstance(v, dt.date) else v
+    out = {k: iso(v) for k, v in s.items() if k not in ("tasks", "holidays")}
+    out["holidays"] = [[iso(d), n] for d, n in s.get("holidays", [])]
+    out["tasks"] = [{k: iso(v) for k, v in t.items()} for t in s["tasks"]]
+    return out
+
+
+def _msp_load(d):
+    s = dict(d)
+    for k in _MSP_DATES:
+        s[k] = parse_date(s.get(k))
+    s["holidays"] = [(parse_date(a), b) for a, b in d.get("holidays", [])]
+    s["tasks"] = []
+    for t in d["tasks"]:
+        t = dict(t)
+        for k in _MSP_TDATES:
+            t[k] = parse_date(t.get(k))
+        t.setdefault("critical", False)
+        t.setdefault("res", [])
+        s["tasks"].append(t)
+    return s
+
+
+def msp_read_cached(path, cb=None):
+    """Όπως msp_read, αλλά κρατά αντίγραφο: το ίδιο αρχείο ανοίγει αμέσως τη 2η φορά."""
+    import hashlib
+    ap = os.path.abspath(path)
+    st = os.stat(ap)
+    key = hashlib.sha1(ap.encode("utf-8")).hexdigest()[:16]
+    cdir = os.path.join(local_dir(), "msp_cache")
+    cf = os.path.join(cdir, key + ".json")
+    sig = [int(st.st_mtime), st.st_size, 2]
+    try:
+        with open(cf, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("sig") == sig:
+            return _msp_load(d["s"])
+    except Exception:
+        pass
+    s = msp_read(ap, cb)
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        with open(cf, "w", encoding="utf-8") as fh:
+            json.dump({"sig": sig, "path": ap, "s": _msp_dump(s)}, fh, ensure_ascii=False)
+    except Exception:
+        pass
+    return s
+
+
+def msp_gantt_pdf(path, s, rows, title="", linked=None):
+    """Gantt σε PDF A3 οριζόντιο (πολλές σελίδες). rows = λίστα εργασιών με τη σειρά που φαίνονται."""
+    import matplotlib
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_pdf import PdfPages
+    import matplotlib.dates as md
+    rows = [t for t in rows if t.get("start") and t.get("finish")]
+    if not rows:
+        raise ValueError("Δεν υπάρχουν εργασίες για εκτύπωση")
+    d0 = min(t["start"] for t in rows) - dt.timedelta(days=2)
+    d1 = max(t["finish"] for t in rows) + dt.timedelta(days=3)
+    per = 42
+    n_pages = (len(rows) + per - 1) // per
+    sat_off, sun_off = s.get("sat") is False, s.get("sun") is not True
+    with PdfPages(path) as pdf:
+        for pg in range(n_pages):
+            chunk = rows[pg * per:(pg + 1) * per]
+            fig = Figure(figsize=(16.54, 11.69))
+            fig.subplots_adjust(left=0.36, right=0.985, top=0.9, bottom=0.06)
+            ax = fig.add_subplot(111)
+            fig.text(0.015, 0.965, " ".join((title or s.get("title") or "").split())[:150], fontsize=13, weight="bold")
+            fig.text(0.015, 0.94, f"{s['start']:%d/%m/%Y} → {s['finish']:%d/%m/%Y}   ·   {len(rows)} γραμμές   ·   "
+                     f"σελίδα {pg + 1}/{n_pages}   ·   {dt.datetime.now():%d/%m/%Y %H:%M}" if s.get("start") and s.get("finish")
+                     else f"σελίδα {pg + 1}/{n_pages}", fontsize=9, color="#555")
+            n = len(chunk)
+            d = d0
+            while d <= d1:
+                if (d.weekday() == 5 and sat_off) or (d.weekday() == 6 and sun_off):
+                    ax.axvspan(md.date2num(d), md.date2num(d + dt.timedelta(days=1)), color="#eef1f5", lw=0)
+                d += dt.timedelta(days=1)
+            from matplotlib.transforms import blended_transform_factory
+            tf = blended_transform_factory(fig.transFigure, ax.transData)
+            for x_, lab, ha in ((0.015, "Εργασία", "left"), (0.262, "Έναρξη – Λήξη", "left"), (0.352, "Διάρκ.", "right")):
+                ax.text(x_, per - 0.2, lab, transform=tf, ha=ha, va="bottom", fontsize=7.5, weight="bold", color="#1e3a5f",
+                        clip_on=False)
+            for i, t in enumerate(chunk):
+                y = per - 1 - i
+                x1, x2 = md.date2num(t["start"]), md.date2num(t["finish"] + dt.timedelta(days=1))
+                ind = "   " * max(0, t["level"] - 1)
+                fw = "bold" if t["summary"] else "normal"
+                txt = f"{ind}{t.get('wbs', '')}  {t['name']}".rstrip()
+                if i % 2 == 0:
+                    ax.axhspan(y - 0.5, y + 0.5, color="#f6f8fb", lw=0, zorder=0)
+                ax.text(0.015, y, (txt[:70] + "…") if len(txt) > 71 else txt, transform=tf,
+                        ha="left", va="center", fontsize=7, weight=fw, color="#222", clip_on=False)
+                ax.text(0.262, y, f"{t['start']:%d/%m/%y} – {t['finish']:%d/%m/%y}", transform=tf,
+                        ha="left", va="center", fontsize=6.6, color="#555", clip_on=False)
+                ax.text(0.352, y, f"{t['days']:g} ημ.", transform=tf, ha="right", va="center", fontsize=6.6,
+                        color="#555", clip_on=False)
+                if t["milestone"] or (not t["summary"] and t["days"] == 0):
+                    ax.scatter([x1], [y], marker="D", s=40, color="#1e3a5f", zorder=3)
+                elif t["summary"]:
+                    ax.barh(y, x2 - x1, left=x1, height=0.22, color="#34495e", zorder=2)
+                    ax.scatter([x1, x2], [y - 0.12, y - 0.12], marker="v", s=18, color="#34495e", zorder=3)
+                else:
+                    col = "#e74c3c" if t.get("critical") else "#2e86de"
+                    ax.barh(y, x2 - x1, left=x1, height=0.55, color=col, alpha=0.85, zorder=2)
+                    pct = (linked or {}).get(t["uid"], t.get("pct", 0)) or 0
+                    if pct:
+                        ax.barh(y, (x2 - x1) * min(100, pct) / 100, left=x1, height=0.22, color="#1e8449", zorder=3)
+                    if t.get("bl_start") and t.get("bl_finish") and (t["bl_start"], t["bl_finish"]) != (t["start"], t["finish"]):
+                        ax.barh(y - 0.38, md.date2num(t["bl_finish"] + dt.timedelta(days=1)) - md.date2num(t["bl_start"]),
+                                left=md.date2num(t["bl_start"]), height=0.12, color="#95a5a6", zorder=2)
+            td = dt.date.today()
+            if d0 <= td <= d1:
+                ax.axvline(md.date2num(td), color="#e74c3c", lw=1.2, ls="--", zorder=4)
+            ax.set_ylim(-0.6, per - 0.4)
+            ax.set_xlim(md.date2num(d0), md.date2num(d1))
+            ax.set_yticks([])
+            span = (d1 - d0).days
+            ax.xaxis.set_major_locator(md.MonthLocator() if span > 120 else md.WeekdayLocator(byweekday=0))
+            ax.xaxis.set_major_formatter(md.DateFormatter("%m/%Y" if span > 120 else "%d/%m"))
+            if span <= 60:
+                ax.xaxis.set_minor_locator(md.DayLocator())
+            ax.xaxis.tick_top()
+            ax.tick_params(axis="x", labelsize=7.5)
+            ax.grid(axis="x", color="#d5dbe3", lw=0.6)
+            for sp in ("right", "left", "bottom"):
+                ax.spines[sp].set_visible(False)
+            fig.text(0.985, 0.02, f"{APP_NAME} v{APP_VERSION} · {CREDIT}", ha="right", fontsize=7, color="#888")
+            pdf.savefig(fig)
 
 
 def msp_day_mode(s):
@@ -5208,6 +5358,601 @@ class MspImportDialog(QDialog):
                 "progress": self.ck_prog.isChecked(), "file": os.path.abspath(self.path), "mtime": mt}
 
 
+GR_MONTHS = ["Ιαν", "Φεβ", "Μαρ", "Απρ", "Μαΐ", "Ιουν", "Ιουλ", "Αυγ", "Σεπ", "Οκτ", "Νοε", "Δεκ"]
+
+
+class GanttView(QWidget):
+    """Διάγραμμα Gantt δίπλα στο δέντρο εργασιών – οι γραμμές ευθυγραμμίζονται με το δέντρο."""
+
+    def __init__(self, viewer):
+        super().__init__()
+        from PyQt6.QtWidgets import QScrollBar
+        self.v = viewer
+        self.ppd = 22.0
+        self.d0 = self.d1 = dt.date.today()
+        self.hbar = QScrollBar(Qt.Orientation.Horizontal, self)
+        self.hbar.valueChanged.connect(self.update)
+        self.setMouseTracking(True)
+        self.setMinimumWidth(200)
+
+    # ── γεωμετρία
+    def set_range(self, d0, d1):
+        self.d0, self.d1 = d0 - dt.timedelta(days=3), d1 + dt.timedelta(days=10)
+        self._bars()
+
+    def _bars(self):
+        total = int(((self.d1 - self.d0).days + 1) * self.ppd)
+        self.hbar.setRange(0, max(0, total - self.width()))
+        self.hbar.setPageStep(max(1, self.width()))
+        self.hbar.setSingleStep(max(4, int(self.ppd)))
+        self.update()
+
+    def resizeEvent(self, e):
+        h = self.hbar.sizeHint().height()
+        self.hbar.setGeometry(0, self.height() - h, self.width(), h)
+        self._bars()
+        super().resizeEvent(e)
+
+    def x(self, d):
+        return (d - self.d0).days * self.ppd - self.hbar.value()
+
+    def date_at(self, x):
+        return self.d0 + dt.timedelta(days=int((x + self.hbar.value()) // self.ppd))
+
+    def zoom(self, ppd, keep=None):
+        keep = keep or self.date_at(self.width() / 2)
+        self.ppd = max(1.5, min(60.0, ppd))
+        self._bars()
+        self.hbar.setValue(int((keep - self.d0).days * self.ppd - self.width() / 2))
+
+    def goto(self, d):
+        self.hbar.setValue(int((d - self.d0).days * self.ppd - self.width() / 3))
+
+    def _top(self):
+        tr = self.v.tree
+        return tr.viewport().mapTo(tr, tr.viewport().rect().topLeft()).y()
+
+    def _rows(self):
+        tr = self.v.tree
+        top = self._top()
+        out = []
+        for it in self.v.items:
+            r = tr.visualItemRect(it)
+            if r.isEmpty() or it.isHidden():
+                continue
+            y = top + r.y()
+            if y + r.height() < top or y > self.height():
+                continue
+            out.append((it, it.data(0, Qt.ItemDataRole.UserRole), y, r.height()))
+        return out
+
+    # ── ζωγραφική
+    def paintEvent(self, e):
+        from PyQt6.QtGui import QPainter, QPen, QPolygonF
+        from PyQt6.QtCore import QPointF, QRectF
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        W, H = self.width(), self.height() - self.hbar.height()
+        top = self._top()
+        p.fillRect(0, 0, W, H, QColor(T["surface"]))
+        s = self.v.s
+        if not s:
+            p.end()
+            return
+        sat_off, sun_off = s.get("sat") is False, s.get("sun") is not True
+        hol = {d for d, _n in s.get("holidays", [])}
+        first = self.date_at(0)
+        n = int(W / self.ppd) + 2
+        p.setClipRect(0, top, W, H - top)
+        for i in range(n):
+            d = first + dt.timedelta(days=i)
+            if (d.weekday() == 5 and sat_off) or (d.weekday() == 6 and sun_off) or d in hol:
+                x = self.x(d)
+                p.fillRect(QRectF(x, top, self.ppd, H - top), QColor(T["alt"]))
+            if self.ppd >= 8 or d.weekday() == 0:
+                x = self.x(d)
+                p.setPen(QPen(QColor(T["grid"]), 1))
+                p.drawLine(QPointF(x, top), QPointF(x, H))
+        p.setClipping(False)
+        # επικεφαλίδα
+        hh = top
+        p.fillRect(0, 0, W, hh, QColor(T["surface2"]))
+        p.setPen(QPen(QColor(T["border"]), 1))
+        p.drawLine(0, hh - 1, W, hh - 1)
+        p.drawLine(0, hh // 2, W, hh // 2)
+        f = p.font()
+        f.setPointSizeF(8.5)
+        f.setBold(True)
+        p.setFont(f)
+        d = dt.date(first.year, first.month, 1)
+        while self.x(d) < W:
+            nx = dt.date(d.year + (d.month == 12), d.month % 12 + 1, 1)
+            x1, x2 = max(0, self.x(d)), min(W, self.x(nx))
+            p.setPen(QColor(T["text"]))
+            if x2 - x1 > 30:
+                p.drawText(QRectF(x1 + 4, 0, x2 - x1 - 4, hh / 2), int(Qt.AlignmentFlag.AlignVCenter),
+                           f"{GR_MONTHS[d.month - 1]} {d.year}" if x2 - x1 > 70 else GR_MONTHS[d.month - 1])
+            p.setPen(QPen(QColor(T["border"]), 1))
+            p.drawLine(QPointF(self.x(nx), 0), QPointF(self.x(nx), hh / 2))
+            d = nx
+        f.setBold(False)
+        f.setPointSizeF(7.5)
+        p.setFont(f)
+        for i in range(n):
+            d = first + dt.timedelta(days=i)
+            x = self.x(d)
+            if self.ppd >= 16:
+                lab, w = f"{d.day}", self.ppd
+            elif d.weekday() == 0 and self.ppd * 7 >= 34:
+                lab, w = f"{d:%d/%m}", self.ppd * 7
+            else:
+                continue
+            weekend = d.weekday() >= 5 and self.ppd >= 16
+            p.setPen(QColor(T["faint"] if weekend else T["muted"]))
+            p.drawText(QRectF(x, hh / 2, w, hh / 2), int(Qt.AlignmentFlag.AlignCenter), lab)
+        # γραμμές εργασιών
+        rows = self._rows()
+        pos = {}
+        p.setClipRect(0, top, W, H - top)
+        sel = {id(x) for x in self.v.tree.selectedItems()}
+        for it, t, y, h in rows:
+            if id(it) in sel:
+                sc_ = QColor(T["sel"])
+                sc_.setAlpha(70)
+                p.fillRect(QRectF(0, y, W, h), sc_)
+            if not t or not t.get("start") or not t.get("finish"):
+                continue
+            x1, x2 = self.x(t["start"]), self.x(t["finish"]) + self.ppd
+            cy = y + h / 2
+            pos[t["uid"]] = (x1, x2, cy)
+            if t.get("bl_start") and t.get("bl_finish") and self.v.ck_bl.isChecked():
+                b1, b2 = self.x(t["bl_start"]), self.x(t["bl_finish"]) + self.ppd
+                p.fillRect(QRectF(b1, y + h * 0.74, b2 - b1, h * 0.14), QColor("#95a5a6"))
+            if t["milestone"] or (not t["summary"] and t["days"] == 0):
+                r = h * 0.3
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(T["text"]))
+                p.drawPolygon(QPolygonF([QPointF(x1, cy - r), QPointF(x1 + r, cy), QPointF(x1, cy + r), QPointF(x1 - r, cy)]))
+                p.setPen(QColor(T["muted"]))
+                p.drawText(QPointF(x1 + r + 4, cy + 4), f"{t['start']:%d/%m}")
+                continue
+            if t["summary"]:
+                bh = h * 0.22
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(T["text"]))
+                p.drawRect(QRectF(x1, cy - bh, x2 - x1, bh))
+                for xx in (x1, x2):
+                    p.drawPolygon(QPolygonF([QPointF(xx - 5, cy - bh), QPointF(xx + 5, cy - bh), QPointF(xx, cy + 4)]))
+                continue
+            col = QColor("#e74c3c" if t.get("critical") and self.v.ck_crit.isChecked() else "#2e86de")
+            bh = h * 0.56
+            r = QRectF(x1, cy - bh / 2, max(3.0, x2 - x1), bh)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(r, 3, 3)
+            pct = self.v.pct_of(t)
+            if pct:
+                p.setBrush(QColor("#1e8449"))
+                p.drawRoundedRect(QRectF(x1, cy - bh / 4, (x2 - x1) * min(100, pct) / 100, bh / 2), 2, 2)
+            if self.ppd >= 3:
+                p.setPen(QColor(T["muted"]))
+                lab = ", ".join(t.get("res") or []) or (f"{pct:.0f}%" if pct else "")
+                if lab:
+                    p.drawText(QPointF(x2 + 5, cy + 4), lab)
+        # βέλη εξαρτήσεων
+        if self.v.ck_links.isChecked():
+            pen = QPen(QColor(T["muted"]), 1.1)
+            for it, t, y, h in rows:
+                if not t or t["uid"] not in pos:
+                    continue
+                tx1, _tx2, ty = pos[t["uid"]]
+                for u in t.get("preds", []):
+                    if u not in pos:
+                        continue
+                    px1, px2, py = pos[u]
+                    p.setPen(pen)
+                    mid = px2 + 6
+                    pts = [QPointF(px2, py), QPointF(mid, py)]
+                    if tx1 - 6 >= mid:
+                        pts += [QPointF(mid, ty), QPointF(tx1 - 1, ty)]
+                    else:
+                        ym = ty - h / 2 if ty > py else ty + h / 2
+                        pts += [QPointF(mid, ym), QPointF(tx1 - 8, ym), QPointF(tx1 - 8, ty), QPointF(tx1 - 1, ty)]
+                    for a, b in zip(pts, pts[1:]):
+                        p.drawLine(a, b)
+                    p.setBrush(QColor(T["muted"]))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.drawPolygon(QPolygonF([QPointF(tx1 - 1, ty), QPointF(tx1 - 6, ty - 3.5), QPointF(tx1 - 6, ty + 3.5)]))
+        # σήμερα / ημ. κατάστασης
+        td = dt.date.today()
+        x = self.x(td) + self.ppd / 2
+        p.setPen(QPen(QColor("#e74c3c"), 1.6, Qt.PenStyle.DashLine))
+        p.drawLine(QPointF(x, top), QPointF(x, H))
+        if s.get("status") and s["status"] != td:
+            x = self.x(s["status"]) + self.ppd
+            p.setPen(QPen(QColor("#2e86de"), 1.2, Qt.PenStyle.DotLine))
+            p.drawLine(QPointF(x, top), QPointF(x, H))
+        p.setClipping(False)
+        x = self.x(td) + self.ppd / 2
+        if 0 <= x <= W:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#e74c3c"))
+            p.drawRoundedRect(QRectF(x - 22, hh - 14, 44, 13), 4, 4)
+            p.setPen(QColor("white"))
+            p.drawText(QRectF(x - 22, hh - 14, 44, 13), int(Qt.AlignmentFlag.AlignCenter), "Σήμερα")
+        p.end()
+
+    # ── ποντίκι
+    def _row_at(self, y):
+        for it, t, yy, h in self._rows():
+            if yy <= y < yy + h:
+                return it, t
+        return None, None
+
+    def mouseMoveEvent(self, e):
+        from PyQt6.QtWidgets import QToolTip
+        it, t = self._row_at(e.position().y())
+        if not t:
+            QToolTip.hideText()
+            return
+        pct = self.v.pct_of(t)
+        txt = (f"<b>{_h(t.get('wbs', ''))} {_h(t['name'])}</b><br>"
+               f"{t['start']:%d/%m/%Y} → {t['finish']:%d/%m/%Y} · {t['days']:g} ημ."
+               + (f"<br>Ολοκλήρωση: {pct:.0f}%" if pct else "")
+               + (f"<br>Πόροι: {_h(', '.join(t['res']))}" if t.get("res") else "")
+               + ("<br><span style='color:#e74c3c'>Κρίσιμη διαδρομή</span>" if t.get("critical") else "")
+               + (f"<br>Βασικό: {t['bl_start']:%d/%m} → {t['bl_finish']:%d/%m}" if t.get("bl_start") and t.get("bl_finish") else ""))
+        QToolTip.showText(e.globalPosition().toPoint(), txt, self)
+
+    def mousePressEvent(self, e):
+        it, _t = self._row_at(e.position().y())
+        if it:
+            self.v.tree.setCurrentItem(it)
+            self.update()
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        mods = e.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            self.zoom(self.ppd * (1.2 if dy > 0 else 1 / 1.2), self.date_at(e.position().x()))
+        elif mods & Qt.KeyboardModifier.ShiftModifier or e.angleDelta().x():
+            self.hbar.setValue(self.hbar.value() - (dy or e.angleDelta().x()))
+        else:
+            sb = self.v.tree.verticalScrollBar()
+            sb.setValue(sb.value() - int(dy / 120 * 3))
+        e.accept()
+
+
+class MspViewer(QWidget):
+    """📅 Προβολή χρονοδιαγράμματος (.mpp κ.ά.) σαν MS Project: δέντρο εργασιών + Gantt."""
+
+    def __init__(self, win):
+        super().__init__()
+        from PyQt6.QtWidgets import QSplitter, QStackedWidget, QTreeWidget
+        self.win = win
+        self.s = None
+        self.path = ""
+        self.items = []
+        self.linked = {}
+        self.user_opened = False
+        v = QVBoxLayout(self)
+        v.setContentsMargins(6, 6, 6, 6)
+        bar = QHBoxLayout()
+
+        def btn(txt, fn, tip=""):
+            b = QPushButton(txt)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            bar.addWidget(b)
+            return b
+        btn("📂 Άνοιγμα…", self.open_dialog, "Άνοιγμα .mpp / .xml / .mpx / .xer (ή σύρετε το αρχείο εδώ)")
+        self.b_reload = btn("🔄", lambda: self.load(self.path, force=True), "Ξαναδιάβασμα του αρχείου")
+        self.b_imp = btn("📥 Στο έργο…", self.to_project, "Εισαγωγή / ενημέρωση του έργου από αυτό το χρονοδιάγραμμα")
+        bar.addSpacing(10)
+        self.ed_find = QLineEdit()
+        self.ed_find.setPlaceholderText("🔍 Αναζήτηση εργασίας…")
+        self.ed_find.setClearButtonEnabled(True)
+        self.ed_find.setMaximumWidth(260)
+        self.ed_find.textChanged.connect(self._filter)
+        bar.addWidget(self.ed_find)
+        btn("⊞", lambda: self.tree.expandAll(), "Ανάπτυξη όλων")
+        btn("⊟", lambda: self._collapse(), "Σύμπτυξη σε ομάδες")
+        self.cb_zoom = QComboBox()
+        self.cb_zoom.addItems(["Ημέρες", "Εβδομάδες", "Μήνες", "Όλο το έργο"])
+        self.cb_zoom.setToolTip("Κλίμακα (ή Ctrl + ροδέλα πάνω στο Gantt)")
+        self.cb_zoom.currentIndexChanged.connect(self._zoom)
+        bar.addWidget(self.cb_zoom)
+        btn("🎯 Σήμερα", lambda: self.gantt.goto(dt.date.today()))
+        self.ck_crit = QCheckBox("Κρίσιμη")
+        self.ck_crit.setToolTip("Κόκκινες οι εργασίες της κρίσιμης διαδρομής")
+        self.ck_links = QCheckBox("Εξαρτήσεις")
+        self.ck_bl = QCheckBox("Βασικό")
+        self.ck_bl.setToolTip("Γκρι γραμμή: το αρχικό (βασικό) χρονοδιάγραμμα, αν υπάρχει στο αρχείο")
+        for c in (self.ck_crit, self.ck_links, self.ck_bl):
+            c.setChecked(True)
+            c.toggled.connect(lambda *_: self.gantt.update())
+            bar.addWidget(c)
+        bar.addStretch()
+        btn("📄 PDF", self.export_pdf, "Gantt σε PDF (A3 οριζόντιο) – ό,τι φαίνεται στο δέντρο")
+        v.addLayout(bar)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setStyleSheet(f"color:{T['muted']};padding:2px 4px;")
+        v.addWidget(self.info)
+        self.stack = QStackedWidget()
+        v.addWidget(self.stack, 1)
+        empty = QWidget()
+        el = QVBoxLayout(empty)
+        el.addStretch()
+        lab = QLabel(f"<div style='font-size:18px;color:{T['text']}'>📅 Προβολή χρονοδιαγράμματος</div>"
+                     f"<div style='font-size:14px;color:{T['muted']};margin-top:8px'>Ανοίξτε ένα αρχείο MS Project "
+                     "(.mpp, .xml, .mpx) ή Primavera (.xer)<br>– ή απλώς σύρετέ το εδώ.</div>")
+        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        el.addWidget(lab)
+        b = QPushButton("📂  Άνοιγμα χρονοδιαγράμματος")
+        b.setStyleSheet(BIG_BTN % (C_BLUE, "#1b6fc2"))
+        b.setMinimumHeight(48)
+        b.setMaximumWidth(380)
+        b.clicked.connect(self.open_dialog)
+        h = QHBoxLayout()
+        h.addStretch()
+        h.addWidget(b)
+        h.addStretch()
+        el.addLayout(h)
+        el.addStretch()
+        self.stack.addWidget(empty)
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        self.tree = QTreeWidget()
+        self.tree.setUniformRowHeights(True)
+        self.tree.setAlternatingRowColors(False)
+        self.tree.setIndentation(14)
+        self.tree.setStyleSheet(
+            f"QTreeWidget{{background:{T['surface']};color:{T['text']};border:1px solid {T['border']};border-radius:8px;}}"
+            f"QTreeWidget::item{{height:26px;}}"
+            f"QTreeWidget::item:selected{{background:{T['sel']};color:{T['sel_text']};}}")
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.gantt = GanttView(self)
+        sb = self.tree.verticalScrollBar()
+        sb.valueChanged.connect(lambda *_: self.gantt.update())
+        self.tree.itemExpanded.connect(lambda *_: self.gantt.update())
+        self.tree.itemCollapsed.connect(lambda *_: self.gantt.update())
+        self.tree.itemSelectionChanged.connect(self.gantt.update)
+        self.tree.itemDoubleClicked.connect(lambda it, *_: self._jump(it))
+        sp.addWidget(self.tree)
+        sp.addWidget(self.gantt)
+        sp.setStretchFactor(0, 0)
+        sp.setStretchFactor(1, 1)
+        sp.setSizes([760, 840])
+        self.stack.addWidget(sp)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.setMaximumHeight(6)
+        self.busy.setTextVisible(False)
+        self.busy.hide()
+        v.addWidget(self.busy)
+        self.setAcceptDrops(True)
+        self._sig = _ProgSig(self)
+        self._sig.msg.connect(lambda m, _p: self.info.setText("⏳ " + m))
+
+    # ── φόρτωμα
+    def open_dialog(self):
+        last = self.path or (self.win.project.get("schedule") or {}).get("file", "")
+        start = os.path.dirname(last) if last and os.path.isdir(os.path.dirname(last)) else self.win._docs("")
+        f, _ = QFileDialog.getOpenFileName(self, "📅 Άνοιγμα χρονοδιαγράμματος", start, MSP_FILTER)
+        if f:
+            self.user_opened = True
+            self.load(f)
+
+    def auto_load(self):
+        """Όταν ανοίγει η καρτέλα: δείχνει μόνο του το χρονοδιάγραμμα του τρέχοντος έργου."""
+        f = (self.win.project.get("schedule") or {}).get("file", "")
+        if self.busy.isVisible():
+            return
+        if f and os.path.isfile(f) and (not self.user_opened or not self.s) and os.path.abspath(f) != os.path.abspath(self.path or "."):
+            self.load(f)
+        elif self.s:
+            self._link()
+            self.gantt.update()
+        elif not f:
+            self.info.setText("")
+
+    def load(self, path, force=False):
+        if not path or not os.path.isfile(path):
+            return
+        if force:
+            try:
+                import hashlib
+                key = hashlib.sha1(os.path.abspath(path).encode("utf-8")).hexdigest()[:16]
+                os.remove(os.path.join(local_dir(), "msp_cache", key + ".json"))
+            except Exception:
+                pass
+        self.busy.show()
+        self.info.setText(f"⏳ Άνοιγμα {os.path.basename(path)}…")
+        sig = self._sig
+
+        def done(s, ex):
+            self.busy.hide()
+            if ex:
+                self.info.setText(f"<span style='color:#e74c3c'>✖ {_h(str(ex))}</span>")
+                return
+            self.show_schedule(s, path)
+        self._w = run_bg(self, lambda: msp_read_cached(path, lambda m, pc=None: sig.msg.emit(m, pc)), done)
+
+    def show_schedule(self, s, path):
+        from PyQt6.QtWidgets import QTreeWidgetItem
+        self.s, self.path = s, os.path.abspath(path)
+        self._link()
+        tasks = [t for t in s["tasks"] if t["level"] >= 1]
+        idmap = {t["uid"]: t.get("id", "") for t in s["tasks"]}
+        heads = ["#", "Εργασία", "Διάρκεια", "Έναρξη", "Λήξη", "%", "Προκάτοχοι", "Πόροι"]
+        if self.linked:
+            heads.append("SiteLeader")
+        self.tree.clear()
+        self.tree.setColumnCount(len(heads))
+        self.tree.setHeaderLabels(heads)
+        nodes, self.items = {}, []
+        bold = QFont()
+        bold.setBold(True)
+        for t in tasks:
+            pct = t.get("pct", 0)
+            vals = [str(t.get("id", "")), ("◆ " if t["milestone"] else "") + t["name"],
+                    f"{t['days']:g} ημ." if t.get("days") is not None else "",
+                    f"{t['start']:%d/%m/%y}" if t.get("start") else "", f"{t['finish']:%d/%m/%y}" if t.get("finish") else "",
+                    f"{pct}%" if pct else "", ", ".join(str(idmap.get(u, u)) for u in t.get("preds", [])),
+                    ", ".join(t.get("res") or [])]
+            if self.linked:
+                lt = self.linked.get(t["uid"])
+                vals.append("" if not lt else {"done": "✔ Τέλος", "progress": f"◐ {self.win.calc.progress(lt) if self.win.calc else 0}%",
+                                                 "todo": "○"}[task_status(lt)])
+            par = next((nodes[u] for u in reversed(t["parents"]) if u in nodes), None)
+            it = QTreeWidgetItem(par or self.tree, vals)
+            it.setData(0, Qt.ItemDataRole.UserRole, t)
+            it.setToolTip(1, t["name"] + (f"\n\n{t['notes']}" if t.get("notes") else ""))
+            if t["summary"]:
+                for c in range(len(vals)):
+                    it.setFont(c, bold)
+            if t.get("critical") and not t["summary"]:
+                it.setForeground(1, QBrush(QColor("#e74c3c")))
+            for c in (0, 2, 3, 4, 5):
+                it.setTextAlignment(c, int(Qt.AlignmentFlag.AlignCenter))
+            nodes[t["uid"]] = it
+            self.items.append(it)
+        self.tree.expandAll()
+        hdr = self.tree.header()
+        for c in range(len(heads)):
+            self.tree.resizeColumnToContents(c)
+        self.tree.setColumnWidth(1, min(max(self.tree.columnWidth(1), 220), 340))
+        self.tree.setColumnWidth(6, min(self.tree.columnWidth(6), 90))
+        self.tree.setColumnWidth(7, min(self.tree.columnWidth(7), 140))
+        hdr.setStretchLastSection(False)
+        ds = [t["start"] for t in tasks if t.get("start")]
+        de = [t["finish"] for t in tasks if t.get("finish")]
+        if ds:
+            self.gantt.set_range(min(ds), max(de))
+        self.stack.setCurrentIndex(1)
+        self._zoom()
+        self._filter(self.ed_find.text())
+        dm = msp_day_mode(s)
+        leaves = [t for t in tasks if not t["summary"]]
+        crit = sum(1 for t in leaves if t.get("critical"))
+        self.info.setText(
+            f"<b style='color:{T['text']};font-size:14px'>{_h(' '.join((s.get('title') or '').split()))}</b>"
+            f"  ·  {s['start']:%d/%m/%Y} → <b style='color:{C_ORANGE}'>{s['finish']:%d/%m/%Y}</b>" if s.get("start") and s.get("finish") else "")
+        self.info.setText(self.info.text() +
+                          f"  ·  {len(leaves)} εργασίες" + (f" ({crit} κρίσιμες)" if crit else "") +
+                          (f"  ·  {DAY_MODES[dm]}" if dm is not None else "") +
+                          (f"  ·  κατάσταση {s['status']:%d/%m/%Y}" if s.get("status") else "") +
+                          f"  ·  <span style='color:{T['faint']}'>{_h(os.path.basename(path))}</span>" +
+                          ("  ·  🔗 συνδεδεμένο με το έργο" if self.linked else ""))
+        QTimer.singleShot(50, lambda: self.gantt.goto(min(max(dt.date.today(), min(ds)), max(de)) if ds else dt.date.today()))
+
+    def _link(self):
+        p = self.win.project
+        uids = {t["uid"] for t in (self.s or {}).get("tasks", [])}
+        same = os.path.abspath((p.get("schedule") or {}).get("file", "") or ".") == os.path.abspath(self.path or "..")
+        self.linked = {t["msp_uid"]: t for t in p["tasks"] if t.get("msp_uid") in uids} if same or any(
+            t.get("msp_uid") in uids for t in p["tasks"]) else {}
+
+    def pct_of(self, t):
+        lt = self.linked.get(t["uid"])
+        if lt is not None and self.win.calc:
+            return self.win.calc.progress(lt)
+        return t.get("pct", 0) or 0
+
+    # ── εργαλεία
+    def _zoom(self, *_):
+        i = self.cb_zoom.currentIndex()
+        if i == 3:
+            days = max(1, (self.gantt.d1 - self.gantt.d0).days + 1)
+            self.gantt.zoom(max(1.5, (self.gantt.width() - 10) / days), self.gantt.d0 + dt.timedelta(days=days // 2))
+        else:
+            self.gantt.zoom([24.0, 7.0, 2.2][i])
+
+    def _collapse(self):
+        self.tree.expandAll()
+        for it in self.items:
+            if it.childCount() and any(it.child(k).childCount() == 0 for k in range(it.childCount())):
+                it.setExpanded(False)
+
+    def _filter(self, txt):
+        q = _norm(txt)
+
+        def walk(it):
+            t = it.data(0, Qt.ItemDataRole.UserRole)
+            hit = not q or q in _norm(t["name"]) or q in _norm(t.get("wbs", ""))
+            kids = any([walk(it.child(k)) for k in range(it.childCount())])
+            it.setHidden(not (hit or kids))
+            return hit or kids
+        for k in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(k))
+        if q:
+            self.tree.expandAll()
+        self.gantt.update()
+
+    def _jump(self, it):
+        t = it.data(0, Qt.ItemDataRole.UserRole)
+        if t and t.get("start"):
+            self.gantt.goto(t["start"])
+
+    def to_project(self):
+        if not self.s:
+            self.open_dialog()
+            return
+        if self.win._ro():
+            return
+        self.win._msp_preview(self.s, self.path, bool(self.linked))
+        self._link()
+        self.show_schedule(self.s, self.path)
+
+    def visible_tasks(self):
+        out = []
+        for it in self.items:
+            if it.isHidden():
+                continue
+            par, ok = it.parent(), True
+            while par is not None:
+                if not par.isExpanded() or par.isHidden():
+                    ok = False
+                    break
+                par = par.parent()
+            if ok:
+                out.append(it.data(0, Qt.ItemDataRole.UserRole))
+        return out
+
+    def export_pdf(self):
+        if not self.s:
+            return
+        nm = os.path.splitext(os.path.basename(self.path))[0]
+        f, _ = QFileDialog.getSaveFileName(self, "Gantt σε PDF", self.win._docs(f"{nm}_Gantt.pdf"), "PDF (*.pdf)")
+        if not f:
+            return
+        f = f if f.lower().endswith(".pdf") else f + ".pdf"
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            msp_gantt_pdf(f, self.s, self.visible_tasks(),
+                          linked={u: self.pct_of({"uid": u}) for u in self.linked} if self.linked else None)
+        except PermissionError:
+            QMessageBox.critical(self, "PDF", "Το αρχείο είναι ανοιχτό. Κλείστε το και ξαναδοκιμάστε.")
+            return
+        except Exception as ex:
+            QMessageBox.critical(self, "PDF", f"Σφάλμα:\n{ex}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.win.open_file(f)
+
+    def dragEnterEvent(self, e):
+        u = [x.toLocalFile() for x in e.mimeData().urls()] if e.mimeData().hasUrls() else []
+        if u and os.path.splitext(u[0])[1].lower().lstrip(".") in MSP_EXT:
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        u = [x.toLocalFile() for x in e.mimeData().urls()]
+        if u:
+            self.user_opened = True
+            self.load(u[0])
+
+
 class NewProjectWizard(QDialog):
     """🧙 Οδηγός νέου έργου – 5 απλές ερωτήσεις, μετά όλα έτοιμα."""
 
@@ -5616,6 +6361,8 @@ HELP_HTML = f"""
 Βαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει
 <b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.
 (την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>
+<p><b>📅 Καρτέλα «Χρονοδιάγραμμα»</b>: προβολή του .mpp σαν MS Project (δέντρο + Gantt, κρίσιμη διαδρομή, εξαρτήσεις,
+βασικό). Ctrl + ροδέλα = ζουμ · Shift + ροδέλα = οριζόντια κύλιση · 📄 PDF για εκτύπωση.</p>
 <h3>Κινητά & server</h3>
 <ul style="line-height:160%">
 <li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>
@@ -5994,6 +6741,9 @@ class MainWindow(QMainWindow):
         self.lib_table.doubleClicked.connect(lambda *_: self.lib_edit())
         l6.addWidget(self.lib_table, 1)
         self.tabs.addTab(w6, "📚 Βιβλιοθήκη εργασιών")
+        self.viewer = MspViewer(self)
+        self.tab_msp = self.viewer
+        self.tabs.addTab(self.viewer, "📅 Χρονοδιάγραμμα")
 
         self.setStatusBar(QStatusBar())
         self.btn_sync = QPushButton("📴 Χωρίς server")
@@ -6228,6 +6978,8 @@ class MainWindow(QMainWindow):
                 ch.refresh(self.calc, tasks)
         elif w is self.tab_weather:
             self.refresh_weather()
+        elif w is getattr(self, "tab_msp", None):
+            self.viewer.auto_load()
 
     # ── πίνακας θεμελίων
     def refresh_matrix(self):
@@ -6970,7 +7722,10 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, e):
         u = [x.toLocalFile() for x in e.mimeData().urls()]
-        if u:
+        if u and self.tabs.currentWidget() is getattr(self, "tab_msp", None):
+            self.viewer.user_opened = True
+            self.viewer.load(u[0])
+        elif u:
             QTimer.singleShot(50, lambda: self.import_msp(u[0]))
 
     def import_msp(self, path=None, update=False):
@@ -7012,7 +7767,7 @@ class MainWindow(QMainWindow):
                                      "Συμβουλή: στο MS Project «Αρχείο → Αποθήκευση ως → XML» και ξαναδοκιμάστε με το .xml.")
                 return
             self._msp_preview(s, path, update)
-        self._msp_worker = run_bg(self, lambda: msp_read(path, lambda m, pc=None: sig.msg.emit(m, pc)), done)
+        self._msp_worker = run_bg(self, lambda: msp_read_cached(path, lambda m, pc=None: sig.msg.emit(m, pc)), done)
 
     def _msp_preview(self, s, path, update=False):
         cur = self.project
