@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3453,7 +3453,7 @@ class CheckListDialog(QDialog):
 #  10b. ΕΥΚΟΛΗ ΧΡΗΣΗ: Σήμερα, πλακίδια, οδηγός, λίστα ελέγχου, OTA, συγχρονισμός
 # ════════════════════════════════════════════════════════════════════
 BIG_BTN = ("QPushButton{font-size:15px;font-weight:bold;padding:14px 10px;border-radius:10px;color:white;background:%s;}"
-           "QPushButton:hover{background:%s;} QPushButton:disabled{background:#bdc3c7;}")
+           "QPushButton:hover{background:%s;} QPushButton:disabled{background:#d5dbe1;color:#6b7785;}")
 C_BLUE, C_GREEN, C_ORANGE, C_RED, C_GREY, C_NAVY = "#2e86de", "#27ae60", "#f39c12", "#e74c3c", "#7f8c8d", "#1e3a5f"
 
 
@@ -3658,7 +3658,8 @@ class UnitDialog(QDialog):
             st = task_status(t)
             row = QFrame()
             row.setObjectName("row")
-            row.setStyleSheet(f"QFrame#row{{background:{'#eafaf1' if st == 'done' else '#fff5e6' if st == 'progress' else '#f4f6f8'};"
+            row.setStyleSheet("QLabel{color:#14202e;background:transparent;}")
+            row.setStyleSheet(row.styleSheet() + f"QFrame#row{{background:{'#eafaf1' if st == 'done' else '#fff5e6' if st == 'progress' else '#f4f6f8'};"
                               f"border-left:6px solid {STATUS_COLOR[st]};border-radius:6px;"
                               + ("border-top:2px solid #2e86de;border-right:2px solid #2e86de;border-bottom:2px solid #2e86de;"
                                  if cur is t else "") + "}")
@@ -3733,7 +3734,8 @@ class UnitTile(QFrame):
         cur = unit_current(p, u["id"])
         col = C_GREEN if done else (C_ORANGE if pct > 0 else C_GREY)
         late = any(c.plan_days(t) and c.days(t) > c.plan_days(t) and task_status(t) == "progress" for t in ts)
-        self.setStyleSheet(f"UnitTile{{background:white;border:1px solid #d5dde8;border-top:6px solid {col};"
+        self.setStyleSheet(f"UnitTile QLabel{{color:#14202e;background:transparent;}} "
+                           f"UnitTile{{background:white;border:1px solid #d5dde8;border-top:6px solid {col};"
                            f"border-radius:10px;}} UnitTile:hover{{border-color:#2e86de;}}")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(168)
@@ -3833,7 +3835,7 @@ class TodayPanel(QWidget):
         gh = QHBoxLayout(self.guide)
         self.g_text = QLabel()
         self.g_text.setWordWrap(True)
-        self.g_text.setStyleSheet("border:none;font-size:14px;")
+        self.g_text.setStyleSheet("border:none;font-size:14px;color:#3d2f00;background:transparent;")
         gh.addWidget(self.g_text, 1)
         self.g_btn = QPushButton()
         self.g_btn.setStyleSheet(BIG_BTN % (C_ORANGE, "#d68910"))
@@ -3842,7 +3844,7 @@ class TodayPanel(QWidget):
         x = QPushButton("✕")
         x.setFlat(True)
         x.setToolTip("Απόκρυψη")
-        x.setStyleSheet("border:none;font-size:16px;")
+        x.setStyleSheet("border:none;font-size:16px;color:#7a5c00;background:transparent;")
         x.clicked.connect(self._dismiss)
         gh.addWidget(x)
         v.addWidget(self.guide)
@@ -3856,7 +3858,7 @@ class TodayPanel(QWidget):
         hh.addWidget(self.h_pct)
         vv = QVBoxLayout()
         self.h_name = QLabel()
-        self.h_name.setStyleSheet("font-size:18px;font-weight:bold;")
+        self.h_name.setStyleSheet("font-size:18px;font-weight:bold;color:white;")
         self.h_bar = QProgressBar()
         self.h_bar.setRange(0, 1000)
         self.h_bar.setTextVisible(False)
@@ -3870,7 +3872,7 @@ class TodayPanel(QWidget):
         vv.addWidget(self.h_info)
         hh.addLayout(vv, 1)
         self.h_light = QLabel()
-        self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;")
+        self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;color:white;background:#5d6d7e;")
         hh.addWidget(self.h_light)
         v.addWidget(head)
         # μεγάλα κουμπιά
@@ -3906,7 +3908,7 @@ class TodayPanel(QWidget):
         # σήμερα
         self.today = QLabel()
         self.today.setWordWrap(True)
-        self.today.setStyleSheet("background:#f4f7fb;border:1px solid #d5dde8;border-radius:8px;padding:8px;")
+        self.today.setStyleSheet("background:#f4f7fb;border:1px solid #d5dde8;border-radius:8px;padding:8px;color:#14202e;")
         v.addWidget(self.today)
         self._guide_key = None
 
@@ -4001,7 +4003,7 @@ class TodayPanel(QWidget):
         self.b_undo.setEnabled(bool(w.undo_stack) and not w.readonly)
         tiles = [UnitTile(w, p, u, c) for u in p["units"] if unit_tasks(p, u["id"])]
         if not tiles:
-            ph = QLabel("<div style='font-size:16px;color:#7f8c8d;padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>"
+            ph = QLabel("<div style='font-size:16px;color:#566573;padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>"
                         "Πάτα <b>🧙 Ξεκίνα τον οδηγό</b> στην κίτρινη μπάρα – σε 1 λεπτό είναι όλα έτοιμα.</div>")
             ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
             tiles = [ph]
@@ -4592,10 +4594,10 @@ class MainWindow(QMainWindow):
         cw = QWidget(); self.setCentralWidget(cw)
         v = QVBoxLayout(cw)
         hp = QHBoxLayout()
-        l = QLabel("Έργο:"); l.setStyleSheet("font-weight:bold;font-size:14px;")
+        l = QLabel("Έργο:"); l.setStyleSheet("font-weight:bold;font-size:14px;color:#14202e;")
         self.cb_proj = QComboBox(); self.cb_proj.setMinimumWidth(300); self.cb_proj.setStyleSheet("font-size:14px;")
         self.cb_proj.currentIndexChanged.connect(self._project_changed)
-        l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet("font-weight:bold;")
+        l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet("font-weight:bold;color:#14202e;")
         self.cb_unit = QComboBox(); self.cb_unit.setMinimumWidth(180)
         self.cb_unit.currentIndexChanged.connect(lambda *_: self.refresh())
         hp.addWidget(l); hp.addWidget(self.cb_proj); hp.addSpacing(16); hp.addWidget(l2); hp.addWidget(self.cb_unit)
@@ -4645,7 +4647,7 @@ class MainWindow(QMainWindow):
         self.table.setColumnWidth(9, 130)
         self.table.doubleClicked.connect(lambda *_: self.edit_task())
         l1.addWidget(self.table, 1)
-        sm = QFrame(); sm.setStyleSheet("QFrame{background:#f4f7fb;border:1px solid #d5dde8;border-radius:6px;}")
+        sm = QFrame(); sm.setStyleSheet("QFrame{background:#f4f7fb;border:1px solid #d5dde8;border-radius:6px;} QLabel{color:#14202e;}")
         hs = QHBoxLayout(sm)
         t = QLabel("Συνολική\nπρόοδος"); t.setStyleSheet("border:none;color:#555;")
         self.lbl_pct = QLabel("0%"); self.lbl_pct.setStyleSheet("font-size:30px;font-weight:bold;color:#1e3a5f;border:none;")
@@ -4654,7 +4656,7 @@ class MainWindow(QMainWindow):
         self.pb_total.setStyleSheet("QProgressBar{border:1px solid #c9d3df;border-radius:5px;background:#e3e6ea;}"
                                     "QProgressBar::chunk{background:#27ae60;border-radius:4px;}")
         self.lbl_stats = QLabel(); self.lbl_stats.setStyleSheet("border:none;color:#333;")
-        self.lbl_sched = QLabel(); self.lbl_sched.setStyleSheet("border:none;font-weight:bold;")
+        self.lbl_sched = QLabel(); self.lbl_sched.setStyleSheet("border:none;font-weight:bold;color:#14202e;")
         vv = QVBoxLayout(); vv.addWidget(self.pb_total); vv.addWidget(self.lbl_stats); vv.addWidget(self.lbl_sched)
         hs.addWidget(t); hs.addWidget(self.lbl_pct); hs.addLayout(vv, 1)
         l1.addWidget(sm)
@@ -6225,10 +6227,35 @@ class MainWindow(QMainWindow):
 
 
 # ════════════════════════════════════════════════════════════════════
+def apply_light_theme(app):
+    """Σταθερά, ευανάγνωστα χρώματα – ανεξάρτητα από το σκούρο/φωτεινό θέμα των Windows.
+    (Χωρίς αυτό, με σκούρα Windows τα γράμματα γίνονται λευκά πάνω σε ανοιχτά πλαίσια.)"""
+    from PyQt6.QtGui import QPalette
+    app.setStyle("Fusion")
+    pal = QPalette()
+    C = QPalette.ColorRole
+    G = QPalette.ColorGroup
+    for role, col in ((C.Window, "#eef1f5"), (C.WindowText, "#14202e"), (C.Base, "#ffffff"),
+                      (C.AlternateBase, "#f5f7fa"), (C.Text, "#14202e"), (C.Button, "#e6eaf0"),
+                      (C.ButtonText, "#14202e"), (C.BrightText, "#c0392b"), (C.ToolTipBase, "#fffbe6"),
+                      (C.ToolTipText, "#14202e"), (C.Highlight, "#2e86de"), (C.HighlightedText, "#ffffff"),
+                      (C.Link, "#1b6fc2"), (C.LinkVisited, "#6c3483"), (C.PlaceholderText, "#7f8c8d"),
+                      (C.Light, "#ffffff"), (C.Midlight, "#dfe4ea"), (C.Mid, "#b8c2cc"), (C.Dark, "#8a96a3"),
+                      (C.Shadow, "#5d6d7e")):
+        pal.setColor(role, QColor(col))
+    for role in (C.WindowText, C.Text, C.ButtonText):
+        pal.setColor(G.Disabled, role, QColor("#9aa5b1"))
+    pal.setColor(G.Disabled, C.Base, QColor("#f2f4f7"))
+    app.setPalette(pal)
+    app.setStyleSheet("QToolTip{color:#14202e;background:#fffbe6;border:1px solid #c9d3df;padding:4px;}"
+                      "QMenu{color:#14202e;background:#ffffff;} QMenu::item:selected{background:#2e86de;color:white;}"
+                      "QMessageBox QLabel{color:#14202e;}")
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setStyle("Fusion")
+    apply_light_theme(app)
     app.setFont(QFont("Segoe UI", 10))
     w = MainWindow()
     w.show()
