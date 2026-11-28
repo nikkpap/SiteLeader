@@ -72,7 +72,7 @@ wget -qO get.sh https://raw.githubusercontent.com/nikkpap/SiteLeader/main/get.sh
 
 ### Νέα έκδοση (για τον developer)
 1. Αλλαγή `APP_VERSION` στο `desktop/SiteLeader.pyw` και `versionName`/`versionCode` στο `android/app/build.gradle.kts`, σημείωση στο `CHANGELOG.md`.
-2. `git tag vX.Y.Z && git push --tags` → GitHub Actions φτιάχνει το Release με όλα τα αρχεία.
+2. Push στο `main` → το GitHub Actions βλέπει τη νέα έκδοση και φτιάχνει **μόνο του** το Release με όλα τα αρχεία (το ίδιο κάνει και ένα tag `vX.Y.Z`).
 
 > 🔑 **Υπογραφή APK (μία φορά):** τρέξε `android/signing/SiteLeader_SignSetup.bat` στα Windows. Φτιάχνει το κλειδί
 > (μένει στα Έγγραφά σου, `SiteLeader-keys`) και το βάζει στα GitHub Secrets. Από εκεί και πέρα κάθε build έχει την ίδια

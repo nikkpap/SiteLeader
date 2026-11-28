@@ -1,7 +1,7 @@
 name: Build & Release
 
-# Κάθε push στο main: έλεγχος + build (τα αρχεία στα Artifacts του run).
-# Tag v* (π.χ. v1.2.0) ή «Run workflow» με release=true: GitHub Release με όλα τα αρχεία.
+# Κάθε push στο main: έλεγχος + build. Αν η έκδοση (APP_VERSION) είναι ΝΕΑ → GitHub Release αυτόματα.
+# Επίσης: tag v* ή «Run workflow» με release=true.
 on:
   push:
     branches: [main]
@@ -135,17 +135,32 @@ jobs:
   release:
     name: GitHub Release
     needs: [desktop-boards, android]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Υπάρχει ήδη αυτή η έκδοση;
+        id: chk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ needs.desktop-boards.outputs.version }}
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ] && \
+             gh release view "v$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "ℹ Το Release v$V υπάρχει ήδη – τίποτα να γίνει"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "⬆ Νέο Release v$V"
+          fi
+
       - uses: actions/download-artifact@v4
+        if: steps.chk.outputs.skip != 'true'
         with:
           path: dist
           merge-multiple: true
 
       - name: Σημειώσεις έκδοσης
+        if: steps.chk.outputs.skip != 'true'
         run: |
           V=${{ needs.desktop-boards.outputs.version }}
           awk -v v="$V" '
@@ -166,6 +181,7 @@ jobs:
           NOTES
 
       - uses: softprops/action-gh-release@v2
+        if: steps.chk.outputs.skip != 'true'
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.desktop-boards.outputs.version) }}
           name: SiteLeader v${{ needs.desktop-boards.outputs.version }}
