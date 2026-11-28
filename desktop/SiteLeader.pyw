@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -59,7 +59,7 @@ import datetime as dt
 #  1. ΑΥΤΟΜΑΤΗ ΕΓΚΑΤΑΣΤΑΣΗ ΒΙΒΛΙΟΘΗΚΩΝ
 # ════════════════════════════════════════════════════════════════════
 REQUIRED = [("PyQt6", "PyQt6"), ("matplotlib", "matplotlib"), ("reportlab", "reportlab"),
-            ("openpyxl", "openpyxl"), ("PIL", "Pillow"), ("qrcode", "qrcode")]
+            ("openpyxl", "openpyxl"), ("PIL", "Pillow"), ("qrcode", "qrcode"), ("pillow_heif", "pillow-heif")]
 
 
 def _missing():
@@ -1563,7 +1563,7 @@ bootstrap()
 # ════════════════════════════════════════════════════════════════════
 #  2. IMPORTS
 # ════════════════════════════════════════════════════════════════════
-from PyQt6.QtCore import Qt, QDate, QTimer, QSize
+from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout,
@@ -1579,6 +1579,236 @@ matplotlib.use("QtAgg")
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 import matplotlib.dates as mdates
+
+# ════════════════════════════════════════════════════════════════════
+#  2b. ΘΕΜΑ (σκούρο / φωτεινό) – όλα τα χρώματα της εφαρμογής από εδώ
+# ════════════════════════════════════════════════════════════════════
+THEMES = {
+    "light": dict(dark=False, bg="#eef1f5", surface="#ffffff", surface2="#f4f6f9", input="#ffffff", border="#d5dde8",
+                  border2="#c3cdd9", text="#14202e", muted="#5d6d7e", faint="#8a96a3", primary="#2e86de",
+                  primary_h="#1b6fc2", sel="#2e86de", sel_text="#ffffff", header="#1e3a5f", header2="#2c4f7c",
+                  header_text="#ffffff", header_muted="#d6e2f0", guide_bg="#fff8e1", guide_border="#f1c40f",
+                  guide_text="#3d2f00", done_bg="#eafaf1", prog_bg="#fff5e6", todo_bg="#f4f6f8", stop_bg="#fdecea",
+                  track="#e3e6ea", tab="#e3e8ef", tab_sel="#ffffff", alt="#f7f9fb", grid="#e3e8ef",
+                  tooltip_bg="#fffbe6", disabled="#9aa5b1", btn="#e9edf2", btn_h="#dce3eb", chart_bg="#ffffff",
+                  wait="#7f8c8d"),
+    "dark": dict(dark=True, bg="#11151c", surface="#1a2029", surface2="#222a35", input="#1d242e", border="#2d3744",
+                 border2="#3c4858", text="#e8edf4", muted="#a6b1c0", faint="#7d8897", primary="#3b8ef3",
+                 primary_h="#5aa2f6", sel="#2f6fbf", sel_text="#ffffff", header="#1d3557", header2="#2b4a77",
+                 header_text="#ffffff", header_muted="#c9d6e6", guide_bg="#2e2914", guide_border="#8a6d12",
+                 guide_text="#ffe7a3", done_bg="#13301f", prog_bg="#33270f", todo_bg="#1f2631", stop_bg="#3b1d1d",
+                 track="#2c3542", tab="#171c24", tab_sel="#222a35", alt="#1e252f", grid="#2a3340",
+                 tooltip_bg="#273140", disabled="#6b7685", btn="#27303c", btn_h="#334052", chart_bg="#1a2029",
+                 wait="#8c97a6"),
+}
+T = dict(THEMES["light"])
+
+
+def theme_is_dark(mode):
+    if mode in ("dark", "light"):
+        return mode == "dark"
+    try:
+        return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    except Exception:
+        return False
+
+
+def _theme_icons():
+    d = os.path.join(local_dir(), "theme")
+    os.makedirs(d, exist_ok=True)
+    files = {
+        "check.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
+                     '<path d="M4 9.5l3.2 3.2L14 5.8" fill="none" stroke="#ffffff" stroke-width="2.6" '
+                     'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "up.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+                   f'<path d="M1.5 6.8L5 3.2l3.5 3.6" fill="none" stroke="{T["muted"]}" stroke-width="1.8" '
+                   'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "down.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+                     f'<path d="M1.5 3.2L5 6.8l3.5-3.6" fill="none" stroke="{T["muted"]}" stroke-width="1.8" '
+                     'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "dot.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
+                   '<circle cx="9" cy="9" r="4" fill="#ffffff"/></svg>',
+    }
+    out = {}
+    for n, c in files.items():
+        p = os.path.join(d, n)
+        try:
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(c)
+        except Exception:
+            pass
+        out[n] = p.replace("\\", "/")
+    return out
+
+
+def app_qss():
+    t = T
+    ic = _theme_icons()
+    return f"""
+QWidget {{ color:{t['text']}; }}
+QMainWindow, QDialog, QMessageBox {{ background:{t['bg']}; }}
+QLabel {{ background:transparent; }}
+QMenuBar {{ background:{t['surface']}; color:{t['text']}; border-bottom:1px solid {t['border']}; }}
+QMenuBar::item {{ padding:5px 10px; background:transparent; }}
+QMenuBar::item:selected {{ background:{t['btn_h']}; border-radius:4px; }}
+QMenu {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; padding:4px; }}
+QMenu::item {{ padding:7px 24px; border-radius:4px; }}
+QMenu::item:selected {{ background:{t['sel']}; color:{t['sel_text']}; }}
+QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}
+QToolBar {{ background:{t['surface']}; border:none; border-bottom:1px solid {t['border']}; padding:4px; spacing:2px; }}
+QToolBar QToolButton {{ color:{t['text']}; padding:6px 10px; border-radius:6px; background:transparent; }}
+QToolBar QToolButton:hover {{ background:{t['btn_h']}; }}
+QToolBar::separator {{ background:{t['border']}; width:1px; margin:6px 6px; }}
+QStatusBar {{ background:{t['surface']}; color:{t['muted']}; border-top:1px solid {t['border']}; }}
+QStatusBar QLabel {{ color:{t['muted']}; }}
+QTabWidget::pane {{ border:1px solid {t['border']}; border-radius:10px; background:{t['bg']}; top:-1px; }}
+QTabBar::tab {{ background:{t['tab']}; color:{t['muted']}; padding:8px 16px; border:1px solid {t['border']};
+               border-bottom:none; border-top-left-radius:8px; border-top-right-radius:8px; margin-right:3px; }}
+QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; font-weight:bold; border-top:3px solid {t['primary']}; }}
+QTabBar::tab:hover:!selected {{ color:{t['text']}; background:{t['btn_h']}; }}
+QPushButton {{ background:{t['btn']}; color:{t['text']}; border:1px solid {t['border2']}; border-radius:7px; padding:6px 12px; }}
+QPushButton:hover {{ background:{t['btn_h']}; border-color:{t['primary']}; }}
+QPushButton:pressed {{ background:{t['border2']}; }}
+QPushButton:disabled {{ color:{t['disabled']}; border-color:{t['border']}; }}
+QPushButton:flat {{ border:none; background:transparent; }}
+QToolButton {{ color:{t['text']}; }}
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QDateEdit, QComboBox {{
+    background:{t['input']}; color:{t['text']}; border:1px solid {t['border2']}; border-radius:6px; padding:5px 7px;
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus,
+QComboBox:focus {{ border:1px solid {t['primary']}; }}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QComboBox:disabled {{
+    color:{t['disabled']}; background:{t['surface2']}; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button {{ subcontrol-origin:border;
+    subcontrol-position:top right; width:20px; border:none; border-left:1px solid {t['border']}; }}
+QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button {{ subcontrol-origin:border;
+    subcontrol-position:bottom right; width:20px; border:none; border-left:1px solid {t['border']}; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow {{ image:url("{ic['up.svg']}"); width:10px; height:10px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QComboBox::down-arrow {{
+    image:url("{ic['down.svg']}"); width:11px; height:11px; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover,
+QDoubleSpinBox::down-button:hover {{ background:{t['btn_h']}; }}
+QComboBox::drop-down, QDateEdit::drop-down {{ subcontrol-origin:padding; subcontrol-position:top right; width:24px;
+    border:none; border-left:1px solid {t['border']}; }}
+QComboBox QAbstractItemView {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']};
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; outline:0; }}
+QTextBrowser {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px; padding:6px; }}
+QTableWidget, QTableView {{ background:{t['surface']}; alternate-background-color:{t['alt']}; color:{t['text']};
+    gridline-color:{t['grid']}; border:1px solid {t['border']}; border-radius:8px;
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
+QHeaderView::section {{ background:{t['surface2']}; color:{t['muted']}; font-weight:bold; padding:6px 4px; border:none;
+    border-right:1px solid {t['grid']}; border-bottom:1px solid {t['border']}; }}
+QTableCornerButton::section {{ background:{t['surface2']}; border:none; }}
+QListWidget {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px; padding:4px; outline:0; }}
+QListWidget::item {{ padding:7px; border-radius:6px; }}
+QListWidget::item:hover {{ background:{t['surface2']}; }}
+QListWidget::item:selected {{ background:{t['sel']}; color:{t['sel_text']}; }}
+QCheckBox, QRadioButton {{ color:{t['text']}; spacing:8px; background:transparent; }}
+QCheckBox::indicator, QListWidget::indicator, QTableWidget::indicator, QGroupBox::indicator {{
+    width:18px; height:18px; border:2px solid {t['border2']}; border-radius:5px; background:{t['input']}; }}
+QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color:{t['primary']}; }}
+QCheckBox::indicator:checked, QListWidget::indicator:checked, QTableWidget::indicator:checked, QGroupBox::indicator:checked {{
+    background:{t['primary']}; border-color:{t['primary']}; image:url("{ic['check.svg']}"); }}
+QCheckBox::indicator:disabled {{ background:{t['surface2']}; border-color:{t['border']}; }}
+QRadioButton::indicator {{ width:18px; height:18px; border:2px solid {t['border2']}; border-radius:10px; background:{t['input']}; }}
+QRadioButton::indicator:checked {{ background:{t['primary']}; border-color:{t['primary']}; image:url("{ic['dot.svg']}"); }}
+QGroupBox {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:10px; margin-top:16px; padding:10px 8px 8px 8px; }}
+QGroupBox::title {{ subcontrol-origin:margin; left:12px; padding:0 6px; color:{t['text']}; font-weight:bold; }}
+QProgressBar {{ background:{t['track']}; border:none; border-radius:5px; text-align:center; color:{t['text']}; }}
+QProgressBar::chunk {{ background:#27ae60; border-radius:5px; }}
+QSlider::groove:horizontal {{ height:6px; background:{t['track']}; border-radius:3px; }}
+QSlider::sub-page:horizontal {{ background:{t['primary']}; border-radius:3px; }}
+QSlider::handle:horizontal {{ background:{t['primary']}; width:18px; height:18px; margin:-7px 0; border-radius:9px; }}
+QScrollArea {{ background:transparent; border:none; }}
+QScrollArea > QWidget > QWidget {{ background:transparent; }}
+QScrollBar:vertical {{ background:transparent; width:12px; margin:2px; }}
+QScrollBar::handle:vertical {{ background:{t['border2']}; border-radius:4px; min-height:30px; }}
+QScrollBar:horizontal {{ background:transparent; height:12px; margin:2px; }}
+QScrollBar::handle:horizontal {{ background:{t['border2']}; border-radius:4px; min-width:30px; }}
+QScrollBar::handle:hover {{ background:{t['primary']}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
+QToolTip {{ color:{t['text']}; background:{t['tooltip_bg']}; border:1px solid {t['border2']}; padding:5px; border-radius:4px; }}
+QCalendarWidget QWidget {{ alternate-background-color:{t['surface2']}; }}
+QCalendarWidget QAbstractItemView {{ background:{t['surface']}; color:{t['text']};
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
+QCalendarWidget QToolButton {{ color:{t['text']}; background:transparent; padding:4px; }}
+QCalendarWidget #qt_calendar_navigationbar {{ background:{t['surface2']}; }}
+"""
+
+
+def apply_theme(app, mode="auto"):
+    """Σκούρο ή φωτεινό θέμα (αυτόματα όπως τα Windows) με σωστή αντίθεση σε όλα τα γράμματα."""
+    from PyQt6.QtGui import QPalette
+    app.setStyle("Fusion")
+    T.clear()
+    T.update(THEMES["dark" if theme_is_dark(mode) else "light"])
+    pal = QPalette()
+    C, G = QPalette.ColorRole, QPalette.ColorGroup
+    for role, key in ((C.Window, "bg"), (C.WindowText, "text"), (C.Base, "input"), (C.AlternateBase, "alt"),
+                      (C.Text, "text"), (C.Button, "btn"), (C.ButtonText, "text"), (C.ToolTipBase, "tooltip_bg"),
+                      (C.ToolTipText, "text"), (C.Highlight, "sel"), (C.HighlightedText, "sel_text"),
+                      (C.Link, "primary"), (C.PlaceholderText, "faint"), (C.Light, "surface2"), (C.Midlight, "border"),
+                      (C.Mid, "border2"), (C.Dark, "faint"), (C.Shadow, "bg")):
+        pal.setColor(role, QColor(T[key]))
+    for role in (C.WindowText, C.Text, C.ButtonText):
+        pal.setColor(G.Disabled, role, QColor(T["disabled"]))
+    app.setPalette(pal)
+    app.setStyleSheet(app_qss())
+
+
+def theme_fig(fig):
+    """Διαγράμματα οθόνης στα χρώματα του θέματος (τα PDF μένουν πάντα φωτεινά)."""
+    if not T.get("dark"):
+        return
+    from matplotlib.colors import to_rgb, to_hex
+    bg, txt, mut = T["chart_bg"], T["text"], T["muted"]
+
+    def dark_col(c):
+        try:
+            r, g, b = to_rgb(c)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45
+        except Exception:
+            return False
+
+    fig.set_facecolor(bg)
+    for t in fig.texts:
+        if dark_col(t.get_color()):
+            t.set_color(txt)
+    for ax in fig.axes:
+        ax.set_facecolor(bg)
+        ax.title.set_color(txt)
+        ax.xaxis.label.set_color(mut)
+        ax.yaxis.label.set_color(mut)
+        ax.tick_params(colors=mut, which="both")
+        for sp in ax.spines.values():
+            sp.set_color(T["border2"])
+        for t in ax.texts + ax.get_xticklabels() + ax.get_yticklabels():
+            if dark_col(t.get_color()):
+                t.set_color(txt)
+            bb = t.get_bbox_patch()
+            if bb is not None:
+                bb.set_facecolor(T["surface2"])
+                bb.set_edgecolor(T["border2"])
+        for p in ax.patches:
+            try:
+                if to_hex(p.get_facecolor()) in ("#e3e6ea", "#bdc3c7", "#c8d6e5"):
+                    p.set_facecolor(T["track"])
+                if to_hex(p.get_edgecolor()) == "#ffffff":
+                    p.set_edgecolor(bg)
+            except Exception:
+                pass
+        for ln in ax.get_lines():
+            if to_hex(ln.get_color()) == "#1e3a5f":
+                ln.set_color("#8fb3e8")
+        lg = ax.get_legend()
+        if lg:
+            lg.get_frame().set_facecolor(T["surface2"])
+            lg.get_frame().set_edgecolor(T["border2"])
+            for t in lg.get_texts():
+                t.set_color(txt)
+        for g in ax.get_xgridlines() + ax.get_ygridlines():
+            g.set_color(T["grid"])
 
 # ════════════════════════════════════════════════════════════════════
 #  7. ΔΙΑΓΡΑΜΜΑΤΑ (κοινά για οθόνη και PDF)
@@ -1950,11 +2180,11 @@ class PdfKit:
         from reportlab.platypus import Paragraph
         return Paragraph(html, st or self.c)
 
-    def header(self, p, title, subtitle):
+    def header(self, p, title, subtitle, store=None):
         from reportlab.platypus import Table, TableStyle, Image
         mm = self.mm
         block = [self.P(title, self.t), self.para(p["name"], self.pn), self.P(subtitle, self.s)]
-        logo = p.get("logo")
+        logo = store.photo_path(p.get("logo")) if (store and p.get("logo")) else p.get("logo")
         if logo and os.path.exists(logo):
             try:
                 from reportlab.lib.utils import ImageReader
@@ -2087,7 +2317,7 @@ def build_full_pdf(path, store, p, opts):
     sub = f"Ημερομηνία έκθεσης: {dt.datetime.now():%d/%m/%Y %H:%M}"
     if unit_id:
         sub += f"  ·  Θεμέλιο/ζώνη: {c.unit_name.get(unit_id, '')}"
-    story += k.header(p, "ΑΝΑΦΟΡΑ ΠΡΟΟΔΟΥ ΕΡΓΑΣΙΩΝ", sub)
+    story += k.header(p, "ΑΝΑΦΟΡΑ ΠΡΟΟΔΟΥ ΕΡΓΑΣΙΩΝ", sub, store)
     story.append(Spacer(1, 4 * mm))
     story.append(k.info_table([("Τοποθεσία", p.get("location")), ("Κύριος έργου", p.get("client")),
                                ("Ανάδοχος", p.get("contractor")), ("Υπεύθυνος", p.get("manager")),
@@ -2237,7 +2467,7 @@ def build_weekly_pdf(path, store, p, d1, d2, opts):
     c = Calc(p)
     tasks = p["tasks"]
     multi = len(p["units"]) > 1
-    story = k.header(p, "ΕΒΔΟΜΑΔΙΑΙΑ ΑΝΑΦΟΡΑ ΠΡΟΟΔΟΥ",
+    story = k.header(p, "ΕΒΔΟΜΑΔΙΑΙΑ ΑΝΑΦΟΡΑ ΠΡΟΟΔΟΥ", store=store, subtitle=
                      f"Περίοδος: {d1:%d/%m/%Y} – {d2:%d/%m/%Y}  ·  Έκδοση: {dt.datetime.now():%d/%m/%Y %H:%M}")
     story.append(Spacer(1, 4 * mm))
     before = c.overall_actual_at(tasks, d1 - dt.timedelta(days=1))
@@ -2527,6 +2757,195 @@ def excel_export(path, p):
 
 
 # ════════════════════════════════════════════════════════════════════
+#  10a. ΕΙΚΟΝΕΣ (όλες οι μορφές → αυτόματη περιστροφή / κόψιμο / σμίκρυνση / μετατροπή)
+#       ΤΟΠΟΘΕΣΙΑ με αυτόματες προτάσεις (Open-Meteo)
+# ════════════════════════════════════════════════════════════════════
+IMG_EXT = ("png", "jpg", "jpeg", "jfif", "svg", "webp", "bmp", "gif", "tif", "tiff", "ico", "heic", "heif", "avif", "tga")
+IMG_FILTER = "Όλες οι εικόνες (" + " ".join(f"*.{e} *.{e.upper()}" for e in IMG_EXT) + ");;Όλα τα αρχεία (*.*)"
+
+
+def load_any_image(path):
+    """Ανοίγει οποιαδήποτε εικόνα (και SVG / HEIC) → PIL Image RGBA, σωστά περιστραμμένη."""
+    from PIL import Image as PILImage, ImageOps
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    if ext == "svg":
+        from PyQt6.QtSvg import QSvgRenderer
+        from PyQt6.QtGui import QImage, QPainter
+        from PyQt6.QtCore import QBuffer, QIODevice
+        r = QSvgRenderer(path)
+        if not r.isValid():
+            raise ValueError("Μη έγκυρο SVG")
+        sz = r.defaultSize()
+        w, h = max(1, sz.width()), max(1, sz.height())
+        k = 1600 / max(w, h)
+        qi = QImage(int(w * k), int(h * k), QImage.Format.Format_ARGB32)
+        qi.fill(0)
+        pn = QPainter(qi)
+        r.render(pn)
+        pn.end()
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        qi.save(buf, "PNG")
+        im = PILImage.open(io.BytesIO(bytes(buf.data())))
+    else:
+        if ext in ("heic", "heif", "avif"):
+            try:
+                import pillow_heif
+                pillow_heif.register_heif_opener()
+            except Exception:
+                pass
+        try:
+            im = PILImage.open(path)
+            im.load()
+        except Exception:
+            # τελευταία προσπάθεια μέσω Qt (π.χ. ICO / TGA που το Pillow δεν ανοίγει)
+            from PyQt6.QtGui import QImage
+            from PyQt6.QtCore import QBuffer, QIODevice
+            qi = QImage(path)
+            if qi.isNull():
+                raise ValueError("Η εικόνα δεν αναγνωρίζεται")
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            qi.save(buf, "PNG")
+            im = PILImage.open(io.BytesIO(bytes(buf.data())))
+        if getattr(im, "n_frames", 1) > 1:
+            im.seek(0)
+        im = ImageOps.exif_transpose(im)
+    return im.convert("RGBA")
+
+
+def auto_crop(im, tol=18, pad=6):
+    """Κόβει διάφανα ή μονόχρωμα (π.χ. λευκά) περιθώρια γύρω από το λογότυπο."""
+    from PIL import ImageChops, Image as PILImage
+    a = im.getchannel("A")
+    if a.getextrema()[0] < 250:                          # έχει διαφάνεια
+        box = a.point(lambda v: 255 if v > 10 else 0).getbbox()
+    else:
+        rgb = im.convert("RGB")
+        bgc = rgb.getpixel((0, 0))
+        diff = ImageChops.difference(rgb, PILImage.new("RGB", rgb.size, bgc)).convert("L")
+        box = diff.point(lambda v: 255 if v > tol else 0).getbbox()
+    if not box:
+        return im
+    l, t, r, b = box
+    return im.crop((max(0, l - pad), max(0, t - pad), min(im.width, r + pad), min(im.height, b + pad)))
+
+
+def prepare_logo(src, store, pid):
+    """Λογότυπο → κόψιμο κενών, μέγιστο 900×450, PNG στον φάκελο δεδομένων (συγχρονίζεται κι αυτό)."""
+    im = auto_crop(load_any_image(src))
+    im.thumbnail((900, 450))
+    d = os.path.join(store.dir, "photos", "_logos")
+    os.makedirs(d, exist_ok=True)
+    name = f"{pid}_{new_id()}.png"
+    im.save(os.path.join(d, name), "PNG", optimize=True)
+    return f"photos/_logos/{name}"
+
+
+def prepare_photo(src, dst):
+    """Φωτογραφία → σωστή περιστροφή, μέγιστο 2000 px, JPEG."""
+    from PIL import Image as PILImage
+    im = load_any_image(src)
+    if im.mode == "RGBA":
+        bg = PILImage.new("RGB", im.size, (255, 255, 255))
+        bg.paste(im, mask=im.getchannel("A"))
+        im = bg
+    im.thumbnail((2000, 2000))
+    im.save(dst, "JPEG", quality=88, optimize=True)
+
+
+def geocode_many(name, n=8):
+    q = urllib.parse.urlencode({"name": name, "count": n, "language": "el", "format": "json"})
+    d = http_json("https://geocoding-api.open-meteo.com/v1/search?" + q)
+    out = []
+    for r in d.get("results") or []:
+        parts = [r.get("name", ""), r.get("admin2") or "", r.get("admin1") or "", r.get("country") or ""]
+        label = ", ".join(x for i, x in enumerate(parts) if x and x not in parts[:i])
+        out.append((label, float(r["latitude"]), float(r["longitude"]), r.get("name", "")))
+    return out
+
+
+class PlaceEdit(QLineEdit):
+    """Τοποθεσία: γράφεις «Πτολ» → προτείνει «Πτολεμαΐδα, Κοζάνη, Ελλάδα» → διαλέγεις → συντεταγμένες μόνες τους."""
+    picked = pyqtSignal(float, float, str)
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        from PyQt6.QtWidgets import QCompleter
+        from PyQt6.QtCore import QStringListModel
+        self.setPlaceholderText("γράψτε π.χ. «Πτολ» και διαλέξτε από τη λίστα")
+        self.model_ = QStringListModel(self)
+        self.comp = QCompleter(self.model_, self)
+        self.comp.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self.comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.setCompleter(self.comp)
+        self.results = []
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(350)
+        self.timer.timeout.connect(self._search)
+        self.textEdited.connect(lambda _t: self.timer.start())
+        self.comp.activated[str].connect(self._chosen)
+        self._bg = None
+        self._seq = 0
+
+    def _search(self):
+        q = self.text().strip()
+        if len(q) < 2:
+            return
+        self._seq += 1
+        seq = self._seq
+
+        def done(r, e):
+            if seq != self._seq or e or r is None:
+                return
+            self.results = r
+            self.model_.setStringList([x[0] for x in r])
+            if r and self.hasFocus():
+                self.comp.complete()
+        self._bg = run_bg(self, lambda: geocode_many(q), done)
+
+    def _chosen(self, label):
+        for lab, lat, lon, short in self.results:
+            if lab == label:
+                QTimer.singleShot(0, lambda s=short: self.setText(s))
+                self.picked.emit(lat, lon, lab)
+                return
+
+
+class LogoBox(QLabel):
+    """Προεπισκόπηση λογοτύπου – δέχεται και σύρσιμο αρχείου (drag & drop)."""
+    dropped = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.setFixedSize(260, 110)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(f"border:2px dashed {T['border2']};border-radius:10px;background:{T['surface2']};"
+                           f"color:{T['muted']};")
+        self.setText("🖼 Σύρετε εδώ λογότυπο\n(οποιαδήποτε εικόνα)")
+
+    def show_file(self, full):
+        pm = QPixmap(full) if full and os.path.exists(full) else QPixmap()
+        if pm.isNull():
+            self.setPixmap(QPixmap())
+            self.setText("🖼 Σύρετε εδώ λογότυπο\n(οποιαδήποτε εικόνα)")
+        else:
+            self.setPixmap(pm.scaled(240, 96, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation))
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        urls = e.mimeData().urls()
+        if urls:
+            self.dropped.emit(urls[0].toLocalFile())
+
+
+# ════════════════════════════════════════════════════════════════════
 #  10. ΔΙΑΛΟΓΟΙ
 # ════════════════════════════════════════════════════════════════════
 def qdate(d):
@@ -2606,7 +3025,7 @@ class TaskDialog(QDialog):
         self.sl_p.setValue(int(t.get("progress", 0) or 0))
         self.lbl_p = QLabel()
         h = QHBoxLayout(); h.addWidget(self.sl_p, 1); h.addWidget(self.lbl_p); f.addRow("Πρόοδος:", h)
-        self.lbl_days = QLabel(); self.lbl_days.setStyleSheet("font-weight:bold;color:#1e3a5f;")
+        self.lbl_days = QLabel(); self.lbl_days.setStyleSheet(f"font-weight:bold;color:{T['primary']};")
         f.addRow("Διάρκεια:", self.lbl_days)
         self.ed_notes = QPlainTextEdit(t.get("notes", "")); self.ed_notes.setFixedHeight(70)
         f.addRow("Σημειώσεις:", self.ed_notes)
@@ -2756,21 +3175,24 @@ class TaskDialog(QDialog):
             self.lst_ph.addItem(it)
 
     def _add_photos(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Φωτογραφίες", "", "Εικόνες (*.jpg *.jpeg *.png *.bmp *.webp)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Φωτογραφίες", "", IMG_FILTER)
         if not files:
             return
         pid = self.p["id"]
         dst_dir = self.store.photo_dir(pid)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         for fpath in files:
-            ext = os.path.splitext(fpath)[1].lower()
-            name = new_id() + ext
+            name = new_id() + ".jpg"
             try:
-                shutil.copy2(fpath, os.path.join(dst_dir, name))
+                prepare_photo(fpath, os.path.join(dst_dir, name))     # περιστροφή, σμίκρυνση, JPEG
             except Exception as ex:
-                QMessageBox.warning(self, "Φωτογραφία", f"Αποτυχία αντιγραφής:\n{fpath}\n{ex}")
+                QApplication.restoreOverrideCursor()
+                QMessageBox.warning(self, "Φωτογραφία", f"Η εικόνα δεν ανοίγει:\n{fpath}\n{ex}")
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 continue
             d = self._photo_date(fpath)
             self.photos.append({"file": f"photos/{pid}/{name}", "date": d.isoformat(), "caption": ""})
+        QApplication.restoreOverrideCursor()
         self._fill_photos()
 
     @staticmethod
@@ -2908,26 +3330,39 @@ class TaskDialog(QDialog):
 class ProjectDialog(QDialog):
     def __init__(self, parent, p):
         super().__init__(parent)
-        self.setWindowTitle("Στοιχεία έργου")
-        self.setMinimumWidth(540)
+        self.setWindowTitle("⚙ Στοιχεία έργου")
+        self.setMinimumWidth(760)
         self.p = p
+        self.store = getattr(parent, "store", None)
+        self.logo_rel = p.get("logo", "")
         lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("<h2>⚙ Στοιχεία έργου</h2>"))
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.ed_name = QPlainTextEdit(p.get("name", ""))
+        self.ed_name.setPlaceholderText("π.χ. ΚΑΤΑΣΚΕΥΗ ΥΠΟΓΕΙΩΝ ΒΑΣΕΩΝ ΑΠΟ ΟΠΛΙΣΜΕΝΟ ΣΚΥΡΟΔΕΜΑ …")
+        self.ed_name.setFixedHeight(68)
+        self.ed_name.setStyleSheet("font-size:14px;font-weight:bold;")
+        form.addRow("Όνομα έργου *:", self.ed_name)
+        self.ed_loc = PlaceEdit(p.get("location", ""))
+        self.ed_loc.picked.connect(self._picked)
+        form.addRow("📍 Τοποθεσία:", self.ed_loc)
+        self.lbl_coord = QLabel()
+        self.lbl_coord.setStyleSheet(f"color:{T['muted']};")
+        self.ed_lat = QLineEdit(str(p.get("lat", ""))); self.ed_lon = QLineEdit(str(p.get("lon", "")))
+        self.ed_lat.setPlaceholderText("αυτόματα"); self.ed_lon.setPlaceholderText("αυτόματα")
+        self.ed_lat.setMaximumWidth(110); self.ed_lon.setMaximumWidth(110)
+        h = QHBoxLayout(); h.addWidget(QLabel("Πλ.")); h.addWidget(self.ed_lat); h.addWidget(QLabel("Μήκ."))
+        h.addWidget(self.ed_lon); h.addWidget(self.lbl_coord, 1)
+        form.addRow("Συντεταγμένες:", h)
         self.ed = {}
-        for key, lbl in [("name", "Όνομα έργου:"), ("location", "Τοποθεσία:"), ("client", "Κύριος έργου:"),
-                         ("contractor", "Ανάδοχος:"), ("manager", "Υπεύθυνος:")]:
+        for key, lbl in [("client", "Κύριος έργου:"), ("contractor", "Ανάδοχος:"), ("manager", "Υπεύθυνος:")]:
             e = QLineEdit(p.get(key, ""))
             self.ed[key] = e
             form.addRow(lbl, e)
         self.cb_mode = QComboBox(); self.cb_mode.addItems(DAY_MODES)
         self.cb_mode.setCurrentIndex(int(p.get("day_mode", 0)))
         form.addRow("Μέτρηση ημερών:", self.cb_mode)
-        self.ed_lat = QLineEdit(str(p.get("lat", ""))); self.ed_lon = QLineEdit(str(p.get("lon", "")))
-        self.ed_lat.setPlaceholderText("π.χ. 40.69"); self.ed_lon.setPlaceholderText("π.χ. 21.68")
-        bg = QPushButton("📍 Εύρεση από τοποθεσία"); bg.clicked.connect(self._geo)
-        h = QHBoxLayout(); h.addWidget(QLabel("Πλ.")); h.addWidget(self.ed_lat); h.addWidget(QLabel("Μήκ."))
-        h.addWidget(self.ed_lon); h.addWidget(bg)
-        form.addRow("Συντεταγμένες (καιρός):", h)
         self.sp_rain = QDoubleSpinBox(); self.sp_rain.setRange(0, 500); self.sp_rain.setSuffix(" mm")
         self.sp_rain.setValue(float(p.get("rain_mm", 10)))
         self.sp_frost = QDoubleSpinBox(); self.sp_frost.setRange(-40, 20); self.sp_frost.setSuffix(" °C")
@@ -2935,52 +3370,117 @@ class ProjectDialog(QDialog):
         h = QHBoxLayout(); h.addWidget(QLabel("Βροχή ≥")); h.addWidget(self.sp_rain)
         h.addWidget(QLabel("  ή ελάχιστη ≤")); h.addWidget(self.sp_frost); h.addStretch()
         form.addRow("Πρόταση διακοπής:", h)
-        self.ed_logo = QLineEdit(p.get("logo", "")); self.ed_logo.setPlaceholderText("προαιρετικό – εμφανίζεται στο PDF")
-        b = QPushButton("…"); b.setFixedWidth(32); b.clicked.connect(self._logo)
-        h = QHBoxLayout(); h.addWidget(self.ed_logo); h.addWidget(b)
-        form.addRow("Λογότυπο (PNG/JPG):", h)
-        self.ed_notes = QPlainTextEdit(p.get("notes", "")); self.ed_notes.setFixedHeight(70)
+        self.logo = LogoBox()
+        self.logo.dropped.connect(self._set_logo)
+        bl = QPushButton("🖼 Επιλογή λογοτύπου…"); bl.clicked.connect(self._logo)
+        bx = QPushButton("✕ Αφαίρεση"); bx.clicked.connect(lambda: self._clear_logo())
+        v = QVBoxLayout(); v.addWidget(bl); v.addWidget(bx)
+        v.addWidget(QLabel(f"<small style='color:{T['muted']}'>PNG, JPG, SVG, WEBP, HEIC…<br>"
+                           "κόβονται αυτόματα τα κενά<br>και μικραίνει για το PDF</small>"))
+        v.addStretch()
+        h = QHBoxLayout(); h.addWidget(self.logo); h.addLayout(v); h.addStretch()
+        form.addRow("Λογότυπο (PDF):", h)
+        self.ed_notes = QPlainTextEdit(p.get("notes", "")); self.ed_notes.setFixedHeight(64)
         form.addRow("Σημειώσεις έργου:", self.ed_notes)
         lay.addLayout(form)
         bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
+        self._show_logo()
+        self._coord_label()
+        self.ed_name.textChanged.connect(self._fit_name)
+        QTimer.singleShot(0, self._fit)
 
-    def _geo(self):
-        name = self.ed["location"].text().strip()
-        if not name:
-            QMessageBox.information(self, "Τοποθεσία", "Γράψτε πρώτα την τοποθεσία (π.χ. Αμύνταιο).")
+    def _fit(self):
+        """Το παράθυρο μεγαλώνει ανάλογα με τον τίτλο (έως 90% της οθόνης)."""
+        fm = self.ed_name.fontMetrics()
+        w = fm.horizontalAdvance(" ".join(self.ed_name.toPlainText().split())) + 300
+        scr = self.screen().availableGeometry() if self.screen() else None
+        maxw = int(scr.width() * 0.9) if scr else 1600
+        self.resize(max(780, min(w, maxw)), self.height())
+        self._fit_name()
+
+    def _fit_name(self):
+        """Το κουτί του ονόματος ψηλώνει όσες γραμμές χρειάζεται ο τίτλος (έως 4)."""
+        fm = self.ed_name.fontMetrics()
+        avail = max(100, self.ed_name.viewport().width() - 12)
+        words, lines, cur = " ".join(self.ed_name.toPlainText().split()).split(" "), 1, 0
+        for wd in words:
+            ww = fm.horizontalAdvance(wd + " ")
+            if cur and cur + ww > avail:
+                lines += 1
+                cur = 0
+            cur += ww
+        self.ed_name.setFixedHeight(min(4, max(1, lines)) * fm.lineSpacing() + 22)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._fit_name()
+
+    def _coord_label(self, txt=""):
+        if txt:
+            self.lbl_coord.setText("✔ " + txt)
+        elif self.ed_lat.text() and self.ed_lon.text():
+            self.lbl_coord.setText("✔ ο καιρός θα κατεβαίνει αυτόματα")
+        else:
+            self.lbl_coord.setText("γράψτε τοποθεσία και διαλέξτε από τη λίστα")
+
+    def _picked(self, lat, lon, label):
+        self.ed_lat.setText(f"{lat:.4f}")
+        self.ed_lon.setText(f"{lon:.4f}")
+        self._coord_label(label)
+
+    def _show_logo(self):
+        full = self.store.photo_path(self.logo_rel) if (self.store and self.logo_rel) else self.logo_rel
+        self.logo.show_file(full)
+
+    def _set_logo(self, path):
+        if not path or not os.path.isfile(path):
+            return
+        if not self.store:
+            self.logo_rel = path
+            self._show_logo()
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            r = geocode(name)
+            self.logo_rel = prepare_logo(path, self.store, self.p.get("id", "p"))
         except Exception as ex:
-            r = None
-            err = str(ex)
-        else:
-            err = "Δεν βρέθηκε η τοποθεσία."
-        QApplication.restoreOverrideCursor()
-        if not r:
-            QMessageBox.warning(self, "Τοποθεσία", f"{err}\nΓράψτε τις συντεταγμένες χειροκίνητα.")
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Λογότυπο", f"Η εικόνα δεν ανοίγει:\n{ex}")
             return
-        self.ed_lat.setText(f"{r[0]:.4f}"); self.ed_lon.setText(f"{r[1]:.4f}")
-        QMessageBox.information(self, "Τοποθεσία", f"Βρέθηκε: {r[2]}")
+        QApplication.restoreOverrideCursor()
+        self._show_logo()
+
+    def _clear_logo(self):
+        self.logo_rel = ""
+        self._show_logo()
 
     def _logo(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Λογότυπο", "", "Εικόνες (*.png *.jpg *.jpeg)")
+        f, _ = QFileDialog.getOpenFileName(self, "Λογότυπο", "", IMG_FILTER)
         if f:
-            self.ed_logo.setText(f)
+            self._set_logo(f)
 
     def _ok(self):
-        if not self.ed["name"].text().strip():
+        name = " ".join(self.ed_name.toPlainText().split())
+        if not name:
             QMessageBox.warning(self, "Έργο", "Δώστε όνομα έργου.")
             return
+        loc = " ".join(self.ed_loc.text().split())
+        if loc and loc != self.p.get("location") and not self.ed_lat.text().strip():
+            try:                                         # δεν διάλεξε από τη λίστα → πρώτο αποτέλεσμα
+                r = geocode(loc)
+                if r:
+                    self.ed_lat.setText(f"{r[0]:.4f}"); self.ed_lon.setText(f"{r[1]:.4f}")
+            except Exception:
+                pass
+        self.p["name"] = name
+        self.p["location"] = loc
         for k, e in self.ed.items():
-            self.p[k] = e.text().strip()
+            self.p[k] = " ".join(e.text().split())
         self.p["day_mode"] = self.cb_mode.currentIndex()
         self.p["lat"] = self.ed_lat.text().strip().replace(",", ".")
         self.p["lon"] = self.ed_lon.text().strip().replace(",", ".")
         self.p["rain_mm"] = self.sp_rain.value()
         self.p["frost_c"] = self.sp_frost.value()
-        self.p["logo"] = self.ed_logo.text().strip()
+        self.p["logo"] = self.logo_rel
         self.p["notes"] = self.ed_notes.toPlainText()
         self.accept()
 
@@ -3167,7 +3667,7 @@ class LogDialog(QDialog):
         self.ed_n = QPlainTextEdit(e.get("notes", "")); self.ed_n.setFixedHeight(60); f.addRow("Σημειώσεις:", self.ed_n)
         self.chk_done = QCheckBox("Η εργασία ολοκληρώθηκε αυτή την ημέρα")
         f.addRow(self.chk_done)
-        self.lbl_w = QLabel(); self.lbl_w.setStyleSheet("color:#555;"); f.addRow("Καιρός:", self.lbl_w)
+        self.lbl_w = QLabel(); self.lbl_w.setStyleSheet(f"color:{T['muted']};"); f.addRow("Καιρός:", self.lbl_w)
         lay.addLayout(f)
         bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
         self.cb_t.currentIndexChanged.connect(self._upd)
@@ -3325,6 +3825,11 @@ class SettingsDialog(QDialog):
         self.ed_user = QLineEdit(cfg.get("user", "")); f2.addRow("Όνομα χρήστη:", self.ed_user)
         self.chk_ro = QCheckBox("Λειτουργία μόνο ανάγνωσης σε αυτόν τον υπολογιστή (π.χ. επιβλέπων)")
         self.chk_ro.setChecked(bool(cfg.get("readonly"))); f2.addRow(self.chk_ro)
+        self.cb_theme = QComboBox()
+        for k, l in (("auto", "🌓 Αυτόματο (όπως τα Windows)"), ("dark", "🌙 Σκούρο"), ("light", "☀ Φωτεινό")):
+            self.cb_theme.addItem(l, k)
+        self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(cfg.get("theme", "auto"))))
+        f2.addRow("Εμφάνιση:", self.cb_theme)
         self.chk_upd = QCheckBox("🔄 Αυτόματος έλεγχος για νέα έκδοση (GitHub)")
         self.chk_upd.setChecked(bool(cfg.get("auto_update", True))); f2.addRow(self.chk_upd)
         lay.addWidget(g2)
@@ -3381,6 +3886,7 @@ class SettingsDialog(QDialog):
             return
         self.cfg.update(data_dir=d, user=self.ed_user.text().strip() or getpass.getuser(),
                         readonly=self.chk_ro.isChecked(), auto_update=self.chk_upd.isChecked(),
+                        theme=self.cb_theme.currentData(),
                         sync_mode="client" if self.r_cli.isChecked() else "host" if self.r_host.isChecked() else "off",
                         server_url=norm_url(self.ed_url.text()), server_pin=self.ed_pin.text().strip(),
                         host_port=self.sp_port.value(), host_pin=self.ed_hpin.text().strip())
@@ -3452,8 +3958,15 @@ class CheckListDialog(QDialog):
 # ════════════════════════════════════════════════════════════════════
 #  10b. ΕΥΚΟΛΗ ΧΡΗΣΗ: Σήμερα, πλακίδια, οδηγός, λίστα ελέγχου, OTA, συγχρονισμός
 # ════════════════════════════════════════════════════════════════════
-BIG_BTN = ("QPushButton{font-size:15px;font-weight:bold;padding:14px 10px;border-radius:10px;color:white;background:%s;}"
-           "QPushButton:hover{background:%s;} QPushButton:disabled{background:#d5dbe1;color:#6b7785;}")
+class _BigBtn:
+    def __mod__(self, cols):
+        c, h = cols
+        return ("QPushButton{font-size:15px;font-weight:bold;padding:14px 10px;border-radius:10px;color:white;border:none;"
+                f"background:{c};}} QPushButton:hover{{background:{h};}} "
+                f"QPushButton:disabled{{background:{T['btn']};color:{T['disabled']};}}")
+
+
+BIG_BTN = _BigBtn()
 C_BLUE, C_GREEN, C_ORANGE, C_RED, C_GREY, C_NAVY = "#2e86de", "#27ae60", "#f39c12", "#e74c3c", "#7f8c8d", "#1e3a5f"
 
 
@@ -3658,10 +4171,10 @@ class UnitDialog(QDialog):
             st = task_status(t)
             row = QFrame()
             row.setObjectName("row")
-            row.setStyleSheet("QLabel{color:#14202e;background:transparent;}")
-            row.setStyleSheet(row.styleSheet() + f"QFrame#row{{background:{'#eafaf1' if st == 'done' else '#fff5e6' if st == 'progress' else '#f4f6f8'};"
+            row.setStyleSheet(f"QLabel{{color:{T['text']};background:transparent;}}")
+            row.setStyleSheet(row.styleSheet() + f"QFrame#row{{background:{T['done_bg'] if st == 'done' else T['prog_bg'] if st == 'progress' else T['todo_bg']};"
                               f"border-left:6px solid {STATUS_COLOR[st]};border-radius:6px;"
-                              + ("border-top:2px solid #2e86de;border-right:2px solid #2e86de;border-bottom:2px solid #2e86de;"
+                              + (f"border-top:2px solid {T['primary']};border-right:2px solid {T['primary']};border-bottom:2px solid {T['primary']};"
                                  if cur is t else "") + "}")
             h = QHBoxLayout(row)
             icon = {"done": "✔", "progress": "◐", "todo": "○"}[st]
@@ -3678,7 +4191,7 @@ class UnitDialog(QDialog):
             pb.setRange(0, 100)
             pb.setValue(c.progress(t))
             pb.setFixedWidth(110)
-            pb.setStyleSheet(f"QProgressBar{{border:1px solid #ccc;border-radius:4px;background:white;text-align:center;}}"
+            pb.setStyleSheet(f"QProgressBar{{border:1px solid {T['border2']};border-radius:4px;background:{T['input']};text-align:center;color:{T['text']};}}"
                              f"QProgressBar::chunk{{background:{STATUS_COLOR[st]};}}")
             h.addWidget(pb)
             if st == "todo":
@@ -3734,9 +4247,9 @@ class UnitTile(QFrame):
         cur = unit_current(p, u["id"])
         col = C_GREEN if done else (C_ORANGE if pct > 0 else C_GREY)
         late = any(c.plan_days(t) and c.days(t) > c.plan_days(t) and task_status(t) == "progress" for t in ts)
-        self.setStyleSheet(f"UnitTile QLabel{{color:#14202e;background:transparent;}} "
-                           f"UnitTile{{background:white;border:1px solid #d5dde8;border-top:6px solid {col};"
-                           f"border-radius:10px;}} UnitTile:hover{{border-color:#2e86de;}}")
+        self.setStyleSheet(f"UnitTile QLabel{{color:{T['text']};background:transparent;}} "
+                           f"UnitTile{{background:{T['surface']};border:1px solid {T['border']};border-top:6px solid {col};"
+                           f"border-radius:12px;}} UnitTile:hover{{border-color:{T['primary']};}}")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(168)
         self.setMinimumWidth(200)
@@ -3756,7 +4269,7 @@ class UnitTile(QFrame):
         pb.setValue(int(pct))
         pb.setTextVisible(False)
         pb.setFixedHeight(8)
-        pb.setStyleSheet(f"QProgressBar{{border:none;background:#e3e6ea;border-radius:4px;}}"
+        pb.setStyleSheet(f"QProgressBar{{border:none;background:{T['track']};border-radius:4px;}}"
                          f"QProgressBar::chunk{{background:{col};border-radius:4px;}}")
         v.addWidget(pb)
         if done:
@@ -3771,11 +4284,11 @@ class UnitTile(QFrame):
         lb.setWordWrap(True)
         v.addWidget(lb)
         k = c.status_counts(ts)
-        v.addWidget(QLabel(f"<small style='color:#667'>✔ {k['done']} · ◐ {k['progress']} · ○ {k['todo']}</small>"))
+        v.addWidget(QLabel(f"<small style='color:{T['muted']}'>✔ {k['done']} · ◐ {k['progress']} · ○ {k['todo']}</small>"))
         b = QPushButton("🎉 Έτοιμο" if done else ("✔ Τέλος → επόμενο" if cur and task_status(cur) == "progress"
                                                  else "▶ Έναρξη"))
         b.setStyleSheet(BIG_BTN % ((C_GREEN, "#1e8a4c") if cur and task_status(cur) == "progress" else (C_BLUE, "#1b6fc2"))
-                        if not done else BIG_BTN % ("#bdc3c7", "#bdc3c7"))
+                        if not done else BIG_BTN % (T['btn'], T['btn']))
         b.setMinimumHeight(38)
         b.setEnabled(bool(not done and not win.readonly))
         b.clicked.connect(lambda: win.do_next(self.uid))
@@ -3831,11 +4344,11 @@ class TodayPanel(QWidget):
         v.setSpacing(10)
         # μπάρα οδηγού
         self.guide = QFrame()
-        self.guide.setStyleSheet("QFrame{background:#fff8e1;border:1px solid #f1c40f;border-radius:10px;}")
+        self.guide.setStyleSheet(f"QFrame{{background:{T['guide_bg']};border:1px solid {T['guide_border']};border-radius:12px;}}")
         gh = QHBoxLayout(self.guide)
         self.g_text = QLabel()
         self.g_text.setWordWrap(True)
-        self.g_text.setStyleSheet("border:none;font-size:14px;color:#3d2f00;background:transparent;")
+        self.g_text.setStyleSheet(f"border:none;font-size:14px;color:{T['guide_text']};background:transparent;")
         gh.addWidget(self.g_text, 1)
         self.g_btn = QPushButton()
         self.g_btn.setStyleSheet(BIG_BTN % (C_ORANGE, "#d68910"))
@@ -3844,13 +4357,14 @@ class TodayPanel(QWidget):
         x = QPushButton("✕")
         x.setFlat(True)
         x.setToolTip("Απόκρυψη")
-        x.setStyleSheet("border:none;font-size:16px;color:#7a5c00;background:transparent;")
+        x.setStyleSheet(f"border:none;font-size:16px;color:{T['guide_text']};background:transparent;")
         x.clicked.connect(self._dismiss)
         gh.addWidget(x)
         v.addWidget(self.guide)
         # κεφαλίδα
         head = QFrame()
-        head.setStyleSheet("QFrame{background:#1e3a5f;border-radius:12px;} QLabel{color:white;border:none;}")
+        head.setStyleSheet(f"QFrame{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {T['header']},stop:1 {T['header2']});"
+                           f"border-radius:14px;}} QLabel{{color:{T['header_text']};border:none;background:transparent;}}")
         hh = QHBoxLayout(head)
         hh.setContentsMargins(18, 12, 18, 12)
         self.h_pct = QLabel()
@@ -3858,15 +4372,16 @@ class TodayPanel(QWidget):
         hh.addWidget(self.h_pct)
         vv = QVBoxLayout()
         self.h_name = QLabel()
-        self.h_name.setStyleSheet("font-size:18px;font-weight:bold;color:white;")
+        self.h_name.setWordWrap(True)
+        self.h_name.setStyleSheet("font-size:16px;font-weight:bold;color:white;")
         self.h_bar = QProgressBar()
         self.h_bar.setRange(0, 1000)
         self.h_bar.setTextVisible(False)
         self.h_bar.setFixedHeight(12)
-        self.h_bar.setStyleSheet("QProgressBar{border:none;background:#2c4f7c;border-radius:6px;}"
+        self.h_bar.setStyleSheet("QProgressBar{border:none;background:rgba(255,255,255,0.16);border-radius:6px;}"
                                  "QProgressBar::chunk{background:#2ecc71;border-radius:6px;}")
         self.h_info = QLabel()
-        self.h_info.setStyleSheet("font-size:13px;color:#d6e2f0;")
+        self.h_info.setStyleSheet(f"font-size:13px;color:{T['header_muted']};")
         vv.addWidget(self.h_name)
         vv.addWidget(self.h_bar)
         vv.addWidget(self.h_info)
@@ -3895,7 +4410,7 @@ class TodayPanel(QWidget):
         # πλακίδια
         tl = QHBoxLayout()
         self.t_title = QLabel("<b style='font-size:15px'>🧱 Θεμέλια / ζώνες</b>  "
-                              "<span style='color:#667'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>")
+                              f"<span style='color:{T['muted']}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>")
         tl.addWidget(self.t_title, 1)
         v.addLayout(tl)
         self.tiles = TilesArea()
@@ -3908,7 +4423,7 @@ class TodayPanel(QWidget):
         # σήμερα
         self.today = QLabel()
         self.today.setWordWrap(True)
-        self.today.setStyleSheet("background:#f4f7fb;border:1px solid #d5dde8;border-radius:8px;padding:8px;color:#14202e;")
+        self.today.setStyleSheet(f"background:{T['surface']};border:1px solid {T['border']};border-radius:10px;padding:10px;color:{T['text']};")
         v.addWidget(self.today)
         self._guide_key = None
 
@@ -3939,7 +4454,7 @@ class TodayPanel(QWidget):
                              "ή «▶ Ξεκινάει κάτι». Η εφαρμογή γράφει μόνη της το ημερολόγιο.",
                     "▶ Ξεκινάει κάτι", lambda: w.pick_tasks("start"))
         if not p.get("lat") and not p.get("location"):
-            return ("loc", "📍 Γράψε την <b>τοποθεσία</b> του έργου: ο καιρός και οι ημέρες βροχής βγαίνουν αυτόματα.",
+            return ("loc", "📍 Γράψε την <b>τοποθεσία</b> του έργου (π.χ. «Πτολ» → διάλεξε): ο καιρός όλου του έργου βγαίνει αυτόματα.",
                     "⚙ Στοιχεία έργου", w.edit_project)
         logged = any(e.get("date") == today.isoformat() for e in p.get("log", []))
         stopped = any(s.get("date") == today.isoformat() for s in p.get("stop_days", []))
@@ -3980,7 +4495,9 @@ class TodayPanel(QWidget):
             self.g_btn.setEnabled(not w.readonly or key == "upd")
         pct = c.overall(p["tasks"])
         self.h_pct.setText(f"{pct:.0f}%")
-        self.h_name.setText(p["name"])
+        nm = " ".join(p["name"].split())
+        self.h_name.setText(nm)
+        self.h_name.setToolTip(nm)
         self.h_bar.setValue(int(pct * 10))
         k = c.status_counts(p["tasks"])
         td = dt.date.today()
@@ -3990,20 +4507,20 @@ class TodayPanel(QWidget):
         sc = c.schedule(p["tasks"])
         if not p["tasks"]:
             self.h_light.setText("⚪ Χωρίς εργασίες")
-            self.h_light.setStyleSheet(self.h_light.styleSheet().split("background")[0] + "background:#5d6d7e;")
+            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;color:white;background:#5d6d7e;")
         elif sc and sc["delay"]:
             self.h_light.setText(f"🔴 Καθυστέρηση {sc['delay']} ημ.")
-            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;background:#c0392b;")
+            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;color:white;background:#c0392b;")
         elif sc:
             self.h_light.setText("🟢 Εντός προγράμματος")
-            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;background:#1e8449;")
+            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;color:white;background:#1e8449;")
         else:
             self.h_light.setText("🟡 Χωρίς πρόγραμμα")
-            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;background:#9a7d0a;")
+            self.h_light.setStyleSheet("font-size:15px;font-weight:bold;padding:8px 14px;border-radius:10px;color:white;background:#9a7d0a;")
         self.b_undo.setEnabled(bool(w.undo_stack) and not w.readonly)
         tiles = [UnitTile(w, p, u, c) for u in p["units"] if unit_tasks(p, u["id"])]
         if not tiles:
-            ph = QLabel("<div style='font-size:16px;color:#566573;padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>"
+            ph = QLabel(f"<div style='font-size:16px;color:{T['muted']};padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>"
                         "Πάτα <b>🧙 Ξεκίνα τον οδηγό</b> στην κίτρινη μπάρα – σε 1 λεπτό είναι όλα έτοιμα.</div>")
             ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
             tiles = [ph]
@@ -4024,7 +4541,7 @@ class TodayPanel(QWidget):
         if any(s.get("date") == td.isoformat() for s in p.get("stop_days", [])):
             lines.insert(0, "⛔ Σήμερα: ημέρα διακοπής")
         self.today.setText("<b>📋 Σήμερα:</b> " + ("<br>".join(lines[-8:]) if lines else
-                                                   "<span style='color:#888'>τίποτα ακόμα</span>"))
+                                                   f"<span style='color:{T['faint']}'>τίποτα ακόμα</span>"))
 
 
 class NewProjectWizard(QDialog):
@@ -4051,8 +4568,9 @@ class NewProjectWizard(QDialog):
         f.addRow(QLabel("<h2>1. Πώς λέγεται το έργο;</h2>"))
         self.ed_name = QLineEdit(p["name"] if p and not p.get("_placeholder") else "")
         self.ed_name.setPlaceholderText("π.χ. BESS Αμύνταιο II – Θεμέλια")
-        self.ed_loc = QLineEdit((p or {}).get("location", ""))
-        self.ed_loc.setPlaceholderText("π.χ. Αμύνταιο (για αυτόματο καιρό)")
+        self.ed_loc = PlaceEdit((p or {}).get("location", ""))
+        self.coords = None
+        self.ed_loc.picked.connect(lambda la, lo, lab: setattr(self, "coords", (la, lo)))
         self.ed_cli = QLineEdit((p or {}).get("client", ""))
         self.ed_con = QLineEdit((p or {}).get("contractor", ""))
         for e in (self.ed_name, self.ed_loc, self.ed_cli, self.ed_con):
@@ -4162,7 +4680,7 @@ class NewProjectWizard(QDialog):
         self.stack.setCurrentIndex(i)
         self.dots.setText("   ".join(
             (f"<b style='color:{C_BLUE};font-size:15px'>● {s}</b>" if k == i else
-             f"<span style='color:{'#27ae60' if k < i else '#aab'}'>{'✔' if k < i else '○'} {s}</span>")
+             f"<span style='color:{'#27ae60' if k < i else T['faint']}'>{'✔' if k < i else '○'} {s}</span>")
             for k, s in enumerate(self.STEPS)))
         self.b_back.setEnabled(i > 0)
         self.b_next.setText("✔ Δημιουργία έργου" if i == len(self.STEPS) - 1 else "Επόμενο ▶")
@@ -4179,7 +4697,10 @@ class NewProjectWizard(QDialog):
     def build(self, p):
         """Γεμίζει το έργο p."""
         p["name"] = self.ed_name.text().strip()
-        p["location"] = self.ed_loc.text().strip()
+        p["name"] = " ".join(p["name"].split())
+        p["location"] = " ".join(self.ed_loc.text().split())
+        if self.coords:
+            p["lat"], p["lon"] = f"{self.coords[0]:.4f}", f"{self.coords[1]:.4f}"
         p["client"] = self.ed_cli.text().strip()
         p["contractor"] = self.ed_con.text().strip()
         p["day_mode"] = self.cb_mode.currentIndex()
@@ -4465,6 +4986,7 @@ class ChartBox(QFrame):
     def refresh(self, c, tasks):
         try:
             self.draw(self.fig, c, tasks)
+            theme_fig(self.fig)
         except Exception as ex:
             self.fig.clear()
             self.fig.text(0.5, 0.5, f"Σφάλμα διαγράμματος:\n{ex}", ha="center")
@@ -4512,6 +5034,10 @@ class MainWindow(QMainWindow):
                 self, "Μόνο ανάγνωση", f"Τα δεδομένα είναι {self.ro_reason}.\n\n"
                 "Ανοίξατε σε λειτουργία ΜΟΝΟ ΑΝΑΓΝΩΣΗΣ – η οθόνη ανανεώνεται αυτόματα με τις αλλαγές."))
         self._sync_setup()
+        QTimer.singleShot(2500, lambda: self.weather_fetch(True))
+        self.wx_timer = QTimer(self)
+        self.wx_timer.timeout.connect(lambda: self.weather_fetch(True))
+        self.wx_timer.start(3 * 3600 * 1000)
         if self.cfg.get("auto_update", True) and time.time() - float(self.cfg.get("last_update_check", 0)) > 6 * 3600:
             QTimer.singleShot(4000, self.check_updates)
         if self.store.data.get("first_run", True) and not self.readonly:
@@ -4529,7 +5055,7 @@ class MainWindow(QMainWindow):
             self.edit_widgets.append(a)
         return a
 
-    def _btn(self, layout, txt, fn, tip="", edit=True, style="padding:6px 10px;"):
+    def _btn(self, layout, txt, fn, tip="", edit=True, style=""):
         b = QPushButton(txt)
         b.setToolTip(tip)
         b.clicked.connect(fn)
@@ -4594,15 +5120,20 @@ class MainWindow(QMainWindow):
         cw = QWidget(); self.setCentralWidget(cw)
         v = QVBoxLayout(cw)
         hp = QHBoxLayout()
-        l = QLabel("Έργο:"); l.setStyleSheet("font-weight:bold;font-size:14px;color:#14202e;")
-        self.cb_proj = QComboBox(); self.cb_proj.setMinimumWidth(300); self.cb_proj.setStyleSheet("font-size:14px;")
+        l = QLabel("Έργο:"); l.setStyleSheet(f"font-weight:bold;font-size:14px;color:{T['text']};")
+        self.cb_proj = QComboBox(); self.cb_proj.setMinimumWidth(300); self.cb_proj.setMaximumWidth(520)
+        self.cb_proj.setStyleSheet("font-size:14px;")
+        self.cb_proj.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cb_proj.setMinimumContentsLength(32)
         self.cb_proj.currentIndexChanged.connect(self._project_changed)
-        l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet("font-weight:bold;color:#14202e;")
+        l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet(f"font-weight:bold;color:{T['text']};")
         self.cb_unit = QComboBox(); self.cb_unit.setMinimumWidth(180)
         self.cb_unit.currentIndexChanged.connect(lambda *_: self.refresh())
-        hp.addWidget(l); hp.addWidget(self.cb_proj); hp.addSpacing(16); hp.addWidget(l2); hp.addWidget(self.cb_unit)
+        self.cb_proj.setMaximumWidth(16777215)
+        self.cb_proj.view().setMinimumWidth(700)
+        hp.addWidget(l); hp.addWidget(self.cb_proj, 3); hp.addSpacing(16); hp.addWidget(l2); hp.addWidget(self.cb_unit)
         hp.addSpacing(14)
-        self.lbl_info = QLabel(); self.lbl_info.setStyleSheet("color:#555;")
+        self.lbl_info = QLabel(); self.lbl_info.setStyleSheet(f"color:{T['muted']};")
         hp.addWidget(self.lbl_info, 1)
         v.addLayout(hp)
 
@@ -4620,7 +5151,7 @@ class MainWindow(QMainWindow):
         hb = QHBoxLayout()
         self.btn_add = QToolButton(); self.btn_add.setText("➕ Προσθήκη εργασίας ▾")
         self.btn_add.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_add.setStyleSheet("QToolButton{padding:6px 12px;font-weight:bold;background:#2e86de;color:white;"
+        self.btn_add.setStyleSheet("QToolButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;"
                                    "border-radius:4px;} QToolButton::menu-indicator{image:none;}")
         hb.addWidget(self.btn_add); self.edit_widgets.append(self.btn_add)
         self._btn(hb, "✏️ Επεξεργασία", self.edit_task, "Ή διπλό κλικ στη γραμμή", edit=False)
@@ -4647,16 +5178,16 @@ class MainWindow(QMainWindow):
         self.table.setColumnWidth(9, 130)
         self.table.doubleClicked.connect(lambda *_: self.edit_task())
         l1.addWidget(self.table, 1)
-        sm = QFrame(); sm.setStyleSheet("QFrame{background:#f4f7fb;border:1px solid #d5dde8;border-radius:6px;} QLabel{color:#14202e;}")
+        sm = QFrame(); sm.setStyleSheet(f"QFrame{{background:{T['surface']};border:1px solid {T['border']};border-radius:10px;}} QLabel{{color:{T['text']};}}")
         hs = QHBoxLayout(sm)
-        t = QLabel("Συνολική\nπρόοδος"); t.setStyleSheet("border:none;color:#555;")
-        self.lbl_pct = QLabel("0%"); self.lbl_pct.setStyleSheet("font-size:30px;font-weight:bold;color:#1e3a5f;border:none;")
+        t = QLabel("Συνολική\nπρόοδος"); t.setStyleSheet(f"border:none;color:{T['muted']};")
+        self.lbl_pct = QLabel("0%"); self.lbl_pct.setStyleSheet(f"font-size:30px;font-weight:bold;color:{T['primary']};border:none;")
         self.pb_total = QProgressBar(); self.pb_total.setRange(0, 1000); self.pb_total.setTextVisible(False)
         self.pb_total.setFixedHeight(22)
-        self.pb_total.setStyleSheet("QProgressBar{border:1px solid #c9d3df;border-radius:5px;background:#e3e6ea;}"
+        self.pb_total.setStyleSheet(f"QProgressBar{{border:none;border-radius:6px;background:{T['track']};}}"
                                     "QProgressBar::chunk{background:#27ae60;border-radius:4px;}")
-        self.lbl_stats = QLabel(); self.lbl_stats.setStyleSheet("border:none;color:#333;")
-        self.lbl_sched = QLabel(); self.lbl_sched.setStyleSheet("border:none;font-weight:bold;color:#14202e;")
+        self.lbl_stats = QLabel(); self.lbl_stats.setStyleSheet(f"border:none;color:{T['text']};")
+        self.lbl_sched = QLabel(); self.lbl_sched.setStyleSheet(f"border:none;font-weight:bold;color:{T['text']};")
         vv = QVBoxLayout(); vv.addWidget(self.pb_total); vv.addWidget(self.lbl_stats); vv.addWidget(self.lbl_sched)
         hs.addWidget(t); hs.addWidget(self.lbl_pct); hs.addLayout(vv, 1)
         l1.addWidget(sm)
@@ -4667,7 +5198,7 @@ class MainWindow(QMainWindow):
         w2 = QWidget(); l2 = QVBoxLayout(w2)
         hb = QHBoxLayout()
         self._btn(hb, "🧱 Νέα θεμέλια (μαζικά)", self.units_add,
-                  style="padding:6px 12px;font-weight:bold;background:#2e86de;color:white;border-radius:4px;")
+                  style="QPushButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;border-radius:7px;} QPushButton:hover{background:#1b6fc2;} QPushButton:disabled{background:#7f8c8d;}")
         self._btn(hb, "➕ Εργασίες σε θεμέλια", lambda: self.multi_add())
         self._btn(hb, "✏️ Μετονομασία", self.unit_rename)
         self._btn(hb, "📋 Αντιγραφή θεμελίου", self.unit_clone, "Νέο θεμέλιο με τις ίδιες εργασίες (χωρίς πρόοδο)")
@@ -4688,7 +5219,7 @@ class MainWindow(QMainWindow):
         w3 = QWidget(); l3 = QVBoxLayout(w3)
         hb = QHBoxLayout()
         self._btn(hb, "📓 Νέα εγγραφή", self.log_add,
-                  style="padding:6px 12px;font-weight:bold;background:#2e86de;color:white;border-radius:4px;")
+                  style="QPushButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;border-radius:7px;} QPushButton:hover{background:#1b6fc2;} QPushButton:disabled{background:#7f8c8d;}")
         self._btn(hb, "✏️ Επεξεργασία", self.log_edit)
         self._btn(hb, "🗑 Διαγραφή", self.log_delete)
         hb.addSpacing(20)
@@ -4735,15 +5266,16 @@ class MainWindow(QMainWindow):
         # ── Tab καιρός
         w5 = QWidget(); l5 = QVBoxLayout(w5)
         hb = QHBoxLayout()
-        self._btn(hb, "🌦 Λήψη καιρού", self.weather_fetch, "Από την πρώτη έναρξη έως σήμερα (Open-Meteo)",
-                  style="padding:6px 12px;font-weight:bold;background:#2e86de;color:white;border-radius:4px;")
+        self._btn(hb, "🌦 Ενημέρωση καιρού (όλο το έργο)", lambda: self.weather_fetch(False),
+                  "Αναδρομικά από την πρώτη ημέρα του έργου έως σήμερα – γίνεται και αυτόματα",
+                  style="QPushButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;border-radius:7px;} QPushButton:hover{background:#1b6fc2;} QPushButton:disabled{background:#7f8c8d;}")
         self._btn(hb, "💡 Πρόταση ημερών διακοπής", self.stop_suggest)
         self._btn(hb, "➕ Ημέρα διακοπής", self.stop_add)
         self._btn(hb, "🗑 Αφαίρεση διακοπής", self.stop_remove)
         hb.addStretch()
         l5.addLayout(hb)
-        l5.addWidget(QLabel("Τσεκάρετε τη στήλη «Διακοπή» για ημέρες που ΔΕΝ δουλέψατε (βροχή, παγετός, αργία). "
-                            "Αυτές δεν μετράνε στις ημέρες εργασιών."))
+        l5.addWidget(QLabel("🌦 Ο καιρός κατεβαίνει <b>αυτόματα</b> για όλη την περίοδο του έργου (και αναδρομικά). "
+                            "Τσεκάρετε «Διακοπή» για ημέρες που ΔΕΝ δουλέψατε – δεν μετράνε στις ημέρες εργασιών."))
         self.w_tbl = QTableWidget(0, 8)
         self.w_tbl.setHorizontalHeaderLabels(["Ημερομηνία", "Ημέρα", "Καιρός", "Max °C", "Min °C", "Βροχή mm",
                                               "Διακοπή", "Αιτία"])
@@ -4790,7 +5322,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.btn_sync)
         self.lbl_mode = QLabel()
         self.statusBar().addPermanentWidget(self.lbl_mode)
-        cr = QLabel(f"{CREDIT} · {TEAM}"); cr.setStyleSheet("color:#888;")
+        cr = QLabel(f"{CREDIT} · {TEAM}"); cr.setStyleSheet(f"color:{T['faint']};")
         self.statusBar().addPermanentWidget(cr)
 
     def _apply_ro(self):
@@ -4861,7 +5393,8 @@ class MainWindow(QMainWindow):
         self.cb_proj.blockSignals(True)
         self.cb_proj.clear()
         for p in self.store.projects:
-            self.cb_proj.addItem(p["name"])
+            self.cb_proj.addItem(" ".join(p["name"].split()))
+            self.cb_proj.setItemData(self.cb_proj.count() - 1, " ".join(p["name"].split()), Qt.ItemDataRole.ToolTipRole)
         self.cb_proj.setCurrentIndex(max(0, min(idx, len(self.store.projects) - 1)))
         self.cb_proj.blockSignals(False)
         self._project_changed()
@@ -4879,6 +5412,8 @@ class MainWindow(QMainWindow):
 
     def _project_changed(self, *_):
         self.store.data["last_project"] = self.project["id"]
+        if self.cur_pid and self.cur_pid != self.project["id"]:
+            QTimer.singleShot(800, lambda: self.weather_fetch(True))
         self.cur_pid = self.project["id"]
         self._fill_units()
         self.refresh()
@@ -4899,7 +5434,8 @@ class MainWindow(QMainWindow):
         self.cb_proj.blockSignals(True)
         self.cb_proj.clear()
         for p in self.store.projects:
-            self.cb_proj.addItem(p["name"])
+            self.cb_proj.addItem(" ".join(p["name"].split()))
+            self.cb_proj.setItemData(self.cb_proj.count() - 1, " ".join(p["name"].split()), Qt.ItemDataRole.ToolTipRole)
         self.cb_proj.setCurrentIndex(idx)
         self.cb_proj.blockSignals(False)
         self._fill_units(sel)
@@ -4941,7 +5477,7 @@ class MainWindow(QMainWindow):
                 if col == 9:
                     pb = QProgressBar(); pb.setRange(0, 100); pb.setValue(c.progress(t)); pb.setFormat("%p%")
                     pb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                    pb.setStyleSheet(f"QProgressBar{{border:1px solid #ccc;border-radius:3px;background:#fff;}}"
+                    pb.setStyleSheet(f"QProgressBar{{border:1px solid {T['border2']};border-radius:4px;background:{T['input']};color:{T['text']};}}"
                                      f"QProgressBar::chunk{{background:{STATUS_COLOR[st]};}}")
                     self.table.setCellWidget(r, col, pb)
                     continue
@@ -4958,7 +5494,7 @@ class MainWindow(QMainWindow):
                     pend = c.unfinished_deps(t)
                     if pend and st == "todo":
                         it.setToolTip("Περιμένει: " + ", ".join(x["name"] for x in pend))
-                        it.setForeground(QBrush(QColor("#7f8c8d")))
+                        it.setForeground(QBrush(QColor(T["wait"])))
                     elif pend and st != "todo":
                         it.setText("⚠ " + val)
                         it.setToolTip("Ξεκίνησε πριν ολοκληρωθούν: " + ", ".join(x["name"] for x in pend))
@@ -4988,7 +5524,7 @@ class MainWindow(QMainWindow):
                 self.lbl_sched.setStyleSheet("border:none;font-weight:bold;color:#27ae60;")
         else:
             self.lbl_sched.setText("Χωρίς πρόγραμμα – ορίστε προγρ. ημερομηνίες για σύγκριση (καμπύλη S)")
-            self.lbl_sched.setStyleSheet("border:none;color:#888;")
+            self.lbl_sched.setStyleSheet(f"border:none;color:{T['faint']};")
         self._refresh_tab()
 
     def _refresh_tab(self):
@@ -5035,10 +5571,14 @@ class MainWindow(QMainWindow):
                 it = QTableWidgetItem("" if not t else f"{c.progress(t)}%")
                 it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if t:
-                    r, g, b = _cell_rgb(t, c)
-                    it.setBackground(QBrush(QColor(int(r * 255), int(g * 255), int(b * 255))))
-                    if task_status(t) == "done":
-                        it.setForeground(QBrush(QColor("white")))
+                    st_ = task_status(t)
+                    if st_ == "todo":
+                        it.setBackground(QBrush(QColor(T["todo_bg"])))
+                        it.setForeground(QBrush(QColor(T["muted"])))
+                    else:
+                        r, g, b = _cell_rgb(t, c)
+                        it.setBackground(QBrush(QColor(int(r * 255), int(g * 255), int(b * 255))))
+                        it.setForeground(QBrush(QColor("white" if st_ == "done" else "#1b1b1b")))
                     it.setToolTip(f"{u['name']} · {n}\n{STATUS_LABEL[task_status(t)]}\n"
                                   f"{fmt_date(t.get('start'))} – {fmt_date(t.get('end'))}")
                     it.setData(Qt.ItemDataRole.UserRole, t["id"])
@@ -5404,7 +5944,7 @@ class MainWindow(QMainWindow):
             if d in stops:
                 it.setForeground(QBrush(QColor("#c0392b")))
                 for col in range(6):
-                    self.w_tbl.item(r, col).setBackground(QBrush(QColor("#fdecea")))
+                    self.w_tbl.item(r, col).setBackground(QBrush(QColor(T["stop_bg"])))
             self.w_tbl.setItem(r, 6, it)
             it = QTableWidgetItem(stops[d].get("reason", "") if d in stops else "")
             if d not in stops or self.readonly:
@@ -5454,36 +5994,66 @@ class MainWindow(QMainWindow):
             bits.append(wmo_plain(code))
         return ", ".join(bits)
 
-    def weather_fetch(self):
-        if self._ro():
+    def _weather_range(self, p):
+        today = dt.date.today()
+        ds = [parse_date(t.get("start")) for t in p["tasks"]] + [parse_date(t.get("plan_start")) for t in p["tasks"]] + \
+             [parse_date(x.get("date")) for x in p.get("log", [])] + [parse_date(x.get("date")) for x in p.get("stop_days", [])]
+        ds = [d for d in ds if d and d <= today]
+        s0 = min(ds) if ds else today - dt.timedelta(days=30)
+        return max(s0, today - dt.timedelta(days=730)), today
+
+    def weather_fetch(self, auto=False):
+        """🌦 Καιρός για ΟΛΗ την περίοδο του έργου (και αναδρομικά). Στο παρασκήνιο, μόνο όσες ημέρες λείπουν."""
+        if self.readonly or getattr(self, "_wx_busy", False):
             return
         p = self.project
         if not p.get("lat") or not p.get("lon"):
-            if ask(self, "Καιρός", "Δεν έχουν οριστεί συντεταγμένες για το έργο.\nΆνοιγμα «Στοιχεία έργου» τώρα;"):
-                self.edit_project()
-            if not p.get("lat") or not p.get("lon"):
+            if p.get("location"):
+                try:
+                    r = geocode(p["location"])
+                    if r:
+                        p["lat"], p["lon"] = f"{r[0]:.4f}", f"{r[1]:.4f}"
+                except Exception:
+                    pass
+            if not p.get("lat"):
+                if not auto and ask(self, "Καιρός", "Δεν έχει οριστεί τοποθεσία για το έργο.\nΆνοιγμα «Στοιχεία έργου» τώρα;"):
+                    self.edit_project()
                 return
-        c = self.calc
-        starts = [parse_date(t["start"]) for t in p["tasks"] if t.get("start")] + \
-                 [parse_date(t["plan_start"]) for t in p["tasks"] if t.get("plan_start")] + \
-                 [parse_date(x["date"]) for x in p["log"] if parse_date(x.get("date"))]
-        s = min([d for d in starts if d and d <= c.today] or [c.today - dt.timedelta(days=30)])
-        s = max(s, c.today - dt.timedelta(days=730))
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            w = fetch_weather(float(p["lat"]), float(p["lon"]), s, c.today)
-        except Exception as ex:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "Καιρός", f"Αποτυχία λήψης καιρού (χρειάζεται internet):\n{ex}")
+        s0, today = self._weather_range(p)
+        have = p.get("weather", {})
+        recent = today - dt.timedelta(days=7)                # οι τελευταίες μέρες ξαναδιορθώνονται
+        need = [s0 + dt.timedelta(days=i) for i in range((today - s0).days + 1)]
+        need = [d for d in need if d.isoformat() not in have or d >= recent]
+        if not need:
+            if not auto:
+                self.statusBar().showMessage("🌦 Ο καιρός είναι ήδη ενημερωμένος για όλο το έργο", 6000)
             return
-        QApplication.restoreOverrideCursor()
-        p.setdefault("weather", {}).update(w)
-        self._save()
-        self.refresh()
-        self.statusBar().showMessage(f"Καιρός: {len(w)} ημέρες ({s:%d/%m/%Y} – {c.today:%d/%m/%Y})", 8000)
-        if w and ask(self, "Καιρός", f"Λήφθηκε καιρός για {len(w)} ημέρες.\n\nΝα προταθούν ημέρες διακοπής "
-                                     "(βροχή / παγετός);"):
-            self.stop_suggest()
+        a, b = min(need), max(need)
+        lat, lon, pid = float(p["lat"]), float(p["lon"]), p["id"]
+        self._wx_busy = True
+        if not auto:
+            self.statusBar().showMessage(f"🌦 Λήψη καιρού {a:%d/%m/%Y} – {b:%d/%m/%Y}…")
+
+        def done(w, e):
+            self._wx_busy = False
+            if e:
+                if not auto:
+                    QMessageBox.warning(self, "Καιρός", f"Αποτυχία λήψης καιρού (χρειάζεται internet):\n{e}")
+                return
+            pp = next((x for x in self.store.projects if x["id"] == pid), None)
+            if pp is None or not w:
+                return
+            before = len(pp.get("weather", {}))
+            pp.setdefault("weather", {}).update(w)
+            self._save()
+            self.refresh()
+            added = len(pp["weather"]) - before
+            self.statusBar().showMessage(f"🌦 Καιρός έργου: {len(pp['weather'])} ημέρες ({a:%d/%m/%Y} – {b:%d/%m/%Y})"
+                                         + (f" · +{added} νέες" if added else ""), 8000)
+            if not auto and ask(self, "Καιρός", f"Ο καιρός ενημερώθηκε για όλη την περίοδο του έργου.\n\n"
+                                                "Να προταθούν ημέρες διακοπής (βροχή / παγετός);"):
+                self.stop_suggest()
+        self._bg_wx = run_bg(self, lambda: fetch_weather(lat, lon, a, b), done)
 
     def stop_suggest(self):
         if self._ro():
@@ -5569,6 +6139,7 @@ class MainWindow(QMainWindow):
         self._save()
         self._fill_projects(self.store.projects.index(p))
         self.tabs.setCurrentWidget(self.tab_today)
+        QTimer.singleShot(500, lambda: self.weather_fetch(True))
         self.statusBar().showMessage(f"✔ Το έργο «{p['name']}» είναι έτοιμο: {len(p['units'])} θεμέλια, "
                                      f"{len(p['tasks'])} εργασίες", 9000)
 
@@ -5588,6 +6159,7 @@ class MainWindow(QMainWindow):
         if ProjectDialog(self, self.project).exec():
             self._save()
             self._fill_projects(i)
+            QTimer.singleShot(300, lambda: self.weather_fetch(True))
 
     def duplicate_project(self):
         if self._ro():
@@ -5772,7 +6344,8 @@ class MainWindow(QMainWindow):
         new = d.cfg
         old_dir = self.cfg["data_dir"]
         restart = (os.path.normcase(os.path.abspath(new["data_dir"])) != os.path.normcase(os.path.abspath(old_dir))
-                   or bool(new.get("readonly")) != bool(self.cfg.get("readonly")))
+                   or bool(new.get("readonly")) != bool(self.cfg.get("readonly"))
+                   or new.get("theme", "auto") != self.cfg.get("theme", "auto"))
         if not restart:
             self._sync_teardown()
             self.cfg = new
@@ -6010,7 +6583,8 @@ class MainWindow(QMainWindow):
         self.cb_proj.blockSignals(True)
         self.cb_proj.clear()
         for p in self.store.projects:
-            self.cb_proj.addItem(p["name"])
+            self.cb_proj.addItem(" ".join(p["name"].split()))
+            self.cb_proj.setItemData(self.cb_proj.count() - 1, " ".join(p["name"].split()), Qt.ItemDataRole.ToolTipRole)
         self.cb_proj.setCurrentIndex(idx)
         self.cb_proj.blockSignals(False)
         self.cur_pid = self.project["id"]
@@ -6107,7 +6681,7 @@ class MainWindow(QMainWindow):
                 self._sync_label("🔴 Server: η θύρα είναι πιασμένη", "#c0392b")
                 QMessageBox.warning(self, "Server", f"Δεν ξεκίνησε ο server στη θύρα {port}:\n{ex}")
         else:
-            self._sync_label("📴 Χωρίς server", "#888")
+            self._sync_label("📴 Χωρίς server", T["faint"])
 
     def _sync_teardown(self):
         if getattr(self, "sync_timer", None):
@@ -6227,35 +6801,10 @@ class MainWindow(QMainWindow):
 
 
 # ════════════════════════════════════════════════════════════════════
-def apply_light_theme(app):
-    """Σταθερά, ευανάγνωστα χρώματα – ανεξάρτητα από το σκούρο/φωτεινό θέμα των Windows.
-    (Χωρίς αυτό, με σκούρα Windows τα γράμματα γίνονται λευκά πάνω σε ανοιχτά πλαίσια.)"""
-    from PyQt6.QtGui import QPalette
-    app.setStyle("Fusion")
-    pal = QPalette()
-    C = QPalette.ColorRole
-    G = QPalette.ColorGroup
-    for role, col in ((C.Window, "#eef1f5"), (C.WindowText, "#14202e"), (C.Base, "#ffffff"),
-                      (C.AlternateBase, "#f5f7fa"), (C.Text, "#14202e"), (C.Button, "#e6eaf0"),
-                      (C.ButtonText, "#14202e"), (C.BrightText, "#c0392b"), (C.ToolTipBase, "#fffbe6"),
-                      (C.ToolTipText, "#14202e"), (C.Highlight, "#2e86de"), (C.HighlightedText, "#ffffff"),
-                      (C.Link, "#1b6fc2"), (C.LinkVisited, "#6c3483"), (C.PlaceholderText, "#7f8c8d"),
-                      (C.Light, "#ffffff"), (C.Midlight, "#dfe4ea"), (C.Mid, "#b8c2cc"), (C.Dark, "#8a96a3"),
-                      (C.Shadow, "#5d6d7e")):
-        pal.setColor(role, QColor(col))
-    for role in (C.WindowText, C.Text, C.ButtonText):
-        pal.setColor(G.Disabled, role, QColor("#9aa5b1"))
-    pal.setColor(G.Disabled, C.Base, QColor("#f2f4f7"))
-    app.setPalette(pal)
-    app.setStyleSheet("QToolTip{color:#14202e;background:#fffbe6;border:1px solid #c9d3df;padding:4px;}"
-                      "QMenu{color:#14202e;background:#ffffff;} QMenu::item:selected{background:#2e86de;color:white;}"
-                      "QMessageBox QLabel{color:#14202e;}")
-
-
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    apply_light_theme(app)
+    apply_theme(app, load_config().get("theme", "auto"))
     app.setFont(QFont("Segoe UI", 10))
     w = MainWindow()
     w.show()
