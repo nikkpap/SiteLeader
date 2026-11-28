@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- κράνος εργοταξίου + μπάρα προόδου -->
+    <path android:fillColor="#F39C12"
+        android:pathData="M30,58C30,44 40,34 54,34C68,34 78,44 78,58L78,60L30,60Z" />
+    <path android:fillColor="#E67E22" android:pathData="M50,34h8v14h-8z" />
+    <path android:fillColor="#F39C12" android:pathData="M26,60h56v6h-56z" />
+    <path android:fillColor="#3A5A80" android:pathData="M30,72h48v6h-48z" />
+    <path android:fillColor="#2ECC71" android:pathData="M30,72h32v6h-32z" />
+</vector>

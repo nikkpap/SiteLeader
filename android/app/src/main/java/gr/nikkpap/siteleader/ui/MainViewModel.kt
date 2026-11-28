@@ -1,0 +1,346 @@
+package gr.nikkpap.siteleader.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import gr.nikkpap.siteleader.data.Api
+import gr.nikkpap.siteleader.data.Discovery
+import gr.nikkpap.siteleader.data.HttpError
+import gr.nikkpap.siteleader.data.Outbox
+import gr.nikkpap.siteleader.data.Prefs
+import gr.nikkpap.siteleader.data.ProjectV
+import gr.nikkpap.siteleader.data.TaskV
+import gr.nikkpap.siteleader.data.Updater
+import gr.nikkpap.siteleader.data.ViewV
+import gr.nikkpap.siteleader.data.parseView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.LocalDate
+import java.util.UUID
+
+/** Κατάσταση εφαρμογής + ενέργειες. Κάθε ενέργεια μπαίνει σε ουρά → στέλνεται όταν υπάρχει σύνδεση. */
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    val prefs = Prefs(app)
+
+    var view by mutableStateOf<ViewV?>(null); private set
+    var online by mutableStateOf<Boolean?>(null); private set
+    var pinError by mutableStateOf(false); private set
+    var pending by mutableStateOf(0); private set
+    var loading by mutableStateOf(false); private set
+    var message by mutableStateOf<UiMsg?>(null)
+    var theme by mutableStateOf(prefs.theme)
+    var update by mutableStateOf<Updater.Info?>(null)
+    var configured by mutableStateOf(prefs.configured); private set
+    var updProgress by mutableStateOf(-2f)
+    val thumbs = mutableStateMapOf<String, Bitmap?>()
+
+    private val flushLock = Mutex()
+    private var poller: Job? = null
+
+    data class UiMsg(val text: String, val undo: List<JSONObject>? = null, val id: Long = System.nanoTime())
+
+    val project: ProjectV? get() = view?.project
+    fun api() = Api(prefs.server, prefs.pin, deviceName())
+
+    fun deviceName(): String = prefs.device.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" }
+
+    init {
+        if (prefs.cachedView.isNotBlank()) runCatching { view = parseView(JSONObject(prefs.cachedView)) }
+        pending = prefs.queue().size
+        if (prefs.configured) start()
+        checkUpdate(false)
+    }
+
+    fun start() {
+        poller?.cancel()
+        poller = viewModelScope.launch {
+            while (isActive) {
+                refresh()
+                delay(30_000)
+            }
+        }
+    }
+
+    fun refresh() = viewModelScope.launch {
+        if (!prefs.configured) return@launch
+        loading = true
+        flush()
+        try {
+            val js = withContext(Dispatchers.IO) { api().view(prefs.projectId) }
+            prefs.cachedView = js.toString()
+            view = parseView(js)
+            view?.project?.let { if (prefs.projectId != it.id) prefs.projectId = it.id }
+            online = true
+            pinError = false
+        } catch (e: HttpError) {
+            online = false
+            pinError = e.code == 401
+        } catch (e: Exception) {
+            online = false
+        }
+        loading = false
+    }
+
+    fun selectProject(id: String) {
+        prefs.projectId = id
+        refresh()
+    }
+
+    /** Στέλνει την ουρά (ενέργειες + φωτογραφίες). */
+    suspend fun flush() = flushLock.withLock {
+        if (prefs.queue().isEmpty()) { pending = 0; return@withLock }
+        val r = withContext(Dispatchers.IO) { Outbox.flush(prefs, api()) }
+        if (r.pinError) pinError = true
+        if (r.errors.isNotEmpty()) message = UiMsg("⚠ " + r.errors.joinToString("\n"))
+        pending = prefs.queue().size
+    }
+
+    private fun today(): String = view?.today?.takeIf { it.isNotBlank() } ?: LocalDate.now().toString()
+
+    private fun op(type: String): JSONObject = JSONObject().put("id", UUID.randomUUID().toString())
+        .put("type", type).put("date", LocalDate.now().toString())
+
+    /** Βάζει ενέργειες στην ουρά, ενημερώνει αμέσως την οθόνη και στέλνει. */
+    private fun send(ops: List<JSONObject>, msg: String, undo: List<JSONObject>? = null) {
+        ops.forEach { prefs.enqueue(it) }
+        pending = prefs.queue().size
+        view = view?.let { optimistic(it, ops) }
+        message = UiMsg(msg, undo)
+        viewModelScope.launch {
+            flush()
+            refresh()
+        }
+    }
+
+    fun undo(ops: List<JSONObject>) = send(ops.map { JSONObject(it.toString()).put("id", UUID.randomUUID().toString()) },
+        "↶ Αναιρέθηκε")
+
+    private fun setOp(t: TaskV) = op("set").put("task", t.id).put("start", t.start).put("end", t.end)
+        .put("progress", t.progress)
+
+    fun start(t: TaskV, force: Boolean = true) =
+        send(listOf(op("start").put("task", t.id).put("force", force)), "▶ Ξεκίνησε: ${t.name}", listOf(setOp(t)))
+
+    /** Κλείσιμο: πρώτα τσεκάρονται τα σημεία ελέγχου (αν ζητήθηκε), μετά ολοκλήρωση. */
+    fun finish(t: TaskV, checks: List<Boolean>? = null) {
+        val ops = mutableListOf<JSONObject>()
+        checks?.forEachIndexed { i, d ->
+            if (t.checklist.getOrNull(i)?.done != d) ops.add(op("check").put("task", t.id).put("index", i).put("done", d))
+        }
+        ops.add(op("finish").put("task", t.id))
+        send(ops, "✔ Ολοκληρώθηκε: ${t.name}", listOf(setOp(t)))
+    }
+
+    /** ➡ Επόμενο στο θεμέλιο (το UI ζητά πρώτα τη λίστα ελέγχου αν χρειάζεται). */
+    fun next(unitId: String, checks: List<Boolean>? = null) {
+        val p = project ?: return
+        val u = p.units.firstOrNull { it.id == unitId } ?: return
+        val cur = u.currentTask ?: return
+        val ops = mutableListOf<JSONObject>()
+        val undo = mutableListOf(setOp(cur))
+        if (cur.status == "progress") {
+            checks?.forEachIndexed { i, d ->
+                if (cur.checklist.getOrNull(i)?.done != d) ops.add(op("check").put("task", cur.id).put("index", i).put("done", d))
+            }
+            val idx = u.tasks.indexOf(cur)
+            u.tasks.drop(idx + 1).firstOrNull { it.status == "todo" }?.let { undo.add(setOp(it)) }
+        }
+        ops.add(op("next").put("project", p.id).put("unit", unitId))
+        val txt = if (cur.status == "progress") "✔ ${cur.name} → επόμενο" else "▶ Ξεκίνησε: ${cur.name}"
+        send(ops, "${u.name}: $txt", undo)
+    }
+
+    fun setProgress(t: TaskV, pct: Int) = send(listOf(op("progress").put("task", t.id).put("pct", pct)), "${t.name}: $pct%")
+
+    fun check(t: TaskV, index: Int, done: Boolean) =
+        send(listOf(op("check").put("task", t.id).put("index", index).put("done", done)), if (done) "✓ Ελέγχθηκε" else "Αφαιρέθηκε ο έλεγχος")
+
+    fun startMany(ts: List<TaskV>) = send(ts.map { op("start").put("task", it.id).put("force", true) },
+        "▶ Ξεκίνησαν ${ts.size} εργασίες", ts.map { setOp(it) })
+
+    fun log(task: TaskV, qty: Double, pct: Int?, crew: String, workers: Int, machines: String, notes: String, done: Boolean) {
+        val id = UUID.randomUUID().toString().take(12)
+        val e = JSONObject().put("id", id).put("date", LocalDate.now().toString()).put("task", task.id)
+            .put("qty", qty).put("pct", pct ?: -1).put("crew", crew).put("workers", workers)
+            .put("machines", machines).put("notes", notes)
+        val ops = listOf(op("log_add").put("task", task.id).put("entry", e).put("done", done))
+        val undo = mutableListOf(op("log_del").put("id", id))
+        if (done || task.status == "todo") undo.add(setOp(task))
+        send(ops, "📓 Γράφτηκε στο ημερολόγιο", undo)
+    }
+
+    fun stop(reason: String) {
+        val p = project ?: return
+        send(listOf(op("stop_add").put("project", p.id).put("reason", reason)), "⛔ Σήμερα: $reason – η μέρα δεν μετράει",
+            listOf(op("stop_del").put("project", p.id)))
+    }
+
+    /** Φωτογραφία από την κάμερα → σμίκρυνση → ουρά → αποστολή. */
+    fun addPhoto(t: TaskV, src: File, caption: String) = viewModelScope.launch {
+        val p = project ?: return@launch
+        val out = withContext(Dispatchers.IO) {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(src.absolutePath, o)
+            var s = 1
+            while (o.outWidth / (s * 2) >= 1600 || o.outHeight / (s * 2) >= 1600) s *= 2
+            val bm = BitmapFactory.decodeFile(src.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
+                ?: return@withContext null
+            val bo = ByteArrayOutputStream()
+            bm.compress(Bitmap.CompressFormat.JPEG, 82, bo)
+            val f = File(getApplication<Application>().filesDir, "outbox").apply { mkdirs() }
+                .let { File(it, UUID.randomUUID().toString() + ".jpg") }
+            f.writeBytes(bo.toByteArray())
+            src.delete()
+            f
+        } ?: run { message = UiMsg("✖ Η φωτογραφία δεν διαβάστηκε"); return@launch }
+        prefs.enqueue(op("photo").put("project", p.id).put("task", t.id).put("file", out.absolutePath)
+            .put("caption", caption))
+        pending = prefs.queue().size
+        message = UiMsg("📷 Η φωτογραφία στέλνεται…")
+        flush()
+        refresh()
+    }
+
+    fun thumb(rel: String) {
+        if (thumbs.containsKey(rel)) return
+        thumbs[rel] = null
+        viewModelScope.launch {
+            val bm = withContext(Dispatchers.IO) {
+                runCatching {
+                    val b = api().bytes("/files/" + rel.split("/").joinToString("/") { Api.enc(it) })
+                    val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeByteArray(b, 0, b.size, o)
+                }.getOrNull()
+            }
+            thumbs[rel] = bm
+        }
+    }
+
+    // ── σύνδεση ──
+    suspend fun test(url: String, pin: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val a = Api(url, pin, deviceName())
+            val st = a.status()
+            if (st.optString("app") != "SiteLeader") return@withContext "Δεν είναι SiteLeader server"
+            a.view("")
+            null
+        } catch (e: HttpError) {
+            if (e.code == 401) "Λάθος PIN" else "Σφάλμα ${e.code}"
+        } catch (e: Exception) {
+            "Δεν απαντά (${e.message ?: "δίκτυο"})"
+        }
+    }
+
+    fun connect(url: String, pin: String) {
+        prefs.server = Api.normUrl(url)
+        prefs.pin = pin
+        prefs.projectId = ""
+        view = null
+        configured = true
+        start()
+    }
+
+    fun disconnect() {
+        poller?.cancel()
+        prefs.server = ""
+        prefs.cachedView = ""
+        view = null
+        online = null
+        configured = false
+    }
+
+    fun applyInvite(url: String, pin: String?) {
+        if (url.isBlank()) return
+        connect(url, pin ?: "")
+        message = UiMsg("✔ Συνδέθηκε με $url")
+    }
+
+    suspend fun discover(progress: (Int, Int) -> Unit): List<String> = Discovery.find(progress)
+
+    fun setThemeMode(t: String) { theme = t; prefs.theme = t }
+
+    // ── OTA ──
+    fun checkUpdate(manual: Boolean) = viewModelScope.launch {
+        if (!manual && System.currentTimeMillis() - prefs.lastUpdateCheck < 12 * 3600_000L) return@launch
+        try {
+            update = Updater.check()
+            prefs.lastUpdateCheck = System.currentTimeMillis()
+            if (manual && update == null) message = UiMsg("✔ Έχετε την τελευταία έκδοση")
+        } catch (e: Exception) {
+            if (manual) message = UiMsg("Το GitHub δεν απαντά: ${e.message}")
+        }
+    }
+
+    fun installUpdate() = viewModelScope.launch {
+        val u = update ?: return@launch
+        val ctx = getApplication<Application>()
+        if (!Updater.canInstall(ctx)) { Updater.openInstallPermission(ctx); return@launch }
+        try {
+            updProgress = 0f
+            val f = Updater.download(ctx, u) { updProgress = it }
+            updProgress = -2f
+            Updater.install(ctx, f)
+        } catch (e: Exception) {
+            updProgress = -2f
+            message = UiMsg("✖ Λήψη: ${e.message}")
+        }
+    }
+
+    fun cameraFile(): Pair<File, Uri> {
+        val ctx = getApplication<Application>()
+        val f = File(File(ctx.cacheDir, "camera").apply { mkdirs() }, "cam_${System.currentTimeMillis()}.jpg")
+        return f to androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+    }
+
+    // ── άμεση ενημέρωση οθόνης πριν απαντήσει ο server ──
+    private fun optimistic(v: ViewV, ops: List<JSONObject>): ViewV {
+        var p = v.project ?: return v
+        val td = today()
+        for (o in ops) {
+            fun upd(id: String, f: (TaskV) -> TaskV) {
+                p = p.copy(units = p.units.map { u ->
+                    u.copy(tasks = u.tasks.map { if (it.id == id) f(it) else it })
+                })
+            }
+            when (o.optString("type")) {
+                "start" -> upd(o.optString("task")) { it.copy(status = "progress", start = td, end = "") }
+                "finish" -> upd(o.optString("task")) { it.copy(status = "done", end = td, progress = 100) }
+                "check" -> upd(o.optString("task")) { t ->
+                    t.copy(checklist = t.checklist.mapIndexed { i, c -> if (i == o.optInt("index")) c.copy(done = o.optBoolean("done")) else c })
+                }
+                "progress" -> upd(o.optString("task")) { it.copy(progress = o.optInt("pct")) }
+                "next" -> {
+                    val u = p.units.firstOrNull { it.id == o.optString("unit") }
+                    val cur = u?.currentTask
+                    if (u != null && cur != null) {
+                        if (cur.status == "progress") {
+                            upd(cur.id) { it.copy(status = "done", end = td, progress = 100) }
+                            val nx = u.tasks.drop(u.tasks.indexOf(cur) + 1).firstOrNull { it.status == "todo" }
+                            if (nx != null) upd(nx.id) { it.copy(status = "progress", start = td) }
+                            p = p.copy(units = p.units.map { x -> if (x.id == u.id) x.copy(current = nx?.id ?: "") else x })
+                        } else upd(cur.id) { it.copy(status = "progress", start = td) }
+                    }
+                }
+                "stop_add" -> p = p.copy(stopToday = true)
+            }
+        }
+        return v.copy(project = p)
+    }
+}

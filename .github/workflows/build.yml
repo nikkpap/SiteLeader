@@ -1,0 +1,174 @@
+name: Build & Release
+
+# Κάθε push στο main: έλεγχος + build (τα αρχεία στα Artifacts του run).
+# Tag v* (π.χ. v1.2.0) ή «Run workflow» με release=true: GitHub Release με όλα τα αρχεία.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Δημιουργία Release (tag από την έκδοση της εφαρμογής)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  desktop-boards:
+    name: Desktop (.pyw) + Raspberry Pi + Luckfox
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Έκδοση
+        id: ver
+        run: |
+          V=$(grep -m1 -oP '^APP_VERSION = "\K[^"]+' desktop/SiteLeader.pyw)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Έκδοση: $V"
+
+      - name: Έλεγχος κώδικα + server χωρίς εξωτερικές βιβλιοθήκες
+        run: |
+          python -m py_compile desktop/SiteLeader.pyw pi/siteleader_wifi.py
+          for f in linux/*.sh linux/siteleader pi/install_pi.sh; do bash -n "$f"; done
+          sh -n linux/siteleader-password.sh
+          cmp linux/get.sh get.sh && cmp linux/get.sh luckfox/get.sh && cmp linux/get.sh pi/get.sh
+          timeout 60 python desktop/SiteLeader.pyw --help-cli
+          timeout 60 python desktop/SiteLeader.pyw --data "$RUNNER_TEMP/sl" --status
+          (timeout 25 python desktop/SiteLeader.pyw --server --data "$RUNNER_TEMP/sl" --port 18766 &) ; sleep 4
+          curl -fsS http://127.0.0.1:18766/api/status | tee /dev/stderr | grep -q '"app": "SiteLeader"'
+          curl -fsS http://127.0.0.1:18766/api/view > /dev/null
+          curl -fsS http://127.0.0.1:18766/ | grep -q SiteLeader
+
+      - name: Πακέτα
+        run: |
+          V=${{ steps.ver.outputs.version }}
+          mkdir -p dist SiteLeader-Pi SiteLeader-Luckfox
+          cp desktop/SiteLeader.pyw "dist/SiteLeader_v$V.pyw"
+          cp linux/* SiteLeader-Pi/
+          cp pi/siteleader_wifi.py pi/install_pi.sh pi/install_from_windows.bat pi/ODIGIES_Raspberry_Pi.md SiteLeader-Pi/
+          cp desktop/SiteLeader.pyw "SiteLeader-Pi/SiteLeader_v$V.pyw"
+          cp linux/* SiteLeader-Luckfox/
+          cp luckfox/install_from_windows.bat luckfox/ODIGIES_Luckfox.md SiteLeader-Luckfox/
+          cp desktop/SiteLeader.pyw "SiteLeader-Luckfox/SiteLeader_v$V.pyw"
+          chmod 755 SiteLeader-*/*.sh SiteLeader-*/siteleader
+          zip -qr "dist/SiteLeader-Pi_v$V.zip" SiteLeader-Pi
+          zip -qr "dist/SiteLeader-Luckfox_v$V.zip" SiteLeader-Luckfox
+          cp "dist/SiteLeader-Pi_v$V.zip" dist/SiteLeader-Pi.zip
+          cp "dist/SiteLeader-Luckfox_v$V.zip" dist/SiteLeader-Luckfox.zip
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SiteLeader-desktop-boards
+          path: dist/*
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Κλειδί υπογραφής από GitHub Secrets (προαιρετικό – αλλιώς το κλειδί του repo)
+        env:
+          KS_B64: ${{ secrets.SITELEADER_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/siteleader.jks"
+            echo "SITELEADER_KEYSTORE=$RUNNER_TEMP/siteleader.jks" >> "$GITHUB_ENV"
+            echo "✔ Υπογραφή με κλειδί από τα Secrets"
+          else
+            echo "ℹ Χωρίς SITELEADER_KEYSTORE_B64 → debug υπογραφή (τρέξτε το android/signing/SiteLeader_SignSetup.bat μία φορά)"
+          fi
+
+      - name: Build APK
+        env:
+          SITELEADER_KEYSTORE_PASSWORD: ${{ secrets.SITELEADER_KEYSTORE_PASSWORD }}
+          SITELEADER_KEY_ALIAS: ${{ secrets.SITELEADER_KEY_ALIAS }}
+          SITELEADER_KEY_PASSWORD: ${{ secrets.SITELEADER_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          V=$(grep -m1 -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          mkdir -p ../dist
+          ./gradlew --no-daemon assembleRelease 2>&1 | tee ../build.log
+          cp app/build/outputs/apk/release/*.apk "../dist/SiteLeader-Android_v$V.apk"
+          ls -la ../dist
+
+      - name: Σε αποτυχία → log στο branch ci-logs (για διάβασμα χωρίς σύνδεση)
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd ..
+          mkdir -p /tmp/cilog && cp build.log /tmp/cilog/ 2>/dev/null || echo "no log" > /tmp/cilog/build.log
+          grep -nE "^e: |error:|FAILURE|What went wrong" -A3 /tmp/cilog/build.log | head -300 > /tmp/cilog/errors.txt || true
+          cd /tmp/cilog && git init -q && git checkout -q -b ci-logs
+          git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build log ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" ci-logs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SiteLeader-android
+          path: dist/*.apk
+
+  release:
+    name: GitHub Release
+    needs: [desktop-boards, android]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Σημειώσεις έκδοσης
+        run: |
+          V=${{ needs.desktop-boards.outputs.version }}
+          awk -v v="$V" '
+            $0 ~ "^## v"v"( |$)" {p=1; next}
+            p && /^## v/ {exit}
+            p {print}' CHANGELOG.md > notes.md || true
+          [ -s notes.md ] || echo "SiteLeader v$V" > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ---
+          **Αρχεία**
+          - `SiteLeader_vX.pyw` — Windows: διπλό κλικ (εγκαθιστά μόνο του ό,τι χρειάζεται).
+          - `SiteLeader-Android_vX.apk` — κινητό Android 8+.
+          - `SiteLeader-Pi_vX.zip` — server σε Raspberry Pi (Zero 2 W/3/4/5) — μία εντολή: `wget -qO get.sh https://raw.githubusercontent.com/nikkpap/SiteLeader/main/get.sh && sudo bash get.sh`
+          - `SiteLeader-Luckfox_vX.zip` — server σε Luckfox Pico Pro/Max (Ubuntu) — η ίδια εντολή.
+
+          Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM
+          NOTES
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.desktop-boards.outputs.version) }}
+          name: SiteLeader v${{ needs.desktop-boards.outputs.version }}
+          body_path: notes.md
+          files: dist/*
+          make_latest: true

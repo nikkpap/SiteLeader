@@ -1,0 +1,98 @@
+package gr.nikkpap.siteleader.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Η «εικόνα» του έργου όπως τη δίνει ο server (/api/view). Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM */
+data class CheckItem(val text: String, val done: Boolean)
+
+data class TaskV(
+    val id: String, val name: String, val status: String, val progress: Int, val weight: Int,
+    val start: String, val end: String, val days: Int, val planStart: String, val planEnd: String, val planDays: Int,
+    val uom: String, val qtyTotal: Double, val qtyDone: Double, val checklist: List<CheckItem>,
+    val depsOpen: List<String>, val photos: List<String>, val late: Boolean,
+)
+
+data class UnitV(val id: String, val name: String, val pct: Double, val done: Boolean, val current: String, val tasks: List<TaskV>) {
+    val currentTask: TaskV? get() = tasks.firstOrNull { it.id == current }
+}
+
+data class LogLine(val id: String, val task: String, val unit: String, val notes: String, val qty: Double, val auto: Boolean)
+
+data class Sched(val planned: Double, val actual: Double, val delay: Int, val spi: Double?)
+
+data class ProjectV(
+    val id: String, val name: String, val location: String, val pct: Double,
+    val done: Int, val progress: Int, val todo: Int, val total: Int, val sched: Sched?,
+    val stopToday: Boolean, val weatherToday: String?, val units: List<UnitV>, val todayLog: List<LogLine>,
+    val crews: List<String>, val machines: List<String>,
+) {
+    fun task(id: String): Pair<UnitV, TaskV>? {
+        for (u in units) for (t in u.tasks) if (t.id == id) return u to t
+        return null
+    }
+    val allTasks: List<Pair<UnitV, TaskV>> get() = units.flatMap { u -> u.tasks.map { u to it } }
+}
+
+data class ViewV(val today: String, val projects: List<Pair<String, String>>, val project: ProjectV?)
+
+private fun JSONArray?.strings(): List<String> =
+    if (this == null) emptyList() else (0 until length()).map { optString(it) }
+
+fun parseView(js: JSONObject): ViewV {
+    val projs = js.optJSONArray("projects")
+    val list = if (projs == null) emptyList() else (0 until projs.length()).map {
+        val o = projs.getJSONObject(it); o.optString("id") to o.optString("name")
+    }
+    val p = js.optJSONObject("project")
+    return ViewV(js.optString("today"), list, p?.let { parseProject(it) })
+}
+
+fun parseProject(p: JSONObject): ProjectV {
+    val c = p.optJSONObject("counts") ?: JSONObject()
+    val s = p.optJSONObject("schedule")
+    val units = p.optJSONArray("units") ?: JSONArray()
+    val wx = p.optJSONObject("weather_today")
+    val wxs = wx?.let {
+        "${"%.0f".format(it.optDouble("tmin"))}/${"%.0f".format(it.optDouble("tmax"))}°C · ${"%.1f".format(it.optDouble("precip"))}mm"
+    }
+    val tl = p.optJSONArray("today_log") ?: JSONArray()
+    return ProjectV(
+        id = p.optString("id"), name = p.optString("name"), location = p.optString("location"),
+        pct = p.optDouble("pct", 0.0), done = c.optInt("done"), progress = c.optInt("progress"), todo = c.optInt("todo"),
+        total = p.optInt("total"),
+        sched = s?.let { Sched(it.optDouble("planned"), it.optDouble("actual"), it.optInt("delay"),
+            if (it.isNull("spi")) null else it.optDouble("spi")) },
+        stopToday = p.optBoolean("stop_today"), weatherToday = wxs,
+        units = (0 until units.length()).map { parseUnit(units.getJSONObject(it)) },
+        todayLog = (0 until tl.length()).map {
+            val o = tl.getJSONObject(it)
+            LogLine(o.optString("id"), o.optString("task"), o.optString("unit"), o.optString("notes"),
+                o.optDouble("qty", 0.0), o.optBoolean("auto"))
+        },
+        crews = p.optJSONArray("crews").strings(), machines = p.optJSONArray("machines").strings(),
+    )
+}
+
+fun parseUnit(u: JSONObject): UnitV {
+    val ts = u.optJSONArray("tasks") ?: JSONArray()
+    return UnitV(u.optString("id"), u.optString("name"), u.optDouble("pct", 0.0), u.optBoolean("done"),
+        u.optString("current"), (0 until ts.length()).map { parseTask(ts.getJSONObject(it)) })
+}
+
+fun parseTask(t: JSONObject): TaskV {
+    val cl = t.optJSONArray("checklist") ?: JSONArray()
+    return TaskV(
+        id = t.optString("id"), name = t.optString("name"), status = t.optString("status"),
+        progress = t.optInt("progress"), weight = t.optInt("weight"), start = t.optString("start"), end = t.optString("end"),
+        days = t.optInt("days"), planStart = t.optString("plan_start"), planEnd = t.optString("plan_end"),
+        planDays = t.optInt("plan_days"), uom = t.optString("uom"), qtyTotal = t.optDouble("qty_total", 0.0),
+        qtyDone = t.optDouble("qty_done", 0.0),
+        checklist = (0 until cl.length()).map { val o = cl.getJSONObject(it); CheckItem(o.optString("text"), o.optBoolean("done")) },
+        depsOpen = t.optJSONArray("deps_open").strings(), photos = t.optJSONArray("photos").strings(),
+        late = t.optBoolean("late"),
+    )
+}
+
+/** «2026-11-28» → «28/11» */
+fun shortDate(iso: String): String = if (iso.length >= 10) "${iso.substring(8, 10)}/${iso.substring(5, 7)}" else "—"
