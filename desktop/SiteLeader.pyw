@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.14.2"
+APP_VERSION = "1.15.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -986,6 +986,107 @@ def checklist_open(t):
 # ── 📅 Δυναμικό χρονοδιάγραμμα: συνδέσεις (FS/SS/FF/SF + καθυστέρηση), αυτόματες ημερομηνίες & βαρύτητες
 LINK_TYPES = {"FS": "Τέλος → Έναρξη", "SS": "Έναρξη → Έναρξη", "FF": "Τέλος → Τέλος", "SF": "Έναρξη → Τέλος"}
 LINK_SHORT = {"FS": "Τ→Ε", "SS": "Ε→Ε", "FF": "Τ→Τ", "SF": "Ε→Τ"}
+
+
+# ── ⏰ Ωράριο εργασίας: ώρες ανά ημέρα (Σάββατο μπορεί να είναι διαφορετικό) → ανθρωποώρες στο ημερολόγιο
+DEFAULT_HOURS = {"start": "07:00", "end": "15:00", "break": 0, "sat": False, "sat_start": "07:00", "sat_end": "13:00"}
+
+
+def _hm(s, default):
+    try:
+        h, m = str(s or default).split(":")[:2]
+        return int(h) * 60 + int(m)
+    except Exception:
+        h, m = default.split(":")
+        return int(h) * 60 + int(m)
+
+
+def work_hours_cfg(p):
+    wh = dict(DEFAULT_HOURS)
+    wh.update({k: v for k, v in (p.get("work_hours") or {}).items() if v not in (None, "")})
+    return wh
+
+
+def work_hours(p, d=None):
+    """Εργάσιμες ώρες μιας ημέρας με βάση το ωράριο του έργου (χωρίς το διάλειμμα)."""
+    wh = work_hours_cfg(p)
+    if d is not None and d.weekday() == 5 and wh.get("sat"):
+        mins = _hm(wh["sat_end"], "13:00") - _hm(wh["sat_start"], "07:00")
+    else:
+        mins = _hm(wh["end"], "15:00") - _hm(wh["start"], "07:00") - int(wh.get("break") or 0)
+    return max(0.0, round(mins / 60.0, 2))
+
+
+def hours_text(p):
+    wh = work_hours_cfg(p)
+    t = f"⏰ {wh['start']}–{wh['end']} ({work_hours(p):g} ώρ.)"
+    if wh.get("sat"):
+        t += f" · Σάβ {wh['sat_start']}–{wh['sat_end']}"
+    return t
+
+
+def entry_hours(p, x):
+    """Ώρες μιας εγγραφής ημερολογίου (ό,τι γράφτηκε, αλλιώς το ωράριο της ημέρας)."""
+    try:
+        h = float(x.get("hours") or 0)
+    except Exception:
+        h = 0
+    return h if h > 0 else work_hours(p, parse_date(x.get("date")))
+
+
+# ── 👷 Προσωπικό ανά εργολάβο & ειδικότητα: κάθε εγγραφή ημερολογίου έχει γραμμές
+#    {"sub": εργολάβος, "trade": ειδικότητα, "n": άτομα, "hours": ώρες}
+TRADES = ["Σιδεράδες", "Καλουπατζήδες", "Μπετατζήδες", "Χειριστές μηχανημάτων", "Οδηγοί φορτηγών", "Εργάτες",
+          "Ηλεκτρολόγοι", "Υδραυλικοί", "Ηλεκτροσυγκολλητές", "Μηχανουργοί / συναρμολογητές", "Τοπογράφοι",
+          "Ελαιοχρωματιστές", "Μονωτές", "Εργοδηγοί / μηχανικοί"]
+
+
+def crew_lines(x):
+    """Γραμμές προσωπικού μιας εγγραφής (παλιές εγγραφές: συνεργείο + άτομα → μία γραμμή)."""
+    lines = [y for y in (x.get("crew_lines") or []) if isinstance(y, dict) and int(y.get("n") or 0) > 0]
+    if lines:
+        return lines
+    if int(x.get("workers") or 0) > 0:
+        return [{"sub": x.get("crew", ""), "trade": "", "n": int(x.get("workers") or 0), "hours": 0}]
+    return []
+
+
+def entry_workers(x):
+    return sum(int(y.get("n") or 0) for y in crew_lines(x))
+
+
+def man_hours(p, x):
+    return sum(int(y.get("n") or 0) * (float(y.get("hours") or 0) or entry_hours(p, x)) for y in crew_lines(x))
+
+
+def crew_text(x, short=False):
+    """«Ζάχος: 4 σιδεράδες, 2 καλουπατζήδες · Ηλεκτρ. ΑΕ: 3 ηλεκτρολόγοι»"""
+    by = {}
+    for y in crew_lines(x):
+        by.setdefault(y.get("sub") or "—", []).append(y)
+    parts = []
+    for sub, ys in by.items():
+        tr = ", ".join(f"{int(y['n'])} {(y.get('trade') or 'άτομα').lower()}" for y in ys)
+        parts.append(tr if short and sub == "—" else f"{sub}: {tr}")
+    return " · ".join(parts) or (x.get("crew") or "")
+
+
+def crew_summary(p, entries):
+    """{(εργολάβος, ειδικότητα): {"days": set, "n": άτομα·ημέρες, "mh": ανθρωποώρες, "first", "last"}}"""
+    out = {}
+    for x in entries:
+        d = parse_date(x.get("date"))
+        for y in crew_lines(x):
+            k = (y.get("sub") or "—", y.get("trade") or "—")
+            r = out.setdefault(k, {"days": set(), "n": 0, "mh": 0.0, "first": d, "last": d})
+            r["days"].add(d)
+            r["n"] += int(y.get("n") or 0)
+            r["mh"] += int(y.get("n") or 0) * (float(y.get("hours") or 0) or entry_hours(p, x))
+            if d and (not r["first"] or d < r["first"]):
+                r["first"] = d
+            if d and (not r["last"] or d > r["last"]):
+                r["last"] = d
+    return out
 
 
 def plan_holidays(p):
@@ -3122,6 +3223,32 @@ def _sched_rows(p, c):
     return rows
 
 
+def _crew_pdf_section(k, story, p, entries, title):
+    """👷 Πίνακας προσωπικού ανά εργολάβο → ειδικότητα: ημέρες, ανθρωποημέρες, ανθρωποώρες."""
+    sm = crew_summary(p, [x for x in entries if crew_lines(x)])
+    if not sm:
+        return
+    rows = []
+    by_sub = {}
+    for (sub, trade), r in sm.items():
+        by_sub.setdefault(sub, []).append((trade, r))
+    for sub in sorted(by_sub, key=_nat_key):
+        items = by_sub[sub]
+        tn = sum(r["n"] for _t, r in items)
+        tmh = sum(r["mh"] for _t, r in items)
+        tdays = len(set().union(*[r["days"] for _t, r in items]))
+        rows.append([k.P(f"<b>{_h(sub)}</b>"), k.P(f"<b>{tdays}</b>"), k.P(f"<b>{tn}</b>"), k.P(f"<b>{tmh:g}</b>")])
+        for trade, r in sorted(items, key=lambda x: _nat_key(x[0])):
+            rows.append([k.para("    " + trade), k.para(len(r["days"])), k.para(r["n"]), k.para(f"{r['mh']:g}")])
+    tot_n = sum(r["n"] for r in sm.values())
+    tot_mh = sum(r["mh"] for r in sm.values())
+    rows.append([k.P("<b>ΣΥΝΟΛΟ</b>"), "", k.P(f"<b>{tot_n}</b>"), k.P(f"<b>{tot_mh:g}</b>")])
+    story.append(k.P(title, k.h))
+    story.append(k.table(["Εργολάβος / ειδικότητα", "Ημέρες", "Ανθρωποημέρες", "Ανθρωποώρες"], rows,
+                         [60, 16, 22, 22], total_row=True))
+    story.append(k.P(f"Ωράριο: {_h(hours_text(p).replace('⏰ ', ''))}. Ανθρωποώρες = άτομα × ώρες της ημέρας.", k.fn))
+
+
 def build_full_pdf(path, store, p, opts):
     from reportlab.platypus import Spacer, PageBreak, KeepTogether, Table
     k = PdfKit()
@@ -3289,10 +3416,12 @@ def build_full_pdf(path, store, p, opts):
                 rows.append([k.para(fmt_short(x["date"])), k.para((c.unit_of(t) + " · " if multi else "") + t["name"]),
                              k.para(f"{float(x.get('qty') or 0):g} {t.get('uom', '')}" if x.get("qty") else
                                     (f"{x['pct']}%" if x.get("pct") not in (None, "", -1) else "—")),
-                             k.para(x.get("crew", "")), k.para(x.get("workers") or ""), k.para(x.get("machines", "")),
+                             k.para(crew_text(x)), k.para(entry_workers(x) or ""),
+                             k.para(f"{man_hours(p, x):g}" if crew_lines(x) else ""), k.para(x.get("machines", "")),
                              k.para(x.get("notes", ""))])
-            story.append(k.table(["Ημερ.", "Εργασία", "Ποσ./%", "Συνεργείο", "Άτ.", "Μηχανήματα", "Σημειώσεις"],
-                                 rows, [14, 50, 18, 24, 7, 26, 40]))
+            story.append(k.table(["Ημερ.", "Εργασία", "Ποσ./%", "Προσωπικό", "Άτ.", "Ανθρ.ώρες", "Μηχανήματα",
+                                  "Σημειώσεις"], rows, [14, 44, 16, 36, 7, 10, 22, 30]))
+            _crew_pdf_section(k, story, p, log, "Προσωπικό ανά εργολάβο και ειδικότητα")
 
     # Σημειώσεις
     notes_t = [(t, t.get("notes", "").strip()) for t in tasks if t.get("notes", "").strip()]
@@ -3384,7 +3513,7 @@ def build_weekly_pdf(path, store, p, d1, d2, opts):
         what = "<br/>".join(
             f"• {nm(c.by_id[x['task']])}" +
             (f" – {float(x['qty']):g} {c.by_id[x['task']].get('uom', '')}" if x.get("qty") else "") +
-            (f" – {x['crew']}" if x.get("crew") else "") + (f" ({x['workers']} άτ.)" if x.get("workers") else "") +
+            (f" – {_h(crew_text(x))} ({man_hours(p, x):g} ανθρ.ώρες)" if crew_lines(x) else "") +
             (f" – {x['notes']}" if x.get("auto") else "")
             for x in ents)
         if stop:
@@ -3392,6 +3521,9 @@ def build_weekly_pdf(path, store, p, d1, d2, opts):
         rows.append([k.para(f"{GR_DAYS[d.weekday()]} {d:%d/%m}"), k.para(wtxt), k.P(what or "—")])
         d += dt.timedelta(days=1)
     story.append(k.table(["Ημέρα", "Καιρός", "Εργασίες"], rows, [18, 36, 112]))
+    wk = [x for x in p.get("log", []) if x.get("task") in c.by_id and parse_date(x.get("date"))
+          and d1 <= parse_date(x["date"]) <= d2]
+    _crew_pdf_section(k, story, p, wk, "Προσωπικό της εβδομάδας")
 
     # Επόμενη περίοδος
     n1, n2 = d2 + dt.timedelta(days=1), d2 + dt.timedelta(days=7)
@@ -3610,10 +3742,26 @@ def excel_export(path, p):
         if not t:
             continue
         lr.append([parse_date(x["date"]), c.unit_of(t), t["name"], x.get("qty") or None, t.get("uom", ""),
-                   x.get("pct") if x.get("pct") not in (None, -1, "") else None, x.get("crew", ""),
-                   x.get("workers") or None, x.get("machines", ""), x.get("notes", "")])
-    sheet(ws3, ["Ημερομηνία", "Θεμέλιο", "Εργασία", "Ποσότητα", "Μονάδα", "%", "Συνεργείο", "Άτομα",
-                "Μηχανήματα", "Σημειώσεις"], lr, [12, 12, 36, 10, 8, 6, 18, 7, 20, 30])
+                   x.get("pct") if x.get("pct") not in (None, -1, "") else None, crew_text(x),
+                   entry_workers(x) or None, entry_hours(p, x) if crew_lines(x) else None,
+                   man_hours(p, x) or None, x.get("machines", ""), x.get("notes", "")])
+    sheet(ws3, ["Ημερομηνία", "Θεμέλιο", "Εργασία", "Ποσότητα", "Μονάδα", "%", "Προσωπικό", "Άτομα", "Ώρες",
+                "Ανθρωποώρες", "Μηχανήματα", "Σημειώσεις"], lr, [12, 12, 36, 10, 8, 6, 34, 7, 7, 11, 20, 30])
+    wsc = wb.create_sheet("Προσωπικό")
+    cr = []
+    for x in sorted(p.get("log", []), key=lambda x: x.get("date", "")):
+        t = c.by_id.get(x.get("task"))
+        if not t:
+            continue
+        for y in crew_lines(x):
+            hrs = float(y.get("hours") or 0) or entry_hours(p, x)
+            cr.append([parse_date(x["date"]), y.get("sub", ""), y.get("trade", ""), int(y.get("n") or 0), hrs,
+                       int(y.get("n") or 0) * hrs, c.unit_of(t), t["name"]])
+    sheet(wsc, ["Ημερομηνία", "Εργολάβος", "Ειδικότητα", "Άτομα", "Ώρες", "Ανθρωποώρες", "Θεμέλιο", "Εργασία"], cr,
+          [12, 24, 22, 8, 8, 12, 16, 36])
+    for row in wsc.iter_rows(min_row=2, max_col=1):
+        for cell in row:
+            cell.number_format = "DD/MM/YYYY"
     for row in ws3.iter_rows(min_row=2, max_col=1):
         for cell in row:
             cell.number_format = "DD/MM/YYYY"
@@ -3782,8 +3930,30 @@ def msp_parse_xml(path):
         return sat, sun
 
     cal = cals.get(g(root, "CalendarUID"))
+
+    def work_time(c_, depth=0):
+        """Ωράριο εργάσιμης ημέρας (π.χ. 08:00–17:00 με 1 ώρα διάλειμμα) από το ημερολόγιο."""
+        for wd in c_.iter(ns + "WeekDay"):
+            if g(wd, "DayWorking") != "1" or g(wd, "DayType") in ("0", "1", "7"):
+                continue
+            spans = []
+            for wt in wd.iter(ns + "WorkingTime"):
+                a_, b_ = g(wt, "FromTime")[:5], g(wt, "ToTime")[:5]
+                if a_ and b_:
+                    spans.append((a_, b_))
+            if spans:
+                mins = sum(_hm(b_, "17:00") - _hm(a_, "08:00") for a_, b_ in spans)
+                st_, en_ = min(a_ for a_, _ in spans), max(b_ for _, b_ in spans)
+                return {"start": st_, "end": en_ if en_ != "00:00" else "24:00",
+                        "break": max(0, _hm(en_, "17:00") - _hm(st_, "08:00") - mins)}
+        base = cals.get(g(c_, "BaseCalendarUID"))
+        return work_time(base, depth + 1) if base is not None and depth < 5 else None
     if cal is not None:
         out["sat"], out["sun"] = week(cal)
+        try:
+            out["work_time"] = work_time(cal)
+        except Exception:
+            out["work_time"] = None
         for ex in cal.iter(ns + "Exception"):
             if g(ex, "DayWorking") == "0":
                 tp = ex.find(ns + "TimePeriod")
@@ -4039,7 +4209,7 @@ def msp_read_cached(path, cb=None):
     key = hashlib.sha1(ap.encode("utf-8")).hexdigest()[:16]
     cdir = os.path.join(local_dir(), "msp_cache")
     cf = os.path.join(cdir, key + ".json")
-    sig = [int(st.st_mtime), st.st_size, 4]
+    sig = [int(st.st_mtime), st.st_size, 5]
     try:
         with open(cf, "r", encoding="utf-8") as fh:
             d = json.load(fh)
@@ -4321,6 +4491,10 @@ def msp_apply(p, s, opts, library=()):
         p["units"] = [{"id": new_id(), "name": "Γενικά"}]
     hol = [d for d, _n in s.get("holidays", [])]
     p["auto_sched"] = True
+    if s.get("work_time") and (not upd or not p.get("work_hours")):
+        wh = dict(DEFAULT_HOURS)
+        wh.update(s["work_time"])
+        p["work_hours"] = wh
     if not upd:
         p["auto_weight"] = opts.get("weights", "dur") == "dur"
     p["schedule"] = {"title": s.get("title", ""), "start": (s.get("start") or min(L["start"] for L in leaves)).isoformat(),
@@ -5053,6 +5227,28 @@ class ProjectDialog(QDialog):
         self.cb_mode = QComboBox(); self.cb_mode.addItems(DAY_MODES)
         self.cb_mode.setCurrentIndex(int(p.get("day_mode", 0)))
         form.addRow("Μέτρηση ημερών:", self.cb_mode)
+        from PyQt6.QtWidgets import QTimeEdit
+        from PyQt6.QtCore import QTime
+        wh = work_hours_cfg(p)
+
+        def tedit(v):
+            te = QTimeEdit(QTime.fromString(v, "HH:mm")); te.setDisplayFormat("HH:mm")
+            te.timeChanged.connect(self._wh_upd)
+            return te
+        self.te_s, self.te_e = tedit(wh["start"]), tedit(wh["end"])
+        self.sp_brk = QSpinBox(); self.sp_brk.setRange(0, 240); self.sp_brk.setSuffix(" λεπτά διάλειμμα")
+        self.sp_brk.setValue(int(wh.get("break") or 0)); self.sp_brk.valueChanged.connect(self._wh_upd)
+        self.lbl_wh = QLabel(); self.lbl_wh.setStyleSheet(f"font-weight:bold;color:{T['primary']};")
+        h = QHBoxLayout(); h.addWidget(self.te_s); h.addWidget(QLabel("έως")); h.addWidget(self.te_e)
+        h.addWidget(self.sp_brk); h.addWidget(self.lbl_wh); h.addStretch()
+        form.addRow("⏰ Ωράριο εργασίας:", h)
+        self.ck_sat = QCheckBox("Διαφορετικό ωράριο το Σάββατο:")
+        self.ck_sat.setChecked(bool(wh.get("sat"))); self.ck_sat.toggled.connect(self._wh_upd)
+        self.te_ss, self.te_se = tedit(wh["sat_start"]), tedit(wh["sat_end"])
+        h = QHBoxLayout(); h.addWidget(self.ck_sat); h.addWidget(self.te_ss); h.addWidget(QLabel("έως"))
+        h.addWidget(self.te_se); h.addStretch()
+        form.addRow("", h)
+        self._wh_upd()
         self.ck_auto = QCheckBox("📅 Αυτόματες ημερομηνίες από τις συνδέσεις (όπως στο MS Project)")
         self.ck_auto.setChecked(bool(p.get("auto_sched")))
         self.ck_autow = QCheckBox("⚖ Αυτόματη βαρύτητα από τη διάρκεια")
@@ -5084,6 +5280,20 @@ class ProjectDialog(QDialog):
         self._coord_label()
         self.ed_name.textChanged.connect(self._fit_name)
         QTimer.singleShot(0, self._fit)
+
+    def _wh(self):
+        return {"start": self.te_s.time().toString("HH:mm"), "end": self.te_e.time().toString("HH:mm"),
+                "break": self.sp_brk.value(), "sat": self.ck_sat.isChecked(),
+                "sat_start": self.te_ss.time().toString("HH:mm"), "sat_end": self.te_se.time().toString("HH:mm")}
+
+    def _wh_upd(self, *_):
+        if not hasattr(self, "ck_sat"):
+            return
+        self.te_ss.setEnabled(self.ck_sat.isChecked()); self.te_se.setEnabled(self.ck_sat.isChecked())
+        tmp = {"work_hours": self._wh()}
+        sat = dt.date(2026, 1, 3)
+        self.lbl_wh.setText(f"= {work_hours(tmp):g} ώρες/ημέρα" +
+                            (f" · Σάββατο {work_hours(tmp, sat):g}" if self.ck_sat.isChecked() else ""))
 
     def _fit(self):
         """Το παράθυρο μεγαλώνει ανάλογα με τον τίτλο (έως 90% της οθόνης)."""
@@ -5172,6 +5382,7 @@ class ProjectDialog(QDialog):
         for k, e in self.ed.items():
             self.p[k] = " ".join(e.text().split())
         self.p["day_mode"] = self.cb_mode.currentIndex()
+        self.p["work_hours"] = self._wh()
         self.p["auto_sched"] = self.ck_auto.isChecked()
         self.p["auto_weight"] = self.ck_autow.isChecked()
         self.p["lat"] = self.ed_lat.text().strip().replace(",", ".")
@@ -5319,8 +5530,8 @@ class LogDialog(QDialog):
         self.setWindowTitle("Εγγραφή ημερολογίου")
         self._part0 = (entry or {}).get("part") or part_id
         _scr = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(720, int(_scr.width() * 0.9)), 480)
-        self.setMinimumWidth(520)
+        self.resize(min(820, int(_scr.width() * 0.9)), min(760, int(_scr.height() * 0.9)))
+        self.setMinimumWidth(560)
         self.p = p
         self.calc = Calc(p)
         e = entry or {}
@@ -5349,27 +5560,72 @@ class LogDialog(QDialog):
         self.lbl_pct = QLabel()
         hp = QHBoxLayout(); hp.addWidget(self.chk_pct); hp.addWidget(self.sl, 1); hp.addWidget(self.lbl_pct)
         f.addRow("Πρόοδος:", hp)
-        self.ed_crew = QLineEdit(e.get("crew", "")); self.ed_crew.setPlaceholderText("π.χ. Συνεργείο Παπαδόπουλου")
-        f.addRow("Συνεργείο:", self.ed_crew)
-        self.sp_w = QSpinBox(); self.sp_w.setRange(0, 999); self.sp_w.setValue(int(e.get("workers") or 0))
-        self.sp_w.setSpecialValueText("—"); f.addRow("Άτομα:", self.sp_w)
+        # ── 👷 Προσωπικό: εργολάβος → ειδικότητα → άτομα → ώρες
+        self.sp_h = QDoubleSpinBox(); self.sp_h.setRange(0, 24); self.sp_h.setSingleStep(0.5); self.sp_h.setDecimals(1)
+        self.sp_h.setSuffix(" ώρες")
+        self._h_auto = not float(e.get("hours") or 0)
+        self.sp_h.setValue(float(e.get("hours") or 0) or work_hours(p, parse_date(e.get("date")) or dt.date.today()))
+        self.sp_h.setToolTip("Ώρες εργασίας της ημέρας (από το ωράριο του έργου) – αλλάζει και σε όλες τις γραμμές")
+        self._h_prev = self.sp_h.value()
+        hh_ = QHBoxLayout(); hh_.addWidget(self.sp_h); hh_.addStretch()
+        f.addRow("⏰ Ώρες ημέρας:", hh_)
+        self._p_hours = p
+        subs = [x["name"] for x in p.get("subs", []) if x.get("name")]
+        trades = list(TRADES) + [t_ for t_ in p.get("trades", []) if t_ not in TRADES]
+        self._last_lines = []
+        for x in sorted(p.get("log", []), key=lambda x: x.get("date", ""), reverse=True):
+            for y in crew_lines(x):
+                if y.get("sub") and y["sub"] not in subs:
+                    subs.append(y["sub"])
+                if y.get("trade") and y["trade"] not in trades:
+                    trades.append(y["trade"])
+        same = [x for x in sorted(p.get("log", []), key=lambda x: x.get("date", ""), reverse=True)
+                if crew_lines(x) and x is not entry]
+        pref = [x for x in same if x.get("task") == (e.get("task") or task_id)]
+        self._last_lines = [dict(y) for y in crew_lines((pref or same or [{}])[0])]
+        self._subs, self._trades = subs, trades
+        self._subs_info = {x["name"]: x for x in p.get("subs", []) if x.get("name")}
+        self.tb_crew = QTableWidget(0, 4)
+        self.tb_crew.setHorizontalHeaderLabels(["Εργολάβος / συνεργείο", "Ειδικότητα", "Άτομα", "Ώρες"])
+        self.tb_crew.verticalHeader().setVisible(False)
+        self.tb_crew.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        hc = self.tb_crew.horizontalHeader()
+        hc.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hc.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tb_crew.setColumnWidth(2, 96); self.tb_crew.setColumnWidth(3, 112)
+        self.tb_crew.setMinimumHeight(150)
+        vc = QVBoxLayout(); vc.setContentsMargins(0, 0, 0, 0)
+        vc.addWidget(self.tb_crew)
+        hb_ = QHBoxLayout()
+        for txt, fn in (("➕ Γραμμή", lambda: self._crew_add()), ("🗑 Αφαίρεση", self._crew_del),
+                        ("↺ Όπως την τελευταία φορά", self._crew_last)):
+            b_ = QPushButton(txt); b_.clicked.connect(fn); hb_.addWidget(b_)
+        hb_.addStretch()
+        vc.addLayout(hb_)
+        self.lbl_mh = QLabel(); self.lbl_mh.setStyleSheet(f"font-weight:bold;color:{T['primary']};")
+        vc.addWidget(self.lbl_mh)
+        wc = QWidget(); wc.setLayout(vc)
+        f.addRow("👷 Προσωπικό:", wc)
+        lines0 = [dict(y) for y in crew_lines(e)] if e else [dict(y) for y in self._last_lines]
+        for y in lines0:
+            self._crew_add(y)
+        if not lines0:
+            self._crew_add()
+        self.sp_h.valueChanged.connect(self._h_changed)
+        self.sp_h.editingFinished.connect(lambda: setattr(self, "_h_auto", False))
+        self.de.dateChanged.connect(self._h_date)
+        self._mh_upd()
         self.ed_m = QLineEdit(e.get("machines", "")); self.ed_m.setPlaceholderText("π.χ. JCB, αντλία σκυροδέματος")
         f.addRow("Μηχανήματα:", self.ed_m)
-        # προτάσεις από τις προηγούμενες εγγραφές (γράφεις 2 γράμματα και διαλέγεις)
         from PyQt6.QtWidgets import QCompleter
-        crews, machs = [], []
+        machs = []
         for x in sorted(p.get("log", []), key=lambda x: x.get("date", ""), reverse=True):
-            if x.get("crew") and x["crew"] not in crews:
-                crews.append(x["crew"])
             if x.get("machines") and x["machines"] not in machs:
                 machs.append(x["machines"])
-        for w_, lst in ((self.ed_crew, crews), (self.ed_m, machs)):
-            cp = QCompleter(lst, self)
-            cp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-            cp.setFilterMode(Qt.MatchFlag.MatchContains)
-            w_.setCompleter(cp)
-        if not e and crews:
-            self.ed_crew.setText(crews[0])
+        cp = QCompleter(machs, self)
+        cp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        cp.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.ed_m.setCompleter(cp)
         self.ed_n = QPlainTextEdit(e.get("notes", "")); self.ed_n.setFixedHeight(60); f.addRow("Σημειώσεις:", self.ed_n)
         self.chk_done = QCheckBox("Η εργασία ολοκληρώθηκε αυτή την ημέρα")
         f.addRow(self.chk_done)
@@ -5381,6 +5637,77 @@ class LogDialog(QDialog):
         self.chk_pct.toggled.connect(self._upd)
         self.sl.valueChanged.connect(self._upd)
         self._upd()
+
+    # 👷 γραμμές προσωπικού
+    def _crew_add(self, y=None):
+        y = y if isinstance(y, dict) else {}
+        r = self.tb_crew.rowCount()
+        self.tb_crew.insertRow(r)
+        cs = QComboBox(); cs.setEditable(True); cs.addItems([""] + self._subs)
+        cs.setCurrentText(y.get("sub", "")); cs.lineEdit().setPlaceholderText("π.χ. Ζάχος ΑΤΕ")
+        ct = QComboBox(); ct.setEditable(True); ct.addItems([""] + self._trades)
+        ct.setCurrentText(y.get("trade", "")); ct.lineEdit().setPlaceholderText("π.χ. Σιδεράδες")
+        sn = QSpinBox(); sn.setRange(0, 999); sn.setValue(int(y.get("n") or 0)); sn.setSuffix(" άτ.")
+        sh = QDoubleSpinBox(); sh.setRange(0, 24); sh.setSingleStep(0.5); sh.setDecimals(1); sh.setSuffix(" ώρ.")
+        sh.setValue(float(y.get("hours") or 0) or self.sp_h.value())
+
+        def sub_changed(txt, ct=ct):
+            info = self._subs_info.get(txt)
+            if info and info.get("trades") and not ct.currentText():
+                ct.setCurrentText(info["trades"][0])
+        cs.currentTextChanged.connect(sub_changed)
+        for wdg in (sn, sh):
+            wdg.valueChanged.connect(self._mh_upd)
+        for k, wdg in enumerate((cs, ct, sn, sh)):
+            self.tb_crew.setCellWidget(r, k, wdg)
+        self.tb_crew.setRowHeight(r, max(34, cs.sizeHint().height() + 4))
+        self._mh_upd()
+
+    def _crew_del(self):
+        r = self.tb_crew.currentRow()
+        if r < 0:
+            r = self.tb_crew.rowCount() - 1
+        if r >= 0:
+            self.tb_crew.removeRow(r)
+        self._mh_upd()
+
+    def _crew_last(self):
+        self.tb_crew.setRowCount(0)
+        for y in self._last_lines:
+            self._crew_add(dict(y))
+        if not self._last_lines:
+            self._crew_add()
+
+    def lines(self):
+        out = []
+        for r in range(self.tb_crew.rowCount()):
+            cs, ct, sn, sh = (self.tb_crew.cellWidget(r, k) for k in range(4))
+            if sn.value() <= 0:
+                continue
+            out.append({"sub": " ".join(cs.currentText().split()), "trade": " ".join(ct.currentText().split()),
+                        "n": sn.value(), "hours": sh.value()})
+        return out
+
+    def _mh_upd(self, *_):
+        if not hasattr(self, "tb_crew"):
+            return
+        ls = self.lines()
+        n = sum(y["n"] for y in ls)
+        mh = sum(y["n"] * y["hours"] for y in ls)
+        self.lbl_mh.setText(f"Σύνολο: {n} άτομα · {mh:g} ανθρωποώρες" if n else "")
+
+    def _h_changed(self, v):
+        old = self._h_prev
+        for r in range(self.tb_crew.rowCount()):
+            sh = self.tb_crew.cellWidget(r, 3)
+            if sh is not None and abs(sh.value() - old) < 1e-6:
+                sh.setValue(v)
+        self._h_prev = v
+        self._mh_upd()
+
+    def _h_date(self, *_):
+        if self._h_auto:
+            self.sp_h.setValue(work_hours(self._p_hours, self.de.date().toPyDate()))
 
     def task(self):
         return self.calc.by_id.get(self.cb_t.currentData())
@@ -5439,8 +5766,23 @@ class LogDialog(QDialog):
         e["part"] = self.cb_part.currentData() or ""
         e["qty"] = self.sp_q.value() if float(t.get("qty_total") or 0) > 0 else 0
         e["pct"] = self.sl.value() if (self.chk_pct.isChecked() and self.chk_pct.isEnabled()) else -1
-        e["crew"] = self.ed_crew.text().strip()
-        e["workers"] = self.sp_w.value()
+        ls = self.lines()
+        e["crew_lines"] = ls
+        e["crew"] = ", ".join(dict.fromkeys(y["sub"] for y in ls if y["sub"]))
+        e["workers"] = sum(y["n"] for y in ls)
+        e["hours"] = self.sp_h.value()
+        # νέοι εργολάβοι / ειδικότητες → στο μητρώο του έργου (για επόμενη φορά)
+        subs = self.p.setdefault("subs", [])
+        for y in ls:
+            if y["sub"]:
+                s_ = next((x for x in subs if x.get("name") == y["sub"]), None)
+                if s_ is None:
+                    s_ = {"id": new_id(), "name": y["sub"], "trades": [], "phone": ""}
+                    subs.append(s_)
+                if y["trade"] and y["trade"] not in s_.setdefault("trades", []):
+                    s_["trades"].append(y["trade"])
+            if y["trade"] and y["trade"] not in TRADES and y["trade"] not in self.p.setdefault("trades", []):
+                self.p["trades"].append(y["trade"])
         e["machines"] = self.ed_m.text().strip()
         e["notes"] = self.ed_n.toPlainText()
         return e, self.chk_done.isChecked()
@@ -6553,6 +6895,7 @@ class _TreeDelegate(QStyledItemDelegate):
     def createEditor(self, parent, opt, idx):
         ed = super().createEditor(parent, opt, idx)
         if isinstance(ed, QLineEdit):
+            ed.setProperty("sl_inline", True)
             ed.setFrame(False)
             ed.setStyleSheet(f"QLineEdit, QLineEdit:focus{{background:{T['input']};color:{T['text']};"
                              f"border:2px solid {T['primary']};border-radius:4px;padding:2px 6px;margin:0;"
@@ -6565,6 +6908,9 @@ class _TreeDelegate(QStyledItemDelegate):
     def updateEditorGeometry(self, ed, opt, idx):
         # το πεδίο παίρνει όσο ύψος χρειάζεται η γραμματοσειρά (σε κάθε κλίμακα Windows) – ποτέ κομμένα γράμματα
         r = opt.rect
+        if not isinstance(ed, QLineEdit) or not ed.property("sl_inline"):
+            ed.setGeometry(r)                    # κουτιά μέσα σε κελιά (combo / spin): ακριβώς στο κελί
+            return
         fm = ed.fontMetrics()
         h = max(r.height(), ed.sizeHint().height(), fm.height() + 14)
         ed.setMinimumHeight(h)
@@ -8238,6 +8584,66 @@ class TemplateApplyDialog(QDialog):
             QMessageBox.information(self, "Πρότυπο", "Τσεκάρετε θεμέλια ή γράψτε νέα.")
             return
         self.accept()
+
+
+class SubsDialog(QDialog):
+    """👷 Μητρώο εργολάβων / συνεργείων του έργου με τις ειδικότητές τους."""
+
+    def __init__(self, win, p):
+        super().__init__(win)
+        self.setWindowTitle("👷 Εργολάβοι & ειδικότητες")
+        self.resize(860, 520)
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel("Οι εργολάβοι εμφανίζονται στην εγγραφή ημερολογίου. Οι ειδικότητες (π.χ. Σιδεράδες, "
+                                "Καλουπατζήδες) γράφονται με κόμμα· η πρώτη προτείνεται αυτόματα. "
+                                "Όποιον γράψετε στο ημερολόγιο προστίθεται και εδώ μόνος του."))
+        self.tbl = QTableWidget(0, 3)
+        self.tbl.setHorizontalHeaderLabels(["Εργολάβος / συνεργείο", "Ειδικότητες (με κόμμα)", "Τηλέφωνο"])
+        self.tbl.verticalHeader().setVisible(False)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tbl.setColumnWidth(2, 140)
+        lay.addWidget(self.tbl, 1)
+        self.ids = []
+        for x in p.get("subs", []):
+            self._add(x)
+        h = QHBoxLayout()
+        b = QPushButton("➕ Νέος εργολάβος"); b.clicked.connect(lambda: self._add({})); h.addWidget(b)
+        b = QPushButton("🗑 Αφαίρεση"); b.clicked.connect(self._del); h.addWidget(b)
+        h.addStretch()
+        h.addWidget(QLabel("Ειδικότητες: " + ", ".join(TRADES[:6]) + "…"))
+        lay.addLayout(h)
+        bb = ok_cancel(self)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _add(self, x):
+        r = self.tbl.rowCount()
+        self.tbl.insertRow(r)
+        for k, v in enumerate((x.get("name", ""), ", ".join(x.get("trades", [])), x.get("phone", ""))):
+            self.tbl.setItem(r, k, QTableWidgetItem(v))
+        self.ids.append(x.get("id") or new_id())
+        if not x:
+            self.tbl.setCurrentCell(r, 0)
+            self.tbl.editItem(self.tbl.item(r, 0))
+
+    def _del(self):
+        r = self.tbl.currentRow()
+        if r >= 0:
+            self.tbl.removeRow(r)
+            del self.ids[r]
+
+    def result(self):
+        out = []
+        for r in range(self.tbl.rowCount()):
+            nm = " ".join((self.tbl.item(r, 0).text() if self.tbl.item(r, 0) else "").split())
+            if not nm:
+                continue
+            trs = [" ".join(t_.split()) for t_ in (self.tbl.item(r, 1).text() if self.tbl.item(r, 1) else "").split(",")]
+            out.append({"id": self.ids[r], "name": nm, "trades": [t_ for t_ in trs if t_],
+                        "phone": (self.tbl.item(r, 2).text() if self.tbl.item(r, 2) else "").strip()})
+        return out
 
 
 class PartDatesDialog(QDialog):
@@ -10310,9 +10716,9 @@ class MainWindow(QMainWindow):
         b = QPushButton("Όλες"); b.clicked.connect(self._log_all); hb.addWidget(b)
         hb.addStretch()
         l3.addLayout(hb)
-        self.log_tbl = QTableWidget(0, 10)
-        self.log_tbl.setHorizontalHeaderLabels(["Ημερομηνία", "Θεμέλιο", "Εργασία", "Ποσότητα", "%", "Συνεργείο",
-                                                "Άτομα", "Μηχανήματα", "Καιρός", "Σημειώσεις"])
+        self.log_tbl = QTableWidget(0, 12)
+        self.log_tbl.setHorizontalHeaderLabels(["Ημερομηνία", "Θεμέλιο", "Εργασία", "Ποσότητα", "%", "👷 Προσωπικό",
+                                                "Άτομα", "Ώρες", "Ανθρ.ώρες", "Μηχανήματα", "Καιρός", "Σημειώσεις"])
         self.log_tbl.verticalHeader().setVisible(False)
         self.log_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.log_tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -10323,6 +10729,37 @@ class MainWindow(QMainWindow):
         self.lbl_log = QLabel(); l3.addWidget(self.lbl_log)
         self.tab_log = w3
         self.tabs.addTab(w3, "📓 Ημερολόγιο")
+
+        # ── Tab 👷 προσωπικό ανά εργολάβο / ειδικότητα
+        w7 = QWidget(); l7 = QVBoxLayout(w7)
+        hb = QHBoxLayout()
+        self._btn(hb, "👷 Εργολάβοι && ειδικότητες…", self.subs_dialog)
+        hb.addSpacing(16)
+        hb.addWidget(QLabel("Από:")); self.crew_d1 = make_date_edit(dt.date.today() - dt.timedelta(days=30))
+        hb.addWidget(self.crew_d1)
+        hb.addWidget(QLabel("Έως:")); self.crew_d2 = make_date_edit(dt.date.today()); hb.addWidget(self.crew_d2)
+        b = QPushButton("Όλες"); b.clicked.connect(self._crew_all); hb.addWidget(b)
+        hb.addSpacing(16)
+        hb.addWidget(QLabel("Ομαδοποίηση:"))
+        self.cb_crew_mode = QComboBox()
+        self.cb_crew_mode.addItems(["Εργολάβος ▸ Ειδικότητα", "Ειδικότητα ▸ Εργολάβος", "Ημέρα ▸ Εργολάβος",
+                                    "Εργασία ▸ Εργολάβος"])
+        hb.addWidget(self.cb_crew_mode)
+        hb.addStretch()
+        l7.addLayout(hb)
+        for w_ in (self.crew_d1, self.crew_d2):
+            w_.dateChanged.connect(lambda *_: self.refresh_crew())
+        self.cb_crew_mode.currentIndexChanged.connect(lambda *_: self.refresh_crew())
+        self.crew_tree = QTreeWidget()
+        self.crew_tree.setColumnCount(7)
+        self.crew_tree.setHeaderLabels(["👷 Προσωπικό", "Ημέρες", "Ανθρωποημέρες", "Ανθρωποώρες", "Μ.Ο. άτομα / ημέρα",
+                                        "Από", "Έως"])
+        self.crew_tree.setAlternatingRowColors(True)
+        tree_excel(self.crew_tree, rebuild=lambda: self.refresh_crew(), stretch=False)
+        l7.addWidget(self.crew_tree, 1)
+        self.lbl_crew = QLabel(); l7.addWidget(self.lbl_crew)
+        self.tab_crew = w7
+        self.tabs.addTab(w7, "👷 Προσωπικό")
 
         # ── Tab διαγράμματα
         sa = QScrollArea(); sa.setWidgetResizable(True)
@@ -10991,6 +11428,7 @@ class MainWindow(QMainWindow):
         bits = [x for x in (p.get("location"), p.get("client")) if x]
         si = sched_info(p, c) if p["tasks"] else None
         self.lbl_info.setText(("  ·  ".join(bits) + "  ·  " if bits else "") + DAY_MODES[c.mode] +
+                              f"  ·  {hours_text(p)}" +
                               (f"  ·  {len(c.stops)} ημ. διακοπής" if c.stops else "") +
                               (f"  ·  📅 Χρονοδιάγραμμα {si['start']:%d/%m/%Y} – {si['finish']:%d/%m/%Y}" +
                                (f" (εκτίμηση {si['forecast']:%d/%m/%Y})" if si["delay"] else "") if si else ""))
@@ -11206,6 +11644,8 @@ class MainWindow(QMainWindow):
             self.refresh_matrix()
         elif w is self.tab_log:
             self.refresh_log()
+        elif w is getattr(self, "tab_crew", None):
+            self.refresh_crew()
         elif w is self.tab_charts:
             tasks = self.filtered()
             for ch in self.charts.values():
@@ -11620,6 +12060,97 @@ class MainWindow(QMainWindow):
             self.log_d1.setDate(qdate(min(dates)))
             self.log_d2.setDate(qdate(max(max(dates), dt.date.today())))
 
+    # ── 👷 προσωπικό
+    def _crew_all(self):
+        ds = [parse_date(x.get("date")) for x in self.project.get("log", []) if parse_date(x.get("date"))]
+        if ds:
+            self.crew_d1.setDate(qdate(min(ds)))
+            self.crew_d2.setDate(qdate(max(max(ds), dt.date.today())))
+
+    def refresh_crew(self):
+        p, c = self.project, Calc(self.project)
+        d1, d2 = self.crew_d1.date().toPyDate(), self.crew_d2.date().toPyDate()
+        u = self.cur_unit()
+        es = [x for x in p.get("log", []) if x.get("task") in c.by_id and parse_date(x.get("date"))
+              and d1 <= parse_date(x["date"]) <= d2 and (not u or c.by_id[x["task"]].get("unit") == u) and crew_lines(x)]
+        tr = self.crew_tree
+        tr.clear()
+        mode = self.cb_crew_mode.currentIndex()
+
+        def keyf(x, y):
+            sub, trade = y.get("sub") or "— χωρίς εργολάβο —", y.get("trade") or "— χωρίς ειδικότητα —"
+            if mode == 0:
+                return sub, trade
+            if mode == 1:
+                return trade, sub
+            if mode == 2:
+                d = parse_date(x["date"])
+                return f"{GR_DAYS[d.weekday()]} {d:%d/%m/%Y}", f"{sub} · {trade}"
+            t = c.by_id[x["task"]]
+            return f"{t['name']} · {c.unit_of(t)}", f"{sub} · {trade}"
+        agg = {}
+        for x in es:
+            d = parse_date(x["date"])
+            for y in crew_lines(x):
+                a, b = keyf(x, y)
+                n = int(y.get("n") or 0)
+                mh = n * (float(y.get("hours") or 0) or entry_hours(p, x))
+                for k in ((a,), (a, b)):
+                    r = agg.setdefault(k, {"days": set(), "n": 0, "mh": 0.0, "first": d, "last": d})
+                    r["days"].add(d); r["n"] += n; r["mh"] += mh
+                    r["first"] = min(r["first"], d); r["last"] = max(r["last"], d)
+        tops = {}
+        order = sorted({k[0] for k in agg}, key=lambda s_: (s_.startswith("—"), _nat_key(s_)))
+        if mode == 2:
+            order = sorted(order, key=lambda s_: s_.split(" ", 1)[-1].split("/")[::-1], reverse=True)
+
+        def fill(it, r, bold=False):
+            nd = len(r["days"])
+            vals = [str(nd), str(r["n"]), f"{r['mh']:g}", f"{r['n'] / nd:.1f}" if nd else "—",
+                    f"{r['first']:%d/%m/%Y}", f"{r['last']:%d/%m/%Y}"]
+            for k, v in enumerate(vals, 1):
+                it.setText(k, v)
+                it.setTextAlignment(k, Qt.AlignmentFlag.AlignCenter)
+            for k, v in ((1, nd), (2, r["n"]), (3, r["mh"]), (4, r["n"] / nd if nd else 0),
+                         (5, r["first"].isoformat()), (6, r["last"].isoformat())):
+                it.setData(k, SORT_ROLE, v)
+            if bold:
+                for k in range(7):
+                    fo = it.font(k); fo.setBold(True); it.setFont(k, fo)
+        for a in order:
+            top = SortItem(tr)
+            top.setText(0, ("👷 " if mode == 0 else "🛠 " if mode == 1 else "📅 " if mode == 2 else "📋 ") + a)
+            fill(top, agg[(a,)], True)
+            tops[a] = top
+        for k, r in sorted(agg.items(), key=lambda kv: _nat_key(kv[0][-1])):
+            if len(k) == 2:
+                it = SortItem(tops[k[0]])
+                it.setText(0, k[1])
+                fill(it, r)
+        tr.expandAll()
+        tree_resort(tr)
+        if not getattr(tr, "_sized", False) and tr.topLevelItemCount():
+            tr._sized = True
+            for k in range(7):
+                tr.resizeColumnToContents(k)
+            tr.setColumnWidth(0, max(320, tr.columnWidth(0)))
+        tot_n = sum(r["n"] for k, r in agg.items() if len(k) == 1)
+        tot_mh = sum(r["mh"] for k, r in agg.items() if len(k) == 1)
+        days = len({parse_date(x["date"]) for x in es})
+        subs = len({y.get("sub") for x in es for y in crew_lines(x) if y.get("sub")})
+        self.lbl_crew.setText(f"{days} ημέρες με προσωπικό  ·  {subs} εργολάβοι  ·  {tot_n} ανθρωποημέρες  ·  "
+                              f"{tot_mh:g} ανθρωποώρες" + (f"  ·  Μ.Ο. {tot_n / days:.1f} άτομα/ημέρα" if days else "") +
+                              f"  ·  {hours_text(p)}")
+
+    def subs_dialog(self):
+        if self._ro():
+            return
+        d = SubsDialog(self, self.project)
+        if d.exec():
+            self.project["subs"] = d.result()
+            self._save()
+            self.refresh_crew()
+
     def refresh_log(self):
         p, c = self.project, self.calc
         d1, d2 = self.log_d1.date().toPyDate(), self.log_d2.date().toPyDate()
@@ -11629,26 +12160,34 @@ class MainWindow(QMainWindow):
         rows.sort(key=lambda x: x["date"], reverse=True)
         self.log_rows = rows
         self.log_tbl.setRowCount(len(rows))
-        tw = 0
+        tw, tmh = 0, 0.0
         for r, x in enumerate(rows):
             t = c.by_id[x["task"]]
-            tw += int(x.get("workers") or 0)
+            nw, mh = entry_workers(x), man_hours(p, x)
+            tw += nw
+            tmh += mh
             pct = x.get("pct")
             prt = next((y for y in parts_of(t) if y["id"] == x.get("part")), None) if x.get("part") else None
             vals = [f"{GR_DAYS[parse_date(x['date']).weekday()]} {fmt_date(x['date'])}", c.unit_of(t),
                     t["name"] + (f"  ›  {path_str(prt)}" if prt else ""),
                     f"{float(x['qty']):g} {t.get('uom', '')}" if x.get("qty") else "—",
-                    f"{pct}%" if pct not in (None, "", -1) else "", x.get("crew", ""),
-                    str(x.get("workers") or ""), x.get("machines", ""),
+                    f"{pct}%" if pct not in (None, "", -1) else "", crew_text(x),
+                    str(nw or ""), f"{entry_hours(p, x):g}" if nw else "", f"{mh:g}" if mh else "",
+                    x.get("machines", ""),
                     weather_short(p.get("weather", {}).get(x["date"])), x.get("notes", "").replace("\n", " ")]
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
-                if col in (3, 4, 6):
+                if col in (3, 4, 6, 7, 8):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col == 5 and crew_lines(x):
+                    it.setToolTip("\n".join(f"• {y.get('sub') or '—'} · {y.get('trade') or 'άτομα'}: {int(y['n'])} άτ. × "
+                                            f"{float(y.get('hours') or 0) or entry_hours(p, x):g} ώρ."
+                                            for y in crew_lines(x)))
                 self.log_tbl.setItem(r, col, it)
         table_resort(self.log_tbl)
         table_autosize_once(self.log_tbl)
-        self.lbl_log.setText(f"{len(rows)} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}")
+        self.lbl_log.setText(f"{len(rows)} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}  ·  ανθρωποώρες: {tmh:g}  ·  "
+                             f"{hours_text(p)}")
 
     def _apply_log(self, e, done):
         p = self.project
