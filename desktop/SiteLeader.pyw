@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.14.1"
+APP_VERSION = "1.14.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3653,12 +3653,83 @@ try:
 except Exception:
     from net.sf.mpxj.reader import UniversalProjectReader
     from net.sf.mpxj.mspdi import MSPDIWriter
-p = UniversalProjectReader().read(sys.argv[1])
+p = None
+cs = sys.argv[3] if len(sys.argv) > 3 else ""
+if cs and sys.argv[1].lower().endswith(".xer"):
+    # Primavera XER: η κωδικοποίηση βρέθηκε αυτόματα (UTF-8 / Windows-1253 ελληνικά / …)
+    try:
+        try:
+            from org.mpxj.primavera import PrimaveraXERFileReader
+        except Exception:
+            from net.sf.mpxj.primavera import PrimaveraXERFileReader
+        from java.nio.charset import Charset
+        r = PrimaveraXERFileReader()
+        try:
+            r.setCharset(Charset.forName(cs))
+        except Exception:
+            r.setEncoding(cs)
+        p = r.read(sys.argv[1])
+    except Exception as ex:
+        sys.stderr.write("XER charset fallback: %s\n" % ex)
+        p = None
+elif cs and sys.argv[1].lower().endswith(".mpx"):
+    try:
+        try:
+            from org.mpxj.mpx import MPXReader
+        except Exception:
+            from net.sf.mpxj.mpx import MPXReader
+        from java.nio.charset import Charset
+        r = MPXReader()
+        r.setCharset(Charset.forName(cs))
+        p = r.read(sys.argv[1])
+    except Exception as ex:
+        sys.stderr.write("MPX charset fallback: %s\n" % ex)
+        p = None
+if p is None:
+    p = UniversalProjectReader().read(sys.argv[1])
 if p is None:
     sys.stderr.write("UNSUPPORTED")
     sys.exit(3)
 MSPDIWriter().write(p, sys.argv[2])
 '''
+
+
+def detect_text_encoding(path):
+    """Αυτόματη αναγνώριση κωδικοποίησης αρχείου κειμένου (XER/MPX/CSV): BOM → UTF-8 → ελληνικά Windows-1253 →
+    ISO-8859-7 → Windows-1252. Επιστρέφει όνομα charset για Java/Python."""
+    try:
+        with open(path, "rb") as fh:
+            b = fh.read(4 * 1024 * 1024)
+    except Exception:
+        return "UTF-8"
+    if b.startswith(b"\xef\xbb\xbf"):
+        return "UTF-8"
+    if b.startswith(b"\xff\xfe") or b.startswith(b"\xfe\xff"):
+        return "UTF-16"
+    try:
+        b.decode("utf-8")
+        return "UTF-8"
+    except UnicodeDecodeError:
+        pass
+    hi = sum(1 for c in b if c >= 0x80)
+    if not hi:
+        return "UTF-8"
+
+    def greek_share(enc):
+        try:
+            t = b.decode(enc, errors="strict")
+        except UnicodeDecodeError:
+            t = b.decode(enc, errors="replace")
+            bad = t.count("\ufffd")
+        else:
+            bad = 0
+        g = sum(1 for ch in t if "\u0370" <= ch <= "\u03ff")
+        return g - 5 * bad
+    best = max((("windows-1253", greek_share("cp1253")), ("ISO-8859-7", greek_share("iso-8859-7"))),
+               key=lambda x: x[1])
+    if best[1] > hi * 0.5:
+        return best[0]
+    return "windows-1252"
 
 
 def _msp_dt(s):
@@ -3903,7 +3974,9 @@ def msp_convert(path, cb=None):
     out = os.path.join(tdir, "schedule.xml")
     env = dict(os.environ, JAVA_HOME=home)
     env["PATH"] = os.path.join(home, "bin") + os.pathsep + env.get("PATH", "")
-    r = subprocess.run([_py_console(), "-c", _MSP_HELPER, os.path.abspath(path), out], capture_output=True, text=True,
+    cs = detect_text_encoding(path) if path.lower().endswith((".xer", ".mpx")) else ""
+    r = subprocess.run([_py_console(), "-c", _MSP_HELPER, os.path.abspath(path), out] + ([cs] if cs else []),
+                       capture_output=True, text=True,
                        cwd=tdir, env=env, timeout=300, creationflags=0x08000000 if os.name == "nt" else 0)
     if r.returncode == 3:
         raise RuntimeError("Η μορφή του αρχείου δεν αναγνωρίστηκε.")
@@ -3966,7 +4039,7 @@ def msp_read_cached(path, cb=None):
     key = hashlib.sha1(ap.encode("utf-8")).hexdigest()[:16]
     cdir = os.path.join(local_dir(), "msp_cache")
     cf = os.path.join(cdir, key + ".json")
-    sig = [int(st.st_mtime), st.st_size, 3]
+    sig = [int(st.st_mtime), st.st_size, 4]
     try:
         with open(cf, "r", encoding="utf-8") as fh:
             d = json.load(fh)
