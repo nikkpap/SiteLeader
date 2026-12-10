@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.16.1"
+APP_VERSION = "1.17.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1206,6 +1206,26 @@ def crew_summary(p, entries):
                 r["first"] = d
             if d and (not r["last"] or d > r["last"]):
                 r["last"] = d
+    return out
+
+
+def nonwork_days(p, d1, d2, weekly=True):
+    """⛔ Μη εργάσιμες ημέρες στο διάστημα, πάντα από τα τρέχοντα στοιχεία (δυναμικά):
+    [(ημερομηνία, είδος 'stop' | 'hol' | 'off', αιτία)]. stop = δηλωμένη διακοπή, hol = αργία χρονοδιαγράμματος,
+    off = ρεπό εβδομάδας (Κυριακή / Σαββατοκύριακο ανάλογα με τη μέτρηση ημερών)."""
+    stops = {parse_date(x.get("date")): x.get("reason", "") or "Διακοπή" for x in p.get("stop_days", [])
+             if parse_date(x.get("date"))}
+    hol = {parse_date(d) for d in (p.get("schedule") or {}).get("holidays", []) if parse_date(d)}
+    mode = int(p.get("day_mode", 0))
+    out, d = [], d1
+    while d and d2 and d <= d2:
+        if d in stops:
+            out.append((d, "stop", stops[d]))
+        elif d in hol:
+            out.append((d, "hol", "Αργία (χρονοδιάγραμμα)"))
+        elif weekly and not is_work(d, mode):
+            out.append((d, "off", "Κυριακή" if d.weekday() == 6 else "Σαββατοκύριακο"))
+        d += dt.timedelta(days=1)
     return out
 
 
@@ -3531,7 +3551,17 @@ def build_full_pdf(path, store, p, opts):
         if log:
             story.append(k.P("Ημερήσιο ημερολόγιο", k.h))
             rows = []
-            for x in log:
+            ld = [parse_date(x["date"]) for x in log if parse_date(x.get("date"))]
+            nwl = [{"_nw": kd, "date": d_.isoformat(), "reason": why}
+                   for d_, kd, why in nonwork_days(p, min(ld), max(ld), weekly=False)] if ld else []
+            for x in sorted(log + nwl, key=lambda x: (x.get("date", ""), 0 if x.get("_nw") else 1)):
+                if x.get("_nw"):
+                    lab = "ΔΙΑΚΟΠΗ" if x["_nw"] == "stop" else "ΑΡΓΙΑ"
+                    col_ = "#c0392b" if x["_nw"] == "stop" else "#d35400"
+                    rows.append([k.para(fmt_short(x["date"])),
+                                 k.P(f"<font color='{col_}'><b>{lab}:</b> {_h(x['reason'])} – δεν μετράει</font>"),
+                                 "", "", "", "", "", ""])
+                    continue
                 t = c.by_id[x["task"]]
                 rows.append([k.para(fmt_short(x["date"])), k.para((c.unit_of(t) + " · " if multi else "") + t["name"]),
                              k.para(f"{float(x.get('qty') or 0):g} {t.get('uom', '')}" if x.get("qty") else
@@ -3638,6 +3668,8 @@ def build_weekly_pdf(path, store, p, d1, d2, opts):
             for x in ents)
         if stop:
             what = f"<font color='#e74c3c'><b>ΔΙΑΚΟΠΗ:</b> {stop.get('reason', '')}</font>" + ("<br/>" + what if what else "")
+        elif d in plan_holidays(p):
+            what = "<font color='#d35400'><b>ΑΡΓΙΑ</b> (χρονοδιάγραμμα)</font>" + ("<br/>" + what if what else "")
         rows.append([k.para(f"{GR_DAYS[d.weekday()]} {d:%d/%m}"), k.para(wtxt), k.P(what or "—")])
         d += dt.timedelta(days=1)
     story.append(k.table(["Ημέρα", "Καιρός", "Εργασίες"], rows, [18, 36, 112]))
@@ -10949,6 +10981,14 @@ class MainWindow(QMainWindow):
         self.log_d1.dateChanged.connect(lambda *_: self.refresh_log())
         self.log_d2.dateChanged.connect(lambda *_: self.refresh_log())
         b = QPushButton("Όλες"); b.clicked.connect(self._log_all); hb.addWidget(b)
+        hb.addSpacing(12)
+        self.ck_log_nw = QCheckBox("⛔ Μη εργάσιμες ημέρες")
+        self.ck_log_nw.setToolTip("Δείχνει μέσα στο ημερολόγιο τις διακοπές («Δεν δουλέψαμε»), τις αργίες του "
+                                  "χρονοδιαγράμματος και τα ρεπό (Κυριακές) – πάντα ενημερωμένα αυτόματα.\n"
+                                  "Δεξί κλικ σε μια μέρα: δήλωση / αλλαγή / αφαίρεση διακοπής.")
+        self.ck_log_nw.setChecked(bool(load_config().get("log_nonwork", True)))
+        self.ck_log_nw.toggled.connect(self._log_nw_toggled)
+        hb.addWidget(self.ck_log_nw)
         hb.addStretch()
         l3.addLayout(hb)
         self.log_tbl = QTableWidget(0, 12)
@@ -12469,12 +12509,38 @@ class MainWindow(QMainWindow):
         u = self.cur_unit()
         rows = [x for x in p["log"] if x.get("task") in c.by_id and parse_date(x.get("date"))
                 and d1 <= parse_date(x["date"]) <= d2 and (not u or c.by_id[x["task"]].get("unit") == u)]
-        rows.sort(key=lambda x: x["date"], reverse=True)
+        n_entries = len(rows)
+        nwd = nonwork_days(p, d1, d2) if getattr(self, "ck_log_nw", None) is None or self.ck_log_nw.isChecked() else []
+        worked = {x["date"] for x in rows}
+        for d, kind, why in nwd:
+            rows.append({"_nw": kind, "date": d.isoformat(), "reason": why, "worked": d.isoformat() in worked})
+        rows.sort(key=lambda x: (x["date"], 1 if x.get("_nw") else 0), reverse=True)
         self.log_rows = rows
         self.log_tbl.blockSignals(True)
         self.log_tbl.setRowCount(len(rows))
         tw, tmh = 0, 0.0
+        nw_col = {"stop": "#e74c3c", "hol": "#d35400", "off": T["muted"]}
         for r, x in enumerate(rows):
+            if x.get("_nw"):
+                kind = x["_nw"]
+                dd = parse_date(x["date"])
+                label = {"stop": "⛔ ΔΙΑΚΟΠΗ – δεν μετράει", "hol": "🎌 ΑΡΓΙΑ", "off": "😴 Ρεπό"}[kind]
+                vals = [f"{GR_DAYS[dd.weekday()]} {fmt_date(x['date'])}", "", f"{label}: {x['reason']}" +
+                        ("   (⚠ υπάρχουν εγγραφές εργασίας)" if x["worked"] and kind == "stop" else ""),
+                        "", "", "", "", "", "", "", weather_short(p.get("weather", {}).get(x["date"])), ""]
+                bgc = QColor(T["stop_bg"]) if kind == "stop" else None
+                for col, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    it.setForeground(QBrush(QColor(nw_col[kind])))
+                    if col == 2:
+                        fo = it.font(); fo.setBold(kind != "off"); it.setFont(fo)
+                        it.setToolTip("Δεξί κλικ: αλλαγή αιτίας / αφαίρεση διακοπής" if kind == "stop" else
+                                      "Δεξί κλικ: δήλωση διακοπής ή νέα εγγραφή αυτή την ημέρα")
+                    if bgc is not None:
+                        it.setBackground(QBrush(bgc))
+                    self.log_tbl.setItem(r, col, it)
+                continue
             t = c.by_id[x["task"]]
             nw, mh = entry_workers(x), man_hours(p, x)
             tw += nw
@@ -12505,8 +12571,11 @@ class MainWindow(QMainWindow):
         table_resort(self.log_tbl)
         table_autosize_once(self.log_tbl)
         self.log_tbl.blockSignals(False)
-        self.lbl_log.setText(f"{len(rows)} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}  ·  ανθρωποώρες: {tmh:g}  ·  "
-                             f"{hours_text(p)}")
+        ns = sum(1 for _d, k, _w in nwd if k == "stop")
+        nh = sum(1 for _d, k, _w in nwd if k == "hol")
+        self.lbl_log.setText(f"{n_entries} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}  ·  ανθρωποώρες: {tmh:g}  ·  "
+                             f"{hours_text(p)}" + (f"  ·  ⛔ {ns} διακοπές" if ns else "") +
+                             (f"  ·  🎌 {nh} αργίες" if nh else ""))
 
     def _apply_log(self, e, done):
         p = self.project
@@ -12547,6 +12616,7 @@ class MainWindow(QMainWindow):
             e, done = d.result()
             self.project["log"].append(e)
             self._apply_log(e, done)
+            self._stop_conflict(e)
             self._save()
             self.refresh()
 
@@ -12559,6 +12629,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Ημερολόγιο", "Διαλέξτε πρώτα μια εγγραφή από τον πίνακα.")
             return
         src = self.log_rows[r]
+        if src.get("_nw"):
+            self._log_add_on(src["date"])
+            return
         c = copy.deepcopy(src)
         c["id"] = new_id()
         for k in ("auto", "by", "_u"):
@@ -12569,19 +12642,33 @@ class MainWindow(QMainWindow):
             e, done = d.result(c)
             self.project["log"].append(e)
             self._apply_log(e, done)
+            self._stop_conflict(e)
             self._save()
             self.refresh()
             self.statusBar().showMessage(f"📋 Νέα εγγραφή από αντίγραφο: {fmt_date(e['date'])}", 6000)
 
     def _log_menu(self, pos):
-        if self.log_tbl.itemAt(pos) is None:
+        it_ = self.log_tbl.itemAt(pos)
+        if it_ is None:
+            return
+        e = self._log_entry(it_.row())
+        gpos = self.log_tbl.viewport().mapToGlobal(pos)
+        if e is not None and e.get("_nw"):
+            self._nw_menu(e, gpos)
             return
         m = QMenu(self)
+        if e is not None and not self.readonly:
+            d = e["date"]
+            if any(x.get("date") == d for x in self.project.get("stop_days", [])):
+                m.addAction("✔ Αφαίρεση διακοπής αυτής της ημέρας", lambda: self._stop_set(d, None))
+            else:
+                m.addAction(f"⛔ Δήλωση {fmt_date(d)} ως μη εργάσιμης…", lambda: self._stop_reason(d))
+            m.addSeparator()
         m.addAction("✏️ Επεξεργασία", self.log_edit)
         m.addAction("📋 Αντιγραφή (Ctrl+D)", self.log_copy)
         m.addSeparator()
         m.addAction("🗑 Διαγραφή", self.log_delete)
-        m.exec(self.log_tbl.viewport().mapToGlobal(pos))
+        m.exec(gpos)
 
     def log_add_selected(self):
         t = self.selected_task()
@@ -12591,9 +12678,76 @@ class MainWindow(QMainWindow):
     # ✏️ ημερολόγιο: γράφεις κατευθείαν στον πίνακα (ημερομηνία, ποσότητα, %, ώρες, μηχανήματα, σημειώσεις)
     LOG_EDIT = {0: "date", 3: "qty", 4: "pct", 7: "hours", 9: "machines", 11: "notes"}
 
+    def _log_entry(self, row=None):
+        r = orig_row(self.log_tbl, self.log_tbl.currentRow() if row is None else row)
+        return self.log_rows[r] if 0 <= r < len(getattr(self, "log_rows", [])) else None
+
+    def _log_nw_toggled(self, on):
+        cfg = load_config(); cfg["log_nonwork"] = bool(on); save_config(cfg)
+        self.refresh_log()
+
     def _log_dbl(self, idx):
+        e = self._log_entry(idx.row())
+        if e is not None and e.get("_nw"):
+            self._nw_menu(e, QCursor.pos())
+            return
         if idx.column() not in self.LOG_EDIT or self.readonly:
             self.log_edit()
+
+    def _nw_menu(self, e, gpos):
+        """Ενέργειες σε μη εργάσιμη ημέρα του ημερολογίου."""
+        if self.readonly:
+            return
+        d = e["date"]
+        m = QMenu(self)
+        if e["_nw"] == "stop":
+            m.addAction("✏️ Αλλαγή αιτίας διακοπής…", lambda: self._stop_reason(d))
+            m.addAction("✔ Αφαίρεση διακοπής (η μέρα γίνεται εργάσιμη)", lambda: self._stop_set(d, None))
+        else:
+            m.addAction("⛔ Δήλωση διακοπής αυτή την ημέρα…", lambda: self._stop_reason(d))
+        m.addSeparator()
+        m.addAction("📓 Νέα εγγραφή αυτή την ημέρα…", lambda: self._log_add_on(d))
+        m.exec(gpos)
+
+    def _stop_set(self, d, reason):
+        stops = self.project.setdefault("stop_days", [])
+        ex = next((x for x in stops if x.get("date") == d), None)
+        if reason is None:
+            if ex:
+                stops.remove(ex)
+        elif ex:
+            ex["reason"] = reason
+        else:
+            stops.append({"date": d, "reason": reason})
+        self._after_action(f"⛔ {fmt_date(d)}: {reason} – η ημέρα δεν μετράει" if reason else
+                           f"✔ {fmt_date(d)}: η διακοπή αφαιρέθηκε – η ημέρα μετράει κανονικά")
+
+    def _stop_reason(self, d):
+        ex = next((x for x in self.project.get("stop_days", []) if x.get("date") == d), None)
+        txt, ok = QInputDialog.getText(self, "⛔ Διακοπή", f"Αιτία για {fmt_date(d)}:",
+                                       text=(ex or {}).get("reason") or self._auto_reason(d) or "Βροχή")
+        if ok and txt.strip():
+            self._stop_set(d, " ".join(txt.split()))
+
+    def _log_add_on(self, d):
+        d_ = LogDialog(self, self.project)
+        d_.de.setDate(qdate(parse_date(d)))
+        if d_.exec():
+            e, done = d_.result()
+            self.project["log"].append(e)
+            self._apply_log(e, done)
+            self._stop_conflict(e)
+            self._save()
+            self.refresh()
+
+    def _stop_conflict(self, e):
+        """Γράφτηκε εργασία σε μέρα δηλωμένη ως διακοπή → ρωτά αν η διακοπή πρέπει να φύγει (αυτόματος συγχρονισμός)."""
+        stops = self.project.get("stop_days", [])
+        ex = next((x for x in stops if x.get("date") == e.get("date")), None)
+        if ex and not e.get("auto") and ask(self, "⛔ Διακοπή", f"Η {fmt_date(e['date'])} είναι δηλωμένη ως διακοπή "
+                                                              f"(«{ex.get('reason', '')}»).\n\nΔουλέψατε τελικά; "
+                                                              "Να αφαιρεθεί η διακοπή ώστε η μέρα να μετράει;"):
+            stops.remove(ex)
 
     def _log_cell_edited(self, it):
         col = it.column()
@@ -12603,6 +12757,8 @@ class MainWindow(QMainWindow):
         if not (0 <= r < len(getattr(self, "log_rows", []))):
             return
         e = self.log_rows[r]
+        if e.get("_nw"):
+            return
         txt = it.text().strip()
         field = self.LOG_EDIT[col]
         try:
@@ -12637,6 +12793,9 @@ class MainWindow(QMainWindow):
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
             return
         e = self.log_rows[r]
+        if e.get("_nw"):
+            self._nw_menu(e, QCursor.pos())
+            return
         d = LogDialog(self, self.project, entry=e)
         if self.readonly:
             d.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
@@ -12652,6 +12811,11 @@ class MainWindow(QMainWindow):
             return
         r = orig_row(self.log_tbl, self.log_tbl.currentRow())
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
+            return
+        if self.log_rows[r].get("_nw"):
+            e = self.log_rows[r]
+            if e["_nw"] == "stop" and ask(self, "Διακοπή", f"Αφαίρεση της διακοπής {fmt_date(e['date'])};"):
+                self._stop_set(e["date"], None)
             return
         if ask(self, "Διαγραφή", "Διαγραφή της εγγραφής ημερολογίου;"):
             self.project["log"].remove(self.log_rows[r])
