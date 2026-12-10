@@ -10,6 +10,7 @@ object Outbox {
     private fun pretty(m: String): String = when {
         m.startsWith("checklist:") -> "Εκκρεμεί λίστα ελέγχου: " + m.removePrefix("checklist:")
         m.startsWith("deps:") -> "Πρώτα πρέπει να τελειώσουν: " + m.removePrefix("deps:")
+        m.startsWith("qc:") -> "🧪 Δεν έχει περάσει ο ποιοτικός έλεγχος: " + m.removePrefix("qc:")
         else -> m
     }
 

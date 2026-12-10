@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.12.2"
+APP_VERSION = "1.13.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -158,6 +158,33 @@ DEFAULT_LIBRARY = [
     _lib("Αφαίρεση ξυλοτύπου", "Θεμελίωση", 2, "m²", 0, 1),
     _lib("Συντήρηση σκυροδέματος", "Θεμελίωση", 2, "", 0, 7),
     _lib("Κανάλια καλωδίων / σωληνώσεις", "Η/Μ", 5, "m", 0, 3),
+]
+
+
+# 📋 Πρότυπα σειράς εργασιών: (όνομα, ημέρες, βαρύτητα, σύνδεση με την προηγούμενη, καθυστέρηση, έλεγχος)
+def _tstep(name, days, weight=5, link="FS", lag=0, qc="", after=""):
+    """after: μετά από ποια εργασία του προτύπου (κενό = την προηγούμενη)."""
+    return {"name": name, "days": days, "weight": weight, "link": link, "lag": lag, "qc": qc, "after": after}
+
+
+DEFAULT_TEMPLATES = [
+    {"id": "tpl_az", "name": "Θεμέλιο αποζεύκτη / εξοπλισμού", "steps": [
+        _tstep("Τοπογραφική χάραξη", 1, 2),
+        _tstep("Εκσκαφή", 2, 6),
+        _tstep("Εξυγίανση θεμελίων", 2, 6),
+        _tstep("Έλεγχος φόρτισης πλάκας", 1, 2, qc="Φόρτιση πλάκας (Ev2)"),
+        _tstep("Έλεγχος συμπύκνωσης (κώνος άμμου)", 1, 2, qc="Κώνος άμμου (συμπύκνωση)"),
+        _tstep("Σκυροδέτηση καθαριότητας", 1, 3),
+        _tstep("Τοποθέτηση οπλισμού", 2, 7),
+        _tstep("Έλεγχος οπλισμού", 1, 2, qc="Έλεγχος οπλισμού (επίβλεψη)"),
+        _tstep("Τοποθέτηση ξυλοτύπου", 1, 5),
+        _tstep("Τοποθέτηση αγκυρίων & γειώσεων", 1, 6),
+        _tstep("Σκυροδέτηση", 1, 9),
+        _tstep("Λήψη δοκιμίων σκυροδέματος", 1, 1, "SS", 0, "Δοκίμια σκυροδέματος"),
+        _tstep("Συντήρηση σκυροδέματος", 5, 2, after="Σκυροδέτηση"),
+        _tstep("Αφαίρεση ξυλοτύπου", 1, 2),
+        _tstep("Επίχωση & συμπύκνωση", 2, 5),
+    ]},
 ]
 
 DAY_MODES = ["Ημερολογιακές ημέρες", "Χωρίς Κυριακές (Δευ–Σαβ)", "Μόνο εργάσιμες (Δευ–Παρ)"]
@@ -1054,6 +1081,9 @@ def reschedule(p):
         links = [(i, ty, lag) for i, ty, lag in task_links(t) if i in dates]
         if links:
             ns = max(_link_start(ty, lag, dates[i][0], dates[i][1], dur, mode, hol) for i, ty, lag in links)
+            sn = parse_date(t.get("snet"))           # «όχι νωρίτερα από» (όταν τη σύρεις στο Gantt)
+            if sn and sn > ns:
+                ns = sn
             ns = next_work(ns, mode, hol)
             ne = add_work_days(ns, dur, mode, hol)
             if ns != ps or ne != pe:
@@ -1114,6 +1144,9 @@ def forecast(p, today=None):
         for i, ty, lag in task_links(t):
             if i in out:
                 fs = max(fs, _link_start(ty, lag, out[i][0], out[i][1], dur, mode, hol))
+        sn = parse_date(t.get("snet"))
+        if sn and sn > fs:
+            fs = sn
         if fs < today:
             fs = today
         fs = next_work(fs, mode, hol)
@@ -1577,10 +1610,34 @@ def unit_next_after(p, t):
     return next((x for x in ts[i + 1:] if task_status(x) == "todo"), None)
 
 
+# ── 🧪 Ποιοτικοί έλεγχοι ως «πύλες»: η επόμενη εργασία δεν ξεκινά αν ο έλεγχος δεν περάσει
+QC_TYPES = ["Φόρτιση πλάκας (Ev2)", "Κώνος άμμου (συμπύκνωση)", "Δοκίμια σκυροδέματος", "Έλεγχος οπλισμού (επίβλεψη)",
+            "Τοπογραφικός έλεγχος", "Μέτρηση γείωσης", "Άλλος έλεγχος"]
+QC_LABEL = {"pending": "🧪 Αναμονή αποτελέσματος", "pass": "✅ Πέρασε", "fail": "❌ Απέτυχε"}
+QC_COLOR = {"pending": "#8e44ad", "pass": "#27ae60", "fail": "#e74c3c"}
+
+
+def is_qc(t):
+    return isinstance(t.get("qc"), dict) and bool(t["qc"].get("type"))
+
+
+def qc_status(t):
+    return (t.get("qc") or {}).get("status") or "pending" if is_qc(t) else ""
+
+
+def qc_blocks(p, t):
+    """Έλεγχοι (προκάτοχοι) που δεν έχουν περάσει → εμποδίζουν την έναρξη."""
+    by = {x["id"]: x for x in p["tasks"]}
+    return [by[i] for i in t.get("deps", []) or [] if i in by and is_qc(by[i]) and qc_status(by[i]) != "pass"]
+
+
 def op_start(p, t, date=None, force=False, who=""):
     date = date or today_iso()
     if t.get("start") and not t.get("end"):
         return True, f"Η «{t['name']}» είναι ήδη σε εξέλιξη"
+    qb = qc_blocks(p, t)
+    if qb and not force:
+        return False, "qc:" + " | ".join(f"{x['name']} ({QC_LABEL[qc_status(x)]})" for x in qb)
     pend = Calc(p).unfinished_deps(t)
     if pend and not force:
         return False, "deps:" + " | ".join(x["name"] for x in pend)
@@ -1604,6 +1661,10 @@ def op_finish(p, t, date=None, force=False, who=""):
         if not x.get("end"):
             x["start"] = x.get("start") or date
             x["end"] = date
+    if is_qc(t) and qc_status(t) != "pass":       # από κινητό χωρίς μέτρηση: ο έλεγχος θεωρείται ότι πέρασε
+        t["qc"].update({"status": "pass", "date": date})
+        t["qc"].setdefault("history", []).append({"date": date, "status": "pass", "notes": "Ολοκλήρωση" +
+                                                   (f" ({who})" if who else "")})
     auto_log(p, t, date, "✔ Ολοκλήρωση", who)
     return True, f"✔ Ολοκληρώθηκε: {t['name']}"
 
@@ -2205,8 +2266,8 @@ bootstrap()
 # ════════════════════════════════════════════════════════════════════
 #  2. IMPORTS
 # ════════════════════════════════════════════════════════════════════
-from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence
+from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl
+from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices
 from PyQt6.QtWidgets import QStyledItemDelegate
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
@@ -3172,6 +3233,22 @@ def build_full_pdf(path, store, p, opts):
         story.append(k.table(["Εργασία / ανάλυση", "Κατάσταση", "Έναρξη", "Τέλος", "Πρόοδος"], rows, [78, 26, 20, 20, 18]))
         story.append(k.P("Η πρόοδος κάθε εργασίας με ανάλυση βγαίνει από τις υπο-εργασίες της (σταθμισμένα με το βάρος τους).",
                          k.fn))
+
+    qcs = [t for t in tasks if is_qc(t)]
+    if qcs:
+        story.append(k.P("Ποιοτικοί έλεγχοι", k.h))
+        rows = []
+        for t in qcs:
+            q = t["qc"]
+            qs = qc_status(t)
+            col = {"pass": "#1e8449", "fail": "#c0392b"}.get(qs, "#7d3c98")
+            rows.append([k.para(c.unit_of(t)), k.P(f"<b>{_h(q.get('type', ''))}</b><br/><font size=7>{_h(t['name'])}</font>"),
+                         k.para(fmt_date(q.get("date")) if qs != "pending" else "—"),
+                         k.para(q.get("value", "") or "—"), k.para(q.get("limit", "") or "—"),
+                         k.P(f"<font color='{col}'><b>{_h(QC_LABEL[qs].split(' ', 1)[1])}</b></font>")])
+        story.append(k.table(["Θεμέλιο", "Έλεγχος", "Ημερ.", "Μέτρηση", "Όριο", "Αποτέλεσμα"], rows,
+                             [24, 34, 12, 16, 16, 14], auto=True))
+        story.append(k.P("Οι εργασίες μετά από έναν έλεγχο ξεκινούν μόνο όταν ο έλεγχος περάσει.", k.fn))
 
     # Διαγράμματα
     if tasks:
@@ -4473,10 +4550,19 @@ class TaskDialog(QDialog):
         self.ed_cat = QLineEdit(t.get("category", "")); f.addRow("Κατηγορία:", self.ed_cat)
         self.sp_w = QSpinBox(); self.sp_w.setRange(1, 10); self.sp_w.setValue(wgt(t) if t else 5)
         self._w0 = self.sp_w.value()
-        if p.get("auto_weight"):
-            self.sp_w.setToolTip("Η βαρύτητα βγαίνει αυτόματα από τη διάρκεια. Αν την αλλάξετε, μένει όπως τη βάλατε.")
-        self.sp_w.setToolTip("1 = μικρή σημασία … 10 = πολύ μεγάλη σημασία στο σύνολο")
+        self.sp_w.setToolTip("1 = μικρή σημασία … 10 = πολύ μεγάλη σημασία στο σύνολο" + (
+            "\nΒγαίνει αυτόματα από τη διάρκεια. Αν την αλλάξετε, μένει όπως τη βάλατε." if p.get("auto_weight") else ""))
         f.addRow("Βαρύτητα (1–10):", self.sp_w)
+        self.cb_qc = QComboBox()
+        self.cb_qc.addItem("— Όχι —", "")
+        for q_ in QC_TYPES:
+            self.cb_qc.addItem("🧪 " + q_, q_)
+        q0 = (t.get("qc") or {}).get("type", "")
+        if q0 and self.cb_qc.findData(q0) < 0:
+            self.cb_qc.addItem("🧪 " + q0, q0)
+        self.cb_qc.setCurrentIndex(max(0, self.cb_qc.findData(q0)))
+        self.cb_qc.setToolTip("Ποιοτικός έλεγχος = πύλη: οι επόμενες εργασίες δεν ξεκινούν αν δεν περάσει")
+        f.addRow("Ποιοτικός έλεγχος:", self.cb_qc)
         self.chk_s = QCheckBox("Ξεκίνησε στις:"); self.de_s = make_date_edit(t.get("start"))
         self.chk_s.setChecked(bool(t.get("start")))
         h = QHBoxLayout(); h.addWidget(self.chk_s); h.addWidget(self.de_s); h.addStretch(); f.addRow("Έναρξη:", h)
@@ -4844,6 +4930,14 @@ class TaskDialog(QDialog):
             t["plan_start"] = t["plan_end"] = ""
         t["deps"] = self._sel_deps()
         t["links"] = {i: v for i, v in self._links.items() if i in t["deps"]}
+        qt_ = self.cb_qc.currentData()
+        if qt_:
+            q_ = dict(t.get("qc") or {})
+            if q_.get("type") != qt_:
+                q_ = {"type": qt_, "status": "pending", "history": q_.get("history", [])}
+            t["qc"] = q_
+        else:
+            t.pop("qc", None)
         if self.sp_w.value() != self._w0:
             t["w_manual"] = True
         t["checklist"] = self._checklist()
@@ -7697,6 +7791,12 @@ class TaskOrderDialog(QDialog):
         self.ck_all = QCheckBox("Ίδια σειρά και σε όλα τα άλλα θεμέλια που έχουν τις ίδιες εργασίες")
         lay.addWidget(self.ck_chain)
         lay.addWidget(self.ck_all)
+        hb_ = QHBoxLayout()
+        b_ = QPushButton("💾 Αποθήκευση της σειράς ως πρότυπο…")
+        b_.setToolTip("Για να τη βάζετε με ένα κλικ σε νέα θεμέλια (📋 Από πρότυπο σειράς)")
+        b_.clicked.connect(self._save_tpl)
+        hb_.addWidget(b_); hb_.addStretch()
+        lay.addLayout(hb_)
         bb = ok_cancel(self, "Εφαρμογή")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -7727,6 +7827,22 @@ class TaskOrderDialog(QDialog):
 
     def order(self):
         return [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())]
+
+    def _save_tpl(self):
+        nm, ok = QInputDialog.getText(self, "Πρότυπο", "Όνομα προτύπου:", text="Θεμέλιο – " +
+                                      (self.cb_u.currentText().split("›")[-1].strip() or "σειρά"))
+        if not ok or not nm.strip():
+            return
+        tmp = copy.deepcopy(self.p)
+        order = self.order()
+        uid = self.cb_u.currentData()
+        apply_task_order(tmp, uid, order, self.ck_chain.isChecked(), False)
+        tpl = template_from_unit(tmp, uid, " ".join(nm.split()))
+        store_templates(self.win.store).append(tpl)
+        self.win._save()
+        self.win._fill_templates(tpl["id"])
+        QMessageBox.information(self, "Πρότυπο", f"Αποθηκεύτηκε το πρότυπο «{tpl['name']}» ({len(tpl['steps'])} εργασίες).\n"
+                                                 "Το βρίσκετε στο «➕ Προσθήκη εργασίας ▾ → 📋 Από πρότυπο σειράς».")
 
 
 def apply_task_order(p, uid, order_ids, chain=False, all_units=False):
@@ -7763,6 +7879,712 @@ def apply_task_order(p, uid, order_ids, chain=False, all_units=False):
                 t["deps"], t["links"] = deps, lk
         n += 1
     return n
+
+
+def apply_template(p, tpl, unit_ids, start, stagger=False, skip_existing=True, library=()):
+    """📋 Δημιουργεί σε κάθε θεμέλιο τις εργασίες του προτύπου, συνδεδεμένες στη σειρά, με ημερομηνίες.
+    stagger: το ίδιο συνεργείο πάει από θεμέλιο σε θεμέλιο (κάθε βήμα μετά το ίδιο βήμα του προηγούμενου)."""
+    mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+    start = next_work(start, mode, hol)
+    made, prev_unit = [], {}
+    for uid in unit_ids:
+        have = {_noacc(t["name"]): t for t in p["tasks"] if t.get("unit") == uid}
+        by_name, prev = {}, None
+        for st in tpl.get("steps", []):
+            nm = nice_name(st.get("name", "").strip())
+            if not nm:
+                continue
+            key = _noacc(nm)
+            if skip_existing and key in have:
+                t = have[key]
+            else:
+                days = max(1, int(st.get("days", 1) or 1))
+                t = {"id": new_id(), "name": nm, "unit": uid, "weight": max(1, int(st.get("weight", 5) or 5)),
+                     "plan_start": start.isoformat(), "plan_end": add_work_days(start, days, mode, hol).isoformat(),
+                     "deps": [], "links": {}}
+                lib = msp_lib_match(nm, library) if library else None
+                if lib:
+                    t["category"] = lib.get("category", "")
+                    t["uom"] = lib.get("uom", "")
+                    t["checklist"] = [{"text": c, "done": False} for c in lib.get("checklist", [])]
+                if st.get("qc"):
+                    t["qc"] = {"type": st["qc"], "status": "pending", "history": []}
+                ref = by_name.get(_noacc(nice_name(st["after"]))) if st.get("after") else prev
+                if ref is not None:
+                    t["deps"].append(ref["id"])
+                    ty, lag = st.get("link", "FS") or "FS", int(st.get("lag", 0) or 0)
+                    if ty != "FS" or lag:
+                        t["links"][ref["id"]] = {"t": ty, "lag": lag}
+                pv = prev_unit.get(key)
+                if stagger and pv is not None and pv["id"] not in t["deps"]:
+                    t["deps"].append(pv["id"])
+                migrate_task(t, p)
+                idx = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == uid]
+                p["tasks"].insert(idx[-1] + 1 if idx else len(p["tasks"]), t)
+                made.append(t)
+            by_name[key] = t
+            prev = t
+        prev_unit = by_name
+    p["auto_sched"] = True
+    reschedule(p)
+    return made
+
+
+def template_from_unit(p, uid, name):
+    """Η σειρά ενός θεμελίου → νέο πρότυπο (διάρκειες, συνδέσεις, έλεγχοι)."""
+    c = Calc(p)
+    ts = [t for t in p["tasks"] if t.get("unit") == uid]
+    steps, prev = [], None
+    for t in ts:
+        lk = dict((i, (ty, lag)) for i, ty, lag in task_links(t))
+        st = _tstep(t["name"], max(1, c.plan_days(t) or 1), wgt(t), qc=(t.get("qc") or {}).get("type", ""))
+        if prev is not None and prev["id"] in lk:
+            st["link"], st["lag"] = lk[prev["id"]]
+        else:
+            other = next((x for x in ts if x["id"] in lk), None)
+            if other is not None:
+                st["after"] = other["name"]
+                st["link"], st["lag"] = lk[other["id"]]
+        steps.append(st)
+        prev = t
+    return {"id": new_id(), "name": name, "steps": steps}
+
+
+def store_templates(store):
+    d = store.data
+    if "templates" not in d:
+        d["templates"] = copy.deepcopy(DEFAULT_TEMPLATES)
+    return d["templates"]
+
+
+class TemplateEditDialog(QDialog):
+    """✏️ Επεξεργασία προτύπου σειράς: εργασίες, ημέρες, βαρύτητα, σύνδεση, καθυστέρηση, έλεγχος."""
+    HEAD = ["Εργασία", "Ημέρες", "Βαρ.", "Σύνδεση", "Καθυστ.", "🧪 Έλεγχος (πύλη)"]
+
+    def __init__(self, win, tpl=None):
+        super().__init__(win)
+        self.win = win
+        self.tpl = copy.deepcopy(tpl or {"id": new_id(), "name": "", "steps": []})
+        self.setWindowTitle("📋 Πρότυπο σειράς εργασιών")
+        self.resize(1240, 680)
+        lay = QVBoxLayout(self)
+        f = QFormLayout()
+        self.ed_name = QLineEdit(self.tpl.get("name", "")); self.ed_name.setPlaceholderText("π.χ. Θεμέλιο αποζεύκτη")
+        f.addRow("Όνομα προτύπου:", self.ed_name)
+        lay.addLayout(f)
+        lay.addWidget(WrapLabel("Οι εργασίες γίνονται με αυτή τη σειρά. Κάθε μία συνδέεται με την προηγούμενη. "
+                                "Ένας <b>🧪 έλεγχος</b> λειτουργεί σαν πύλη: η επόμενη εργασία δεν ξεκινά αν δεν περάσει."))
+        h = QHBoxLayout()
+        self.tbl = QTableWidget(0, len(self.HEAD))
+        self.tbl.setHorizontalHeaderLabels(self.HEAD)
+        self.tbl.verticalHeader().setVisible(True)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for k, wd in ((1, 92), (2, 70), (3, 175), (4, 80), (5, 250)):
+            self.tbl.setColumnWidth(k, wd)
+        h.addWidget(self.tbl, 1)
+        v = QVBoxLayout()
+        for txt, fn in (("➕ Γραμμή", self._add), ("📚 Από βιβλιοθήκη", self._add_lib), ("▲", lambda: self._mv(-1)),
+                        ("▼", lambda: self._mv(1)), ("🗑 Αφαίρεση", self._del)):
+            b = QPushButton(txt); b.clicked.connect(fn); v.addWidget(b)
+        v.addStretch()
+        h.addLayout(v)
+        lay.addLayout(h, 1)
+        bb = ok_cancel(self)
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        for st in self.tpl.get("steps", []):
+            self._add(st)
+
+    def _row_widgets(self, r):
+        return [self.tbl.cellWidget(r, k) for k in range(len(self.HEAD))]
+
+    def _add(self, st=None):
+        st = st if isinstance(st, dict) else _tstep("", 1, 5)
+        r = self.tbl.currentRow() + 1 if self.tbl.currentRow() >= 0 and st.get("name") == "" else self.tbl.rowCount()
+        self.tbl.insertRow(r)
+        cb = QComboBox(); cb.setEditable(True)
+        cb.addItems([x["name"] for x in self.win.store.library])
+        cb.setCurrentText(st.get("name", ""))
+        cb.setMinimumContentsLength(24)
+        QTimer.singleShot(0, lambda cb=cb: cb.lineEdit() and cb.lineEdit().setCursorPosition(0))
+        sp = QSpinBox(); sp.setRange(1, 365); sp.setValue(int(st.get("days", 1) or 1)); sp.setSuffix(" ημ.")
+        spw = QSpinBox(); spw.setRange(1, 10); spw.setValue(int(st.get("weight", 5) or 5))
+        cl = QComboBox()
+        for k_, v_ in LINK_TYPES.items():
+            cl.addItem(v_, k_)
+        cl.setCurrentIndex(max(0, cl.findData(st.get("link", "FS"))))
+        cl.setToolTip("Σύνδεση με την προηγούμενη εργασία" + (f" (εδώ: με «{st['after']}»)" if st.get("after") else ""))
+        lag = QSpinBox(); lag.setRange(-60, 365); lag.setValue(int(st.get("lag", 0) or 0))
+        qc = QComboBox(); qc.addItem("— Όχι —", ""); [qc.addItem("🧪 " + q, q) for q in QC_TYPES]
+        if st.get("qc") and qc.findData(st["qc"]) < 0:
+            qc.addItem("🧪 " + st["qc"], st["qc"])
+        qc.setCurrentIndex(max(0, qc.findData(st.get("qc", ""))))
+        for k, wdg in enumerate((cb, sp, spw, cl, lag, qc)):
+            self.tbl.setCellWidget(r, k, wdg)
+        self.tbl.setRowHeight(r, max(34, cb.sizeHint().height() + 6))
+        self.tbl.setVerticalHeaderItem(r, QTableWidgetItem(str(r + 1)))
+        it = QTableWidgetItem(); it.setData(Qt.ItemDataRole.UserRole, st.get("after", ""))
+        self.tbl.setItem(r, 0, it)
+        self.tbl.setCurrentCell(r, 0)
+        self._renum()
+
+    def _add_lib(self):
+        m = QMenu(self)
+        for x in self.win.store.library:
+            m.addAction(x["name"]).triggered.connect(
+                lambda _=False, x=x: self._add(_tstep(x["name"], int(x.get("days", 1) or 1), wgt(x))))
+        m.exec(QCursor.pos())
+
+    def _renum(self):
+        for r in range(self.tbl.rowCount()):
+            self.tbl.setVerticalHeaderItem(r, QTableWidgetItem(str(r + 1)))
+
+    def _steps(self):
+        out = []
+        for r in range(self.tbl.rowCount()):
+            cb, sp, spw, cl, lag, qc = self._row_widgets(r)
+            nm = " ".join(cb.currentText().split())
+            if not nm:
+                continue
+            it = self.tbl.item(r, 0)
+            out.append(_tstep(nice_name(nm), sp.value(), spw.value(), cl.currentData(), lag.value(), qc.currentData(),
+                              it.data(Qt.ItemDataRole.UserRole) if it else ""))
+        return out
+
+    def _load(self, steps):
+        self.tbl.setRowCount(0)
+        for st in steps:
+            self._add(st)
+
+    def _mv(self, d):
+        r = self.tbl.currentRow()
+        st = self._steps()
+        if r < 0 or not (0 <= r + d < len(st)):
+            return
+        st[r], st[r + d] = st[r + d], st[r]
+        self._load(st)
+        self.tbl.setCurrentCell(r + d, 0)
+
+    def _del(self):
+        r = self.tbl.currentRow()
+        if r >= 0:
+            self.tbl.removeRow(r)
+            self._renum()
+
+    def _ok(self):
+        if not self.ed_name.text().strip():
+            QMessageBox.information(self, "Πρότυπο", "Δώστε ένα όνομα στο πρότυπο.")
+            return
+        if not self._steps():
+            QMessageBox.information(self, "Πρότυπο", "Προσθέστε τουλάχιστον μία εργασία.")
+            return
+        self.accept()
+
+    def result(self):
+        self.tpl["name"] = " ".join(self.ed_name.text().split())
+        self.tpl["steps"] = self._steps()
+        return self.tpl
+
+
+class TemplateApplyDialog(QDialog):
+    """📋 Εφαρμογή προτύπου σε ένα ή πολλά θεμέλια, με ημερομηνία έναρξης."""
+
+    def __init__(self, win, tpl_id=None, unit_id=None):
+        super().__init__(win)
+        self.win, self.p = win, win.project
+        self.setWindowTitle("📋 Εργασίες από πρότυπο σειράς")
+        self.resize(720, 640)
+        lay = QVBoxLayout(self)
+        f = QFormLayout()
+        self.cb_t = QComboBox()
+        for t in store_templates(win.store):
+            self.cb_t.addItem(f"{t['name']}  ({len(t.get('steps', []))} εργασίες)", t["id"])
+        if tpl_id:
+            self.cb_t.setCurrentIndex(max(0, self.cb_t.findData(tpl_id)))
+        f.addRow("1️⃣ Πρότυπο:", self.cb_t)
+        lay.addLayout(f)
+        self.lbl_steps = WrapLabel()
+        self.lbl_steps.setStyleSheet(f"color:{T['muted']};")
+        lay.addWidget(self.lbl_steps)
+        lay.addWidget(QLabel("2️⃣ Σε ποια θεμέλια:"))
+        self.lst = QListWidget()
+        for u in self.p["units"]:
+            it = QListWidgetItem(u["name"])
+            it.setData(Qt.ItemDataRole.UserRole, u["id"])
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if u["id"] == unit_id else Qt.CheckState.Unchecked)
+            self.lst.addItem(it)
+        lay.addWidget(self.lst, 1)
+        hn = QHBoxLayout()
+        self.ed_new = QLineEdit(); self.ed_new.setPlaceholderText("ή νέα θεμέλια, π.χ. Ζυγός 1, Ζυγός 2 (με κόμμα)")
+        hn.addWidget(QLabel("➕")); hn.addWidget(self.ed_new, 1)
+        lay.addLayout(hn)
+        f2 = QFormLayout()
+        self.de = make_date_edit(next_work(dt.date.today(), int(self.p.get("day_mode", 0)), plan_holidays(self.p)).isoformat())
+        f2.addRow("3️⃣ Έναρξη:", self.de)
+        self.cb_mode = QComboBox()
+        self.cb_mode.addItems(["Όλα τα θεμέλια ξεκινούν μαζί",
+                               "Το ίδιο συνεργείο πάει από θεμέλιο σε θεμέλιο (κλιμακωτά)"])
+        f2.addRow("Συνεργεία:", self.cb_mode)
+        self.ck_skip = QCheckBox("Παράλειψη εργασιών που υπάρχουν ήδη στο θεμέλιο (μόνο σύνδεση)")
+        self.ck_skip.setChecked(True)
+        f2.addRow("", self.ck_skip)
+        lay.addLayout(f2)
+        bb = ok_cancel(self, "📋 Δημιουργία")
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.cb_t.currentIndexChanged.connect(self._show)
+        self._show()
+
+    def tpl(self):
+        tid = self.cb_t.currentData()
+        return next((t for t in store_templates(self.win.store) if t["id"] == tid), None)
+
+    def _show(self, *_):
+        t = self.tpl()
+        if t:
+            self.lbl_steps.setText(" → ".join(("🧪 " if st.get("qc") else "") + st["name"] for st in t["steps"]))
+
+    def units(self):
+        ids = [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())
+               if self.lst.item(i).checkState() == Qt.CheckState.Checked]
+        new = [" ".join(x.split()) for x in self.ed_new.text().split(",") if x.strip()]
+        return ids, new
+
+    def _ok(self):
+        ids, new = self.units()
+        if not self.tpl():
+            return
+        if not ids and not new:
+            QMessageBox.information(self, "Πρότυπο", "Τσεκάρετε θεμέλια ή γράψτε νέα.")
+            return
+        self.accept()
+
+
+class QcResultDialog(QDialog):
+    """🧪 Αποτέλεσμα ποιοτικού ελέγχου: πέρασε / απέτυχε, μέτρηση, όριο, συνημμένα (PDF/φωτογραφίες)."""
+
+    def __init__(self, win, t, readonly=False):
+        super().__init__(win)
+        self.win, self.t = win, t
+        q = t.get("qc") or {}
+        self.files = list(q.get("files", []))
+        self.setWindowTitle("🧪 Ποιοτικός έλεγχος")
+        self.resize(640, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel(f"<b style='font-size:15px'>🧪 {_h(q.get('type', ''))}</b><br>"
+                                f"{_h(t['name'])} · {_h(win.calc.unit_of(t))}"))
+        f = QFormLayout()
+        from PyQt6.QtWidgets import QRadioButton
+        h = QHBoxLayout()
+        self.r_pass = QRadioButton("✅ Πέρασε"); self.r_fail = QRadioButton("❌ Απέτυχε")
+        (self.r_fail if q.get("status") == "fail" else self.r_pass).setChecked(True)
+        h.addWidget(self.r_pass); h.addWidget(self.r_fail); h.addStretch()
+        f.addRow("Αποτέλεσμα:", h)
+        self.de = make_date_edit(q.get("date") or today_iso())
+        f.addRow("Ημερομηνία:", self.de)
+        self.ed_val = QLineEdit(q.get("value", "")); self.ed_val.setPlaceholderText("π.χ. Ev2 = 92 MPa · συμπύκνωση 98%")
+        f.addRow("Μέτρηση:", self.ed_val)
+        self.ed_lim = QLineEdit(q.get("limit", "")); self.ed_lim.setPlaceholderText("π.χ. ≥ 80 MPa · ≥ 95% Proctor")
+        f.addRow("Όριο / απαίτηση:", self.ed_lim)
+        self.ed_by = QLineEdit(q.get("by", "")); self.ed_by.setPlaceholderText("Εργαστήριο / επιβλέπων")
+        f.addRow("Από:", self.ed_by)
+        self.ed_notes = QPlainTextEdit(q.get("notes", "")); self.ed_notes.setMaximumHeight(80)
+        f.addRow("Σημειώσεις:", self.ed_notes)
+        lay.addLayout(f)
+        lay.addWidget(QLabel("📎 Πιστοποιητικά / φωτογραφίες:"))
+        self.lst = QListWidget()
+        self.lst.itemDoubleClicked.connect(self._open)
+        lay.addWidget(self.lst, 1)
+        hb = QHBoxLayout()
+        for txt, fn in (("📎 Προσθήκη αρχείων…", self._add), ("📂 Άνοιγμα", self._open), ("🗑 Αφαίρεση", self._del)):
+            b = QPushButton(txt); b.clicked.connect(fn); hb.addWidget(b)
+        hb.addStretch()
+        lay.addLayout(hb)
+        hist = q.get("history", [])
+        if hist:
+            lay.addWidget(WrapLabel("<span style='color:%s'>Ιστορικό: %s</span>" % (T["muted"], " · ".join(
+                f"{fmt_date(x.get('date'))} {QC_LABEL.get(x.get('status'), '')}" for x in hist[-6:]))))
+        bb = ok_cancel(self)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        if readonly:
+            bb.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        lay.addWidget(bb)
+        self._fill()
+
+    def _fill(self):
+        self.lst.clear()
+        for x in self.files:
+            ok = os.path.exists(self.win.store.photo_path(x["file"]))
+            it = QListWidgetItem(("📄 " if x["file"].lower().endswith(".pdf") else "🖼 ") + x.get("name", "") +
+                                 ("" if ok else "   (δεν υπάρχει σε αυτόν τον υπολογιστή)"))
+            self.lst.addItem(it)
+
+    def _add(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Πιστοποιητικά / φωτογραφίες", "",
+                                                "PDF / εικόνες (*.pdf *.PDF " + " ".join(f"*.{e}" for e in IMG_EXT) +
+                                                ");;Όλα τα αρχεία (*.*)")
+        if not files:
+            return
+        pid = self.win.project["id"]
+        dst = self.win.store.photo_dir(pid)
+        for fp in files:
+            ext = os.path.splitext(fp)[1].lower() or ".bin"
+            name = "qc_" + new_id() + ext
+            try:
+                shutil.copy2(fp, os.path.join(dst, name))
+            except Exception as ex:
+                QMessageBox.warning(self, "Αρχείο", f"{fp}\n{ex}")
+                continue
+            self.files.append({"file": f"photos/{pid}/{name}", "name": os.path.basename(fp)})
+        self._fill()
+
+    def _open(self, *_):
+        r = self.lst.currentRow()
+        if 0 <= r < len(self.files):
+            path = self.win.store.photo_path(self.files[r]["file"])
+            if os.path.exists(path):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _del(self):
+        r = self.lst.currentRow()
+        if 0 <= r < len(self.files):
+            del self.files[r]
+            self._fill()
+
+    def apply(self):
+        """Γράφει το αποτέλεσμα στην εργασία. Επιστρέφει 'pass' ή 'fail'."""
+        q = self.t.setdefault("qc", {})
+        st = "pass" if self.r_pass.isChecked() else "fail"
+        d = self.de.date().toString(Qt.DateFormat.ISODate)
+        q.update({"status": st, "date": d, "value": self.ed_val.text().strip(), "limit": self.ed_lim.text().strip(),
+                  "by": self.ed_by.text().strip(), "notes": self.ed_notes.toPlainText().strip(), "files": self.files})
+        q.setdefault("history", []).append({"date": d, "status": st, "value": q["value"], "notes": q["notes"]})
+        return st
+
+
+class GanttPane(QWidget):
+    """📊 Gantt δίπλα στον πίνακα εργασιών, γραμμή-γραμμή: πρόγραμμα (γκρι), πραγματικό (χρώμα κατάστασης),
+    πρόβλεψη (διακεκομμένο), σήμερα (κόκκινη γραμμή). Σύρσιμο μπάρας = νέα έναρξη · άκρη = νέα διάρκεια."""
+
+    def __init__(self, win):
+        super().__init__()
+        from PyQt6.QtWidgets import QScrollBar
+        self.win, self.tree = win, win.table
+        self.dw = int(load_config().get("gantt_dw", 18))
+        self.x0 = None
+        self.links = True
+        self.drag = None
+        self.setMouseTracking(True)
+        self.setMinimumWidth(220)
+        self.hs = QScrollBar(Qt.Orientation.Horizontal, self)
+        self.hs.valueChanged.connect(self.update)
+        self.tree.verticalScrollBar().valueChanged.connect(self.update)
+        self.tree.itemExpanded.connect(lambda *_: QTimer.singleShot(0, self.update))
+        self.tree.itemCollapsed.connect(lambda *_: QTimer.singleShot(0, self.update))
+        self.tree.itemSelectionChanged.connect(self.update)
+        self.span = (dt.date.today(), dt.date.today())
+
+    # ── δεδομένα
+    def _range(self):
+        p = self.win.project
+        ds = [dt.date.today()]
+        for t in p["tasks"]:
+            for k in ("plan_start", "plan_end", "start", "end"):
+                d = parse_date(t.get(k))
+                if d:
+                    ds.append(d)
+        for a, b in getattr(self.win, "_fcast", {}).values():
+            ds += [a, b]
+        a, b = min(ds) - dt.timedelta(days=3), max(ds) + dt.timedelta(days=7)
+        return a, b
+
+    def relayout(self):
+        a, b = self._range()
+        first = self.span[0] != a or self.x0 is None
+        self.span = (a, b)
+        total = ((b - a).days + 1) * self.dw
+        self.hs.setRange(0, max(0, total - self.width()))
+        self.hs.setPageStep(max(1, self.width()))
+        if first:                                  # αρχικά: λίγο πριν από σήμερα
+            self.hs.setValue(max(0, ((dt.date.today() - a).days - 7) * self.dw))
+            self.x0 = 0
+        self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.hs.setGeometry(0, self.height() - 14, self.width(), 14)
+        self.relayout()
+
+    def _x(self, d):
+        return (d - self.span[0]).days * self.dw - self.hs.value()
+
+    def _date_at(self, x):
+        return self.span[0] + dt.timedelta(days=int((x + self.hs.value()) // self.dw))
+
+    def _top(self):
+        return self.tree.viewport().mapTo(self.tree, self.tree.viewport().rect().topLeft()).y()
+
+    def _rows(self):
+        """[(item, y, h, kind, obj)] για τις ορατές γραμμές του πίνακα."""
+        out = []
+        tb, top, vh = self.tree, self._top(), self.tree.viewport().height()
+        p = self.win.project
+        by = {t["id"]: t for t in p["tasks"]}
+        it_ = QTreeWidgetItemIterator(tb)
+        while it_.value():
+            it = it_.value()
+            it_ += 1
+            r = tb.visualItemRect(it)
+            if r.height() <= 0 or r.bottom() < 0 or r.top() > vh:
+                continue
+            key = str(it.data(0, Qt.ItemDataRole.UserRole) or "")
+            obj = by.get(key[2:]) if key.startswith("t:") else None
+            out.append((it, top + r.y(), r.height(), key[:1], obj))
+        return out
+
+    # ── ζωγραφική
+    def paintEvent(self, e):
+        from PyQt6.QtGui import QPainter, QPen, QPolygonF
+        from PyQt6.QtCore import QRectF, QPointF
+        pn = QPainter(self)
+        pn.setRenderHint(QPainter.RenderHint.Antialiasing)
+        W, H = self.width(), self.height() - 14
+        top = self._top()
+        pn.fillRect(0, 0, W, H, QColor(T["surface"]))
+        p = self.win.project
+        mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+        a, b = self.span
+        d0 = self._date_at(0)
+        n = W // max(1, self.dw) + 2
+        fm = pn.fontMetrics()
+        # εργάσιμες / αργίες
+        for k in range(n):
+            d = d0 + dt.timedelta(days=k)
+            x = self._x(d)
+            if not is_work(d, mode, hol):
+                wc = QColor(T.get("border", "#555")); wc.setAlpha(110)
+                pn.fillRect(QRectF(x, top, self.dw, H - top), wc)
+        # επικεφαλίδα: μήνες + ημέρες
+        pn.fillRect(0, 0, W, top, QColor(T.get("alt", T["surface"])))
+        pn.setPen(QPen(QColor(T["border2"] if "border2" in T else T["border"])))
+        pn.drawLine(0, top - 1, W, top - 1)
+        hm = max(14, top // 2)
+        last_m = None
+        for k in range(n):
+            d = d0 + dt.timedelta(days=k)
+            x = self._x(d)
+            if d.day == 1 or last_m is None:
+                last_m = d.month
+                pn.setPen(QPen(QColor(T["text"])))
+                pn.drawText(QRectF(x + 3, 0, 160, hm), Qt.AlignmentFlag.AlignVCenter,
+                            f"{GR_MONTHS[d.month - 1]} {d.year}")
+                pn.setPen(QPen(QColor(T["muted"])))
+                pn.drawLine(int(x), 0, int(x), top)
+            step = 1 if self.dw >= 22 else (2 if self.dw >= 12 else 7)
+            if (d - a).days % step == 0 and (step != 7 or d.weekday() == 0):
+                pn.setPen(QPen(QColor(T["muted"])))
+                pn.drawText(QRectF(x, hm, self.dw * step, top - hm), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                            f" {d.day}")
+        pn.setClipRect(0, top, W, H - top)
+        rows = self._rows()
+        fc = getattr(self.win, "_fcast", {})
+        sel = self.tree.currentItem()
+        pos = {}
+        for it, y, h, kind, t in rows:
+            if it is sel:
+                c_ = QColor(T["primary"]); c_.setAlpha(40)
+                pn.fillRect(QRectF(0, y, W, h), c_)
+            if kind == "g":
+                key = str(it.data(0, Qt.ItemDataRole.UserRole))[2:].split("\u241f")
+                ts = [x for x in p["tasks"] if [" ".join(y_.split()) for y_ in
+                                                self.win.calc.unit_of(x).split("›") if y_.strip()][:len(key)] == key]
+                ps = [parse_date(x.get("plan_start")) for x in ts if parse_date(x.get("plan_start"))]
+                pe = [parse_date(x.get("plan_end")) for x in ts if parse_date(x.get("plan_end"))]
+                if ps and pe:
+                    x1, x2 = self._x(min(ps)), self._x(max(pe)) + self.dw
+                    yy = y + h * 0.35
+                    pn.setPen(Qt.PenStyle.NoPen)
+                    pn.setBrush(QColor(T["text"]))
+                    pn.drawRect(QRectF(x1, yy, x2 - x1, h * 0.18))
+                    for xx in (x1, x2):
+                        pn.drawPolygon(QPolygonF([QPointF(xx - 4, yy), QPointF(xx + 4, yy), QPointF(xx, yy + h * 0.42)]))
+                continue
+            if kind == "p":
+                pk = str(it.data(0, Qt.ItemDataRole.UserRole)).split(":", 2)
+                if len(pk) < 3:
+                    continue
+                tt = next((x for x in p["tasks"] if x["id"] == pk[1]), None)
+                if not tt:
+                    continue
+                path = pk[2].split("\u241f")
+                under = [x for x in parts_of(tt) if task_path(x)[:len(path)] == path]
+                ss = [parse_date(x.get("start")) for x in under if parse_date(x.get("start"))]
+                if ss:
+                    ee = [parse_date(x.get("end")) for x in under if parse_date(x.get("end"))]
+                    done = len(ee) == len(under)
+                    x1 = self._x(min(ss)); x2 = self._x(max(ee) if done else dt.date.today()) + self.dw
+                    pn.setPen(Qt.PenStyle.NoPen)
+                    pn.setBrush(QColor(STATUS_COLOR["done" if done else "progress"]))
+                    pn.drawRoundedRect(QRectF(x1, y + h * 0.35, max(3, x2 - x1), h * 0.3), 2, 2)
+                continue
+            if t is None:
+                continue
+            ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+            if self.drag and self.drag["t"] is t:
+                ps, pe = self.drag["ps"], self.drag["pe"]
+            yb, hb = y + h * 0.18, h * 0.64
+            if ps and pe:
+                x1, x2 = self._x(ps), self._x(pe) + self.dw
+                gc = QColor(T["muted"]); gc.setAlpha(70)
+                pn.setPen(QPen(QColor(T["muted"]), 1))
+                pn.setBrush(gc)
+                pn.drawRoundedRect(QRectF(x1, yb, max(4, x2 - x1), hb), 3, 3)
+                pos[t["id"]] = (x1, x2, y + h / 2)
+            st = task_status(t)
+            a_s, a_e = parse_date(t.get("start")), parse_date(t.get("end"))
+            if a_s:
+                x1 = self._x(a_s)
+                x2 = self._x(a_e or dt.date.today()) + self.dw
+                pn.setPen(Qt.PenStyle.NoPen)
+                pn.setBrush(QColor(STATUS_COLOR[st]))
+                pn.drawRoundedRect(QRectF(x1, yb + hb * 0.22, max(4, x2 - x1), hb * 0.56), 2, 2)
+            f_ = fc.get(t["id"])
+            if f_ and not a_e and pe and f_[1] > pe:
+                x1, x2 = self._x(f_[0]), self._x(f_[1]) + self.dw
+                pen = QPen(QColor("#e74c3c"), 1.4, Qt.PenStyle.DashLine)
+                pn.setPen(pen); pn.setBrush(Qt.BrushStyle.NoBrush)
+                pn.drawRoundedRect(QRectF(x1, yb - 1, max(4, x2 - x1), hb + 2), 3, 3)
+            if is_qc(t) and pe:
+                qs = qc_status(t)
+                xx, yy = self._x(pe) + self.dw + 8, y + h / 2
+                pn.setPen(Qt.PenStyle.NoPen)
+                pn.setBrush(QColor(QC_COLOR[qs]))
+                r_ = min(6, h * 0.3)
+                pn.drawPolygon(QPolygonF([QPointF(xx, yy - r_), QPointF(xx + r_, yy), QPointF(xx, yy + r_), QPointF(xx - r_, yy)]))
+        # συνδέσεις
+        if self.links:
+            pen = QPen(QColor(T["muted"]), 1)
+            pn.setPen(pen)
+            for it, y, h, kind, t in rows:
+                if t is None or t["id"] not in pos:
+                    continue
+                for i, ty, lag in task_links(t):
+                    if i not in pos:
+                        continue
+                    sx1, sx2, sy = pos[i]
+                    tx1, tx2, ty_ = pos[t["id"]]
+                    fx = sx1 if ty in ("SS", "SF") else sx2
+                    txx = tx1 if ty in ("FS", "SS") else tx2
+                    mx = max(fx + 6, txx - 8) if ty == "FS" else min(fx, txx) - 8
+                    pn.drawPolyline(QPolygonF([QPointF(fx, sy), QPointF(mx, sy), QPointF(mx, ty_), QPointF(txx, ty_)]))
+                    pn.setBrush(QColor(T["muted"]))
+                    d_ = 4 if txx >= mx else -4
+                    pn.drawPolygon(QPolygonF([QPointF(txx, ty_), QPointF(txx - d_, ty_ - 3), QPointF(txx - d_, ty_ + 3)]))
+        # σήμερα
+        xt = self._x(dt.date.today()) + self.dw / 2
+        pn.setClipping(False)
+        pn.setPen(QPen(QColor("#e74c3c"), 2))
+        pn.drawLine(QPointF(xt, top - 4), QPointF(xt, H))
+        pn.end()
+
+    # ── ποντίκι
+    def _hit(self, pos):
+        for it, y, h, kind, t in self._rows():
+            if t is None or not (y <= pos.y() <= y + h):
+                continue
+            ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+            if not ps or not pe:
+                return it, t, None
+            x1, x2 = self._x(ps), self._x(pe) + self.dw
+            if abs(pos.x() - x2) <= 6:
+                return it, t, "end"
+            if x1 - 2 <= pos.x() <= x2:
+                return it, t, "move"
+            return it, t, None
+        return None, None, None
+
+    def mousePressEvent(self, e):
+        it, t, part = self._hit(e.position().toPoint())
+        if it is not None:
+            self.tree.setCurrentItem(it)
+        if t is not None and part and not self.win.readonly and e.button() == Qt.MouseButton.LeftButton:
+            self.drag = {"t": t, "part": part, "x": e.position().x(), "ps": parse_date(t["plan_start"]),
+                         "pe": parse_date(t["plan_end"]), "ps0": parse_date(t["plan_start"]),
+                         "pe0": parse_date(t["plan_end"])}
+
+    def mouseMoveEvent(self, e):
+        pos = e.position().toPoint()
+        if self.drag:
+            dd = int(round((e.position().x() - self.drag["x"]) / self.dw))
+            if self.drag["part"] == "move":
+                self.drag["ps"] = self.drag["ps0"] + dt.timedelta(days=dd)
+                self.drag["pe"] = self.drag["pe0"] + dt.timedelta(days=dd)
+            else:
+                self.drag["pe"] = max(self.drag["ps0"], self.drag["pe0"] + dt.timedelta(days=dd))
+            self.setToolTip("")
+            self.update()
+            return
+        it, t, part = self._hit(pos)
+        self.setCursor(Qt.CursorShape.SizeHorCursor if part == "end" else
+                       Qt.CursorShape.OpenHandCursor if part == "move" else Qt.CursorShape.ArrowCursor)
+        if t is not None:
+            f_ = getattr(self.win, "_fcast", {}).get(t["id"])
+            self.setToolTip(f"<b>{_h(t['name'])}</b><br>Πρόγραμμα: {fmt_date(t.get('plan_start'))} – {fmt_date(t.get('plan_end'))}"
+                            + (f"<br>Πραγματικό: {fmt_date(t.get('start'))} – {fmt_date(t.get('end')) if t.get('end') else 'σε εξέλιξη'}"
+                               if t.get("start") else "")
+                            + (f"<br>Πρόβλεψη λήξης: {f_[1]:%d/%m/%Y}" if f_ else "")
+                            + ("<br><i>Σύρετε για νέα έναρξη · την άκρη για νέα διάρκεια</i>" if not self.win.readonly else ""))
+        else:
+            d = self._date_at(pos.x())
+            self.setToolTip(f"{GR_DAYS[d.weekday()]} {d:%d/%m/%Y}")
+
+    def mouseReleaseEvent(self, e):
+        dr, self.drag = self.drag, None
+        if not dr:
+            return
+        t = dr["t"]
+        if dr["ps"] == dr["ps0"] and dr["pe"] == dr["pe0"]:
+            self.update()
+            return
+        p = self.win.project
+        mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+        ps = next_work(dr["ps"], mode, hol)
+        if dr["part"] == "move":
+            dur = max(1, count_days(dr["ps0"], dr["pe0"], mode, hol))
+            t["plan_start"] = ps.isoformat()
+            t["plan_end"] = add_work_days(ps, dur, mode, hol).isoformat()
+            if t.get("deps") and p.get("auto_sched"):
+                t["snet"] = ps.isoformat()
+            msg = f"📊 {t['name']}: νέα έναρξη {ps:%d/%m/%Y}"
+        else:
+            dur = max(1, count_days(dr["ps0"], dr["pe"], mode, hol))
+            t["plan_end"] = add_work_days(dr["ps0"], dur, mode, hol).isoformat()
+            msg = f"📊 {t['name']}: διάρκεια {dur} εργάσιμες"
+        self.win._save()
+        self.win.refresh(t)
+        self.win.statusBar().showMessage(msg, 7000)
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            d = self._date_at(e.position().x())
+            self.dw = max(4, min(60, self.dw + (2 if dy > 0 else -2)))
+            cfg = load_config(); cfg["gantt_dw"] = self.dw; save_config(cfg)
+            self.relayout()
+            self.hs.setValue(int((d - self.span[0]).days * self.dw - e.position().x()))
+        elif e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self.hs.setValue(self.hs.value() - dy)
+        else:
+            sb = self.tree.verticalScrollBar()
+            sb.setValue(sb.value() - int(dy / 120 * sb.singleStep() * 3))
+
+    def go_today(self):
+        self.hs.setValue(max(0, ((dt.date.today() - self.span[0]).days - 7) * self.dw))
 
 
 class PartsPanel(BreakdownView):
@@ -9198,6 +10020,10 @@ class MainWindow(QMainWindow):
                   "με σύνδεση στη σειρά. Ή σύρετε μια εργασία με το ποντίκι μέσα στον πίνακα.")
         self._btn(hb, "🗑 Διαγραφή", self.delete_task)
         hb.addStretch()
+        self.btn_gantt = self._btn(hb, "📊 Gantt", self.toggle_gantt, "Διάγραμμα Gantt δίπλα στις εργασίες: σύρετε μια μπάρα "
+                                   "για νέα έναρξη, την άκρη της για νέα διάρκεια · Ctrl+ροδέλα: ζουμ", edit=False)
+        self.btn_gantt.setCheckable(True)
+        self.btn_gantt.setChecked(bool(load_config().get("gantt_on", False)))
         self._btn(hb, "⊞", lambda: self._tasks_expand(True), "Άνοιγμα όλης της ανάλυσης (όλα τα επίπεδα)", edit=False)
         self._btn(hb, "⊟", lambda: self._tasks_expand(False), "Κλείσιμο της ανάλυσης", edit=False)
         l1.addLayout(hb)
@@ -9244,7 +10070,13 @@ class MainWindow(QMainWindow):
         self.parts = PartsPanel(self)
         sp1 = self.sp_tasks = QSplitter(Qt.Orientation.Horizontal)
         sp1.setChildrenCollapsible(False)
-        sp1.addWidget(self.table)
+        self.sp_gantt = QSplitter(Qt.Orientation.Horizontal)
+        self.sp_gantt.setChildrenCollapsible(False)
+        self.sp_gantt.addWidget(self.table)
+        self.gantt = GanttPane(self)
+        self.sp_gantt.addWidget(self.gantt)
+        self.gantt.setVisible(bool(load_config().get("gantt_on", False)))
+        sp1.addWidget(self.sp_gantt)
         sp1.addWidget(self.parts)
         sp1.setStretchFactor(0, 3)
         sp1.setStretchFactor(1, 1)
@@ -9386,7 +10218,22 @@ class MainWindow(QMainWindow):
         self.lib_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.lib_table.itemDoubleClicked.connect(lambda *_: self.lib_edit())
         tree_excel(self.lib_table, rebuild=lambda: self._fill_library(), stretch=True)
-        l6.addWidget(self.lib_table, 1)
+        l6.addWidget(self.lib_table, 3)
+        gt = QGroupBox("📋 Πρότυπα σειράς εργασιών (ολόκληρη η σειρά ενός θεμελίου με συνδέσεις και 🧪 ελέγχους)")
+        lt = QVBoxLayout(gt)
+        ht = QHBoxLayout()
+        self._btn(ht, "📋 Εφαρμογή σε θεμέλια…", lambda: self.template_apply(self._tpl_sel()))
+        self._btn(ht, "➕ Νέο πρότυπο", self.template_new)
+        self._btn(ht, "✏️ Επεξεργασία", self.template_edit)
+        self._btn(ht, "⧉ Αντίγραφο", self.template_copy)
+        self._btn(ht, "🗑 Διαγραφή", self.template_delete)
+        ht.addStretch()
+        lt.addLayout(ht)
+        self.tpl_list = QListWidget()
+        self.tpl_list.setProperty("sl_nowrap", False)
+        self.tpl_list.itemDoubleClicked.connect(lambda *_: self.template_edit())
+        lt.addWidget(self.tpl_list)
+        l6.addWidget(gt, 2)
         self.tabs.addTab(w6, "📚 Βιβλιοθήκη εργασιών")
         self.viewer = MspViewer(self)
         self.tab_msp = self.viewer
@@ -9602,7 +10449,22 @@ class MainWindow(QMainWindow):
         """Αρχικά μεγέθη ανάλογα με την οθόνη (μικρό laptop ή μεγάλη οθόνη)."""
         W = self.width()
         side = 300 if W < 1150 else (360 if W < 1500 else 440)
-        self.sp_tasks.setSizes([max(400, W - side - 40), side])
+        g = self.gantt.isVisible() or self.btn_gantt.isChecked()
+        self.parts.setVisible(not g)
+        if g:
+            self.sp_tasks.setSizes([W - 40, 0])
+            self.sp_gantt.setSizes([int((W - 40) * 0.52), int((W - 40) * 0.48)])
+        else:
+            self.sp_tasks.setSizes([max(400, W - side - 40), side])
+
+    def toggle_gantt(self, on=None):
+        on = self.btn_gantt.isChecked()
+        cfg = load_config(); cfg["gantt_on"] = on; save_config(cfg)
+        self.gantt.setVisible(on)
+        self.fit_layout()
+        self.gantt.relayout()
+        if on:
+            QTimer.singleShot(0, self.gantt.go_today)
 
     # ── στήλες πίνακα εργασιών: να χωράει πάντα το όνομα της εργασίας
     def _fit_task_cols(self, auto=False):
@@ -9747,6 +10609,20 @@ class MainWindow(QMainWindow):
         for i in range(it.childCount()):
             self._bar(it.child(i))
 
+    def qc_result(self, t):
+        """🧪 Καταχώριση/αλλαγή αποτελέσματος ελέγχου."""
+        if not t.get("end") and not self.readonly:
+            self.do_finish(t)
+            return
+        d = QcResultDialog(self, t, self.readonly)
+        if d.exec() and not self.readonly:
+            st = d.apply()
+            if st == "fail":
+                t["end"] = ""
+                t["progress"] = min(int(t.get("progress", 0) or 0), 90)
+                auto_log(self.project, t, t["qc"]["date"], f"❌ Ο έλεγχος απέτυχε: {t['qc']['type']}")
+            self._after_action(f"🧪 {t['name']}: {QC_LABEL[st]}", t)
+
     def _task_item_edited(self, it, col):
         ed = self._editing
         if not ed or ed[2] is not it or ed[1] != col:
@@ -9863,6 +10739,9 @@ class MainWindow(QMainWindow):
         key = str(it.data(0, Qt.ItemDataRole.UserRole) or "")
         if key.startswith("t:"):
             t = self.selected_task(quiet=True)
+            if t and col == 11 and is_qc(t):
+                self.qc_result(t)
+                return
             if t and col in (2, 3, 8) and not self.readonly:
                 # ✏️ γρήγορη αλλαγή στη θέση της: όνομα, βαρύτητα, προγραμματισμένες ημέρες
                 raw = {2: t["name"], 3: str(wgt(t)), 8: str(self.calc.plan_days(t) or "")}[col]
@@ -9953,7 +10832,8 @@ class MainWindow(QMainWindow):
             pdays = c.plan_days(t)
             chk = t.get("checklist", [])
             pdn, pn = parts_counts(t)
-            vals = [str(r + 1), c.unit_of(t), (f"🧩 {pdn}/{pn} · " if pn else "") + t["name"], str(wgt(t)),
+            vals = [str(r + 1), c.unit_of(t), ("🧪 " if is_qc(t) else "") + (f"🧩 {pdn}/{pn} · " if pn else "") + t["name"],
+                    str(wgt(t)),
                     f"{c.qty_done(t):g} / {q:g} {t.get('uom', '')}" if q else "—",
                     fmt_date(t.get("start")), fmt_date(t.get("end")), str(days) if t.get("start") else "—",
                     str(pdays) if pdays else "—", None, f"{c.contribution(t, tasks):.1f}%", STATUS_LABEL[st],
@@ -9974,6 +10854,16 @@ class MainWindow(QMainWindow):
                 if col == 11:
                     row.setForeground(col, QBrush(QColor(STATUS_COLOR[st])))
                     fo = row.font(col); fo.setBold(True); row.setFont(col, fo)
+                    if is_qc(t):
+                        qs = qc_status(t)
+                        if qs != "pending" or st != "todo":
+                            row.setText(col, QC_LABEL[qs])
+                            row.setForeground(col, QBrush(QColor(QC_COLOR[qs])))
+                        q_ = t["qc"]
+                        row.setToolTip(col, f"🧪 {q_.get('type', '')}\n{QC_LABEL[qs]}" +
+                                       (f"\nΜέτρηση: {q_['value']}" if q_.get("value") else "") +
+                                       (f"\nΌριο: {q_['limit']}" if q_.get("limit") else "") +
+                                       "\n(διπλό κλικ: αποτέλεσμα ελέγχου)")
                 if col == 7 and pdays and days > pdays:
                     row.setForeground(col, QBrush(QColor("#e74c3c")))
                     row.setToolTip(col, f"Υπέρβαση κατά {days - pdays} ημέρες")
@@ -10080,6 +10970,9 @@ class MainWindow(QMainWindow):
             self.table.setCurrentItem(self._titems[sel_row])
         self._fit_task_cols(auto=True)
         self.parts.show_task(self.selected_task(quiet=True))
+        self._fcast = fcast
+        if self.gantt.isVisible():
+            self.gantt.relayout()
 
         pct = c.overall(tasks)
         self.lbl_pct.setText(f"{pct:.1f}%")
@@ -10297,6 +11190,8 @@ class MainWindow(QMainWindow):
             a = sm.addAction(f"➕ Όλες οι εργασίες της κατηγορίας ({len(items)})…")
             a.triggered.connect(lambda _=False, cat=cat: self.multi_add(preselect_cat=cat))
         m.addSeparator()
+        m.addAction("📋 Από πρότυπο σειράς (π.χ. θεμέλιο: τοπογράφος → … → σκυροδέτηση)…").triggered.connect(
+            lambda: self.template_apply())
         m.addAction("🧱 Μαζική προσθήκη σε θεμέλια…").triggered.connect(lambda: self.multi_add())
         m.addAction("✏️ Νέα εργασία (εκτός λίστας)…").triggered.connect(lambda: self.add_task(None))
         self.btn_add.setMenu(m)
@@ -11198,6 +12093,92 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     # ── βιβλιοθήκη
+    # ── 📋 πρότυπα σειράς
+    def _fill_templates(self, select=None):
+        if not hasattr(self, "tpl_list"):
+            return
+        self.tpl_list.clear()
+        for t in store_templates(self.store):
+            it = QListWidgetItem(f"📋 {t['name']}   ·   " + " → ".join(
+                ("🧪 " if st.get("qc") else "") + st["name"] for st in t.get("steps", [])))
+            it.setData(Qt.ItemDataRole.UserRole, t["id"])
+            self.tpl_list.addItem(it)
+            if t["id"] == select:
+                self.tpl_list.setCurrentItem(it)
+
+    def _tpl_sel(self):
+        it = self.tpl_list.currentItem() if hasattr(self, "tpl_list") else None
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+    def _tpl_get(self, tid):
+        return next((t for t in store_templates(self.store) if t["id"] == tid), None)
+
+    def template_new(self, base=None):
+        if self._ro():
+            return
+        d = TemplateEditDialog(self, base)
+        if d.exec():
+            t = d.result()
+            t["id"] = t.get("id") if base is None and t.get("id") else new_id()
+            store_templates(self.store).append(t)
+            self._save(); self._fill_templates(t["id"])
+            return t
+
+    def template_edit(self):
+        t = self._tpl_get(self._tpl_sel())
+        if not t:
+            return
+        d = TemplateEditDialog(self, t)
+        if self.readonly:
+            d.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        if d.exec() and not self.readonly:
+            t.clear(); t.update(d.result())
+            self._save(); self._fill_templates(t["id"])
+
+    def template_copy(self):
+        t = self._tpl_get(self._tpl_sel())
+        if t:
+            b = copy.deepcopy(t); b["id"] = new_id(); b["name"] += " (2)"
+            self.template_new(b)
+
+    def template_delete(self):
+        if self._ro():
+            return
+        t = self._tpl_get(self._tpl_sel())
+        if t and ask(self, "Διαγραφή", f"Διαγραφή του προτύπου «{t['name']}»;\n(Δεν επηρεάζει τα έργα.)"):
+            store_templates(self.store).remove(t)
+            self._save(); self._fill_templates()
+
+    def template_apply(self, tpl_id=None):
+        if self._ro():
+            return
+        if not store_templates(self.store):
+            QMessageBox.information(self, "Πρότυπα", "Δεν υπάρχουν πρότυπα – φτιάξτε ένα από τη «📚 Βιβλιοθήκη εργασιών».")
+            return
+        t0 = self.selected_task(quiet=True)
+        d = TemplateApplyDialog(self, tpl_id, (t0 or {}).get("unit") or self.cur_unit())
+        if not d.exec():
+            return
+        p = self.project
+        ids, new = d.units()
+        for nm in new:
+            u = next((u for u in p["units"] if u["name"] == nm), None)
+            if u is None:
+                u = {"id": new_id(), "name": nm}
+                if p.get("_placeholder") or (len(p["units"]) == 1 and not p["tasks"] and p["units"][0]["name"] == "Γενικά"):
+                    p["units"] = []
+                    p.pop("_placeholder", None)
+                p["units"].append(u)
+            ids.append(u["id"])
+        made = apply_template(p, d.tpl(), ids, d.de.date().toPyDate(), d.cb_mode.currentIndex() == 1,
+                              d.ck_skip.isChecked(), self.store.library)
+        self._save()
+        self._fill_units(self.cur_unit())
+        self.refresh(made[0] if made else None)
+        self.tabs.setCurrentIndex(1)
+        self.statusBar().showMessage(f"📋 Δημιουργήθηκαν {len(made)} εργασίες σε {len(ids)} θεμέλι"
+                                     f"{'ο' if len(ids) == 1 else 'α'} – συνδεδεμένες στη σειρά, με ημερομηνίες", 9000)
+
     def _fill_library(self, select=None):
         L = self.store.library
         tb = self.lib_table
@@ -11225,6 +12206,7 @@ class MainWindow(QMainWindow):
             if select is not None and r == select:
                 tb.setCurrentItem(row)
         tree_resort(tb)
+        self._fill_templates(self._tpl_sel())
         if first and L:
             self._lib_sized = True
             for k in range(1, 7):
@@ -11315,6 +12297,11 @@ class MainWindow(QMainWindow):
             return False
         p = self.project
         ok, msg = op_start(p, t, date)
+        if not ok and msg.startswith("qc:"):
+            if not ask(self, "🧪 Ποιοτικός έλεγχος", "Δεν έχει περάσει ο έλεγχος:\n\n• " + "\n• ".join(msg[3:].split(" | ")) +
+                       "\n\nΚανονικά η εργασία ξεκινά μόνο αφού περάσει.\nΝα ξεκινήσει παρ' όλα αυτά;"):
+                return False
+            ok, msg = op_start(p, t, date, True)
         if not ok and msg.startswith("deps:"):
             if not ask(self, "Εξαρτήσεις", "Πρώτα πρέπει να τελειώσουν:\n\n• " + "\n• ".join(msg[5:].split(" | ")) +
                        "\n\nΝα ξεκινήσει παρ' όλα αυτά;"):
@@ -11332,6 +12319,22 @@ class MainWindow(QMainWindow):
         if op_ and not ask(self, "Ανάλυση", f"Η «{t['name']}» έχει {len(op_)} ανοιχτές υπο-εργασίες.\n\n"
                                             "Να κλείσουν όλες μαζί με την εργασία;"):
             return False
+        if is_qc(t):
+            d = QcResultDialog(self, t)
+            if date:
+                d.de.setDate(qdate(parse_date(date)))
+            if not d.exec():
+                return False
+            st = d.apply()
+            if st == "fail":
+                auto_log(p, t, t["qc"]["date"], f"❌ Ο έλεγχος απέτυχε: {t['qc']['type']}" +
+                         (f" ({t['qc']['value']})" if t["qc"].get("value") else ""))
+                if not t.get("start"):
+                    t["start"] = t["qc"]["date"]
+                if commit:
+                    self._after_action(f"❌ Απέτυχε: {t['name']} – οι επόμενες εργασίες περιμένουν νέο έλεγχο", t)
+                return False
+            date = date or t["qc"]["date"]
         ok, msg = op_finish(p, t, date)
         if not ok and msg.startswith("checklist:"):
             if not ChecklistDialog(self, t, Calc(p).unit_of(t)).exec():
