@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.18.2"
+APP_VERSION = "1.19.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2588,6 +2588,299 @@ matplotlib.use("QtAgg")
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 import matplotlib.dates as mdates
+
+# ════════════════════════════════════════════════════════════════════
+#  2a. ΓΛΩΣΣΑ (i18n) – ελληνικά / English / Română / Deutsch / Français / Español / Italiano
+#  Τα κείμενα γράφονται στα ελληνικά μέσα στον κώδικα· εδώ μεταφράζονται τη στιγμή που μπαίνουν
+#  σε ετικέτες, κουμπιά, μενού, πίνακες, μηνύματα κ.λπ. Ακριβές ταίριασμα ή πρότυπο με {0},{1}…
+#  (ποτέ αντικατάσταση μέσα σε δεδομένα του χρήστη).
+# ════════════════════════════════════════════════════════════════════
+import re as _re
+from PyQt6.QtWidgets import QMenuBar, QAbstractButton, QRadioButton
+
+LANGS = [("el", "Ελληνικά"), ("en", "English"), ("ro", "Română"), ("de", "Deutsch"),
+         ("fr", "Français"), ("es", "Español"), ("it", "Italiano")]
+_LANG_IDX = {k: i for i, (k, _) in enumerate(LANGS)}
+
+
+def _ui_lang():
+    try:
+        lg = str(load_config().get("lang", "el") or "el")
+    except Exception:
+        lg = "el"
+    return lg if lg in _LANG_IDX else "el"
+
+
+LANG = _ui_lang()
+_GREEK = _re.compile("[Ͱ-Ͽἀ-῿]")
+_PH = _re.compile(r"\{\d+\}|%[sd]")
+_TR = None          # ακριβή: ελληνικό → μετάφραση
+_TR_TPL = []        # (κλειδί, regex, μετάφραση, σειρά %s)
+_TR_FRAG = []       # κομμάτια μηνυμάτων που κολλάνε με άλλα (π.χ. «\n\nΣυνέχεια;»)
+_TR_CACHE = {}
+_LEAD = _re.compile(r"^\s*(?:·|,|→)\s*")
+_BULLET = _re.compile(r"^(\s*(?:•|⏳|⚠|🔗|📂|✔|◐|○|▶)\s+)(.+?)(\s*)$", _re.S)
+
+
+def _tr_build():
+    global _TR, _TR_TPL, _TR_FRAG
+    col = _LANG_IDX[LANG]
+    exact, tpl, frag = {}, [], []
+    items = []
+    for row in _I18N_ROWS:
+        src, kind = row[0], row[1]
+        out = row[1 + col] if len(row) > 1 + col and row[1 + col] else row[2]   # κενό → English
+        if not out or out == src:
+            continue
+        items.append((src, kind, out))
+        s2, o2 = _LEAD.sub("", src).strip(), _LEAD.sub("", out).strip()     # «  ·  Χ» → και «Χ» σκέτο
+        if s2 != src and s2 and _GREEK.search(s2):
+            items.append((s2, "", o2))
+    for src, kind, out in items:
+        if not _PH.search(src):
+            exact[src.replace("{{", "{").replace("}}", "}")] = out.replace("{{", "{").replace("}}", "}")
+        else:
+            parts = _PH.split(src)
+            phs = _PH.findall(src)
+            if not any(_GREEK.search(p) for p in parts):
+                continue
+            rx, seen, q = "", set(), 0
+            for i, p in enumerate(parts):
+                rx += _re.escape(p.replace("{{", "{").replace("}}", "}"))
+                if i < len(phs):
+                    ph = phs[i]
+                    if ph.startswith("{"):
+                        n = "p" + ph[1:-1]
+                        rx += f"(?P={n})" if n in seen else f"(?P<{n}>.*?)"
+                        seen.add(n)
+                    else:
+                        rx += f"(?P<q{q}>.*?)"; q += 1
+            key = max((p for p in parts if _GREEK.search(p)), key=len)
+            try:
+                tpl.append((key, _re.compile(rx + r"\Z", _re.S), out, len("".join(parts))))
+            except _re.error:
+                pass
+        if kind == "f" and not _PH.search(src):
+            frag.append((src, out))
+    tpl.sort(key=lambda x: -x[3])
+    frag.sort(key=lambda x: -len(x[0]))
+    _TR, _TR_TPL, _TR_FRAG = exact, tpl, frag
+
+
+def _tr_fill(out, m):
+    q = [0]
+
+    def grp(name):
+        v = m.group(name)
+        return _TR.get(v, v) if v else v           # μόνο αν η τιμή είναι κι αυτή κείμενο της εφαρμογής
+
+    def rep2(mm):
+        t = mm.group(0)
+        if t.startswith("{"):
+            try:
+                return grp("p" + t[1:-1])
+            except (IndexError, _re.error):
+                return t
+        try:
+            v = grp("q%d" % q[0])
+        except (IndexError, _re.error):
+            v = t
+        q[0] += 1
+        return v
+    return _PH.sub(rep2, out).replace("{{", "{").replace("}}", "}")
+
+
+_SEG_SEP = _re.compile(r"(\s*·\s*|<br\s*/?>|\n)")
+_TAGWRAP = _re.compile(r"^((?:\s*<[a-z][^>]*>)+)(.*?)((?:</[a-z]+>\s*)+)$", _re.S)
+
+
+def _tr_one(s, allow_sep=False):
+    r = _TR.get(s)
+    if r is not None:
+        return r
+    st = s.strip()
+    if st != s and st in _TR:
+        return s[:len(s) - len(s.lstrip())] + _TR[st] + s[len(s.rstrip()):]
+    for key, rx, out, _n in _TR_TPL:
+        if key in s:
+            m = rx.match(s)
+            if m and (allow_sep or not any(v and _SEG_SEP.search(v) for v in m.groupdict().values())):
+                return _tr_fill(out, m)
+    m = _BULLET.match(s)
+    if m and m.group(2) in _TR:
+        return m.group(1) + _TR[m.group(2)] + m.group(3)
+    m = _TAGWRAP.match(s)
+    if m and _GREEK.search(m.group(2)):
+        inner = _tr_one(m.group(2))
+        if inner is not None:
+            return m.group(1) + inner + m.group(3)
+    return None
+
+
+def _tr_lookup(s):
+    r = _TR.get(s)
+    if r is not None:
+        return r
+    if "\t" in s:                                   # «Αναίρεση\tCtrl+Z»
+        a, b = s.split("\t", 1)
+        return tr(a) + "\t" + b
+    r = _tr_one(s)
+    if r is not None:
+        return r
+    parts = _SEG_SEP.split(s)                       # σύνθετο κείμενο: «Α  ·  Β<br>Γ» → κάθε κομμάτι χωριστά
+    if len(parts) > 1:
+        done = False
+        for i in range(0, len(parts), 2):
+            if parts[i] and _GREEK.search(parts[i]):
+                r = _tr_one(parts[i])
+                if r is not None:
+                    parts[i], done = r, True
+        if done:
+            return "".join(parts)
+    else:
+        for key, rx, out, _n in _TR_TPL:
+            if key in s:
+                m = rx.match(s)
+                if m:
+                    return _tr_fill(out, m)
+    o = s
+    for f, t in _TR_FRAG:
+        if f in o:
+            o = o.replace(f, t)
+    return o
+
+
+def tr(s):
+    """Μετάφραση ενός κειμένου του περιβάλλοντος στη γλώσσα της εφαρμογής (ελληνικά = όπως είναι)."""
+    if LANG == "el" or not isinstance(s, str) or not s or not _GREEK.search(s):
+        return s
+    r = _TR_CACHE.get(s)
+    if r is None:
+        if _TR is None:
+            _tr_build()
+        r = _tr_lookup(s)
+        if len(_TR_CACHE) < 50000:
+            _TR_CACHE[s] = r
+    return r
+
+
+_STD_BTN = {"el": ("Ναι", "Όχι", "OK", "Άκυρο"), "en": ("Yes", "No", "OK", "Cancel"),
+            "ro": ("Da", "Nu", "OK", "Anulare"), "de": ("Ja", "Nein", "OK", "Abbrechen"),
+            "fr": ("Oui", "Non", "OK", "Annuler"), "es": ("Sí", "No", "Aceptar", "Cancelar"),
+            "it": ("Sì", "No", "OK", "Annulla")}
+
+
+def _mb_btn_texts(mb):
+    y, n, o, c = _STD_BTN.get(LANG, _STD_BTN["el"])
+    SB = QMessageBox.StandardButton
+    for sb, t in ((SB.Yes, y), (SB.No, n), (SB.Ok, o), (SB.Cancel, c)):
+        b = mb.button(sb)
+        if b is not None:
+            b.setText(t)
+
+
+def _i18n_install():
+    """Μεταφράζει αυτόματα ό,τι κείμενο μπαίνει στα γραφικά στοιχεία (μόνο όταν η γλώσσα δεν είναι ελληνικά)."""
+    def ta(x):
+        if isinstance(x, str):
+            return tr(x)
+        if isinstance(x, (list, tuple)) and x and all(isinstance(y, str) for y in x):
+            return type(x)(tr(y) for y in x)
+        return x
+
+    def wrap(cls, name, idx=None, kws=(), guard=None):
+        orig = getattr(cls, name, None)
+        if orig is None:
+            return
+
+        def f(self, *a, **k):
+            if guard is None or guard(self):
+                a = tuple(ta(x) if (idx is None or i in idx) else x for i, x in enumerate(a))
+                for kk in kws:
+                    if kk in k:
+                        k[kk] = ta(k[kk])
+            return orig(self, *a, **k)
+        f.__name__ = name
+        setattr(cls, name, f)
+
+    def wrap_static(cls, name, idx, kws=()):
+        orig = getattr(cls, name, None)
+        if orig is None:
+            return
+
+        def f(*a, **k):
+            a = tuple(ta(x) if i in idx else x for i, x in enumerate(a))
+            for kk in kws:
+                if kk in k:
+                    k[kk] = ta(k[kk])
+            return orig(*a, **k)
+        setattr(cls, name, staticmethod(f))
+
+    # κατασκευαστές
+    for C in (QLabel, QPushButton, QCheckBox, QRadioButton, QGroupBox, QAction, QMenu, QToolBar,
+              QTreeWidgetItem, QListWidgetItem, QTableWidgetItem):
+        wrap(C, "__init__")
+    # μέθοδοι
+    for C, names in ((QWidget, ("setToolTip", "setWindowTitle", "setStatusTip")),
+                     (QLabel, ("setText",)), (QAbstractButton, ("setText",)),
+                     (QAction, ("setText", "setToolTip", "setStatusTip", "setIconText")),
+                     (QGroupBox, ("setTitle",)), (QLineEdit, ("setPlaceholderText",)),
+                     (QPlainTextEdit, ("setPlaceholderText",)),
+                     (QMenu, ("addMenu", "addAction", "addSection", "setTitle")),
+                     (QMenuBar, ("addMenu", "addAction")), (QToolBar, ("addAction",)),
+                     (QTabWidget, ("addTab", "insertTab", "setTabText", "setTabToolTip")),
+                     (QTreeWidget, ("setHeaderLabels", "setHeaderLabel")),
+                     (QTableWidget, ("setHorizontalHeaderLabels", "setVerticalHeaderLabels")),
+                     (QTreeWidgetItem, ("setText", "setToolTip")),
+                     (QTableWidgetItem, ("setText", "setToolTip")), (QListWidgetItem, ("setText", "setToolTip")),
+                     (QListWidget, ("addItem", "addItems", "insertItem")),
+                     (QStatusBar, ("showMessage",)), (QProgressBar, ("setFormat",)),
+                     (QFormLayout, ("addRow", "insertRow")), (QDialogButtonBox, ("addButton",)),
+                     (QTextBrowser, ("setHtml",)), (QMessageBox, ("setText", "setInformativeText"))):
+        for n in names:
+            wrap(C, n)
+    not_editable = lambda cb: not cb.isEditable()
+    for n in ("addItem", "addItems", "insertItem", "setItemText", "setPlaceholderText"):
+        wrap(QComboBox, n, guard=not_editable)
+    wrap(QMessageBox, "__init__")
+    wrap_static(QMessageBox, "about", (1, 2))
+    for n in ("getText", "getInt", "getDouble", "getItem", "getMultiLineText"):
+        wrap_static(QInputDialog, n, (1, 2))
+    for n in ("getOpenFileName", "getSaveFileName", "getOpenFileNames", "getExistingDirectory"):
+        wrap_static(QFileDialog, n, (1, 3), ("caption", "filter"))
+    try:
+        from matplotlib.axes import Axes as _Ax
+        for n in ("set_title", "set_xlabel", "set_ylabel"):
+            wrap(_Ax, n, idx={0})
+    except Exception:
+        pass
+
+
+def _mb_static(icon, dflt):
+    def f(parent, title, text, buttons=None, defaultButton=None):
+        mb = QMessageBox(parent)
+        mb.setIcon(icon)
+        mb.setWindowTitle(tr(title))
+        mb.setText(tr(text))
+        mb.setStandardButtons(buttons if buttons is not None else dflt)
+        if defaultButton is not None and defaultButton != QMessageBox.StandardButton.NoButton:
+            mb.setDefaultButton(defaultButton)
+        _mb_btn_texts(mb)
+        r = mb.exec()
+        try:
+            return QMessageBox.StandardButton(r)
+        except Exception:
+            return r
+    return staticmethod(f)
+
+
+QMessageBox.information = _mb_static(QMessageBox.Icon.Information, QMessageBox.StandardButton.Ok)
+QMessageBox.warning = _mb_static(QMessageBox.Icon.Warning, QMessageBox.StandardButton.Ok)
+QMessageBox.critical = _mb_static(QMessageBox.Icon.Critical, QMessageBox.StandardButton.Ok)
+QMessageBox.question = _mb_static(QMessageBox.Icon.Question,
+                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+if LANG != "el":
+    _i18n_install()
 
 # ════════════════════════════════════════════════════════════════════
 #  2b. ΘΕΜΑ (σκούρο / φωτεινό) – όλα τα χρώματα της εφαρμογής από εδώ
@@ -6271,6 +6564,11 @@ class SettingsDialog(QDialog):
             self.cb_theme.addItem(l, k)
         self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(cfg.get("theme", "auto"))))
         f2.addRow("Εμφάνιση:", self.cb_theme)
+        self.cb_lang = QComboBox()
+        for k, l in LANGS:
+            self.cb_lang.addItem(l, k)
+        self.cb_lang.setCurrentIndex(max(0, self.cb_lang.findData(cfg.get("lang", "el"))))
+        f2.addRow("🌐 Γλώσσα / Language:", self.cb_lang)
         self.chk_upd = QCheckBox("🔄 Αυτόματος έλεγχος για νέα έκδοση (GitHub)")
         self.chk_upd.setChecked(bool(cfg.get("auto_update", True))); f2.addRow(self.chk_upd)
         lay.addWidget(g2)
@@ -6327,7 +6625,7 @@ class SettingsDialog(QDialog):
             return
         self.cfg.update(data_dir=d, user=self.ed_user.text().strip() or getpass.getuser(),
                         readonly=self.chk_ro.isChecked(), auto_update=self.chk_upd.isChecked(),
-                        theme=self.cb_theme.currentData(),
+                        theme=self.cb_theme.currentData(), lang=self.cb_lang.currentData() or "el",
                         sync_mode="client" if self.r_cli.isChecked() else "host" if self.r_host.isChecked() else "off",
                         server_url=norm_url(self.ed_url.text()), server_pin=self.ed_pin.text().strip(),
                         host_port=self.sp_port.value(), host_pin=self.ed_hpin.text().strip())
@@ -7006,8 +7304,8 @@ class TodayPanel(QWidget):
             lines.append(s)
         if any(s.get("date") == td.isoformat() for s in p.get("stop_days", [])):
             lines.insert(0, "⛔ Σήμερα: ημέρα διακοπής")
-        self.today.setText("<b>📋 Σήμερα:</b> " + ("<br>".join(lines[-8:]) if lines else
-                                                   f"<span style='color:{T['faint']}'>τίποτα ακόμα</span>"))
+        self.today.setText(tr("<b>📋 Σήμερα:</b> ") + ("<br>".join(tr(x) for x in lines[-8:]) if lines else
+                                                   tr(f"<span style='color:{T['faint']}'>τίποτα ακόμα</span>")))
 
 
 class PathEdit(QWidget):
@@ -7374,7 +7672,7 @@ class ElideLabel(QLabel):
         self.setMinimumWidth(40)
 
     def setText(self, txt):
-        self._full = txt or ""
+        self._full = tr(txt or "")
         self.setToolTip(self._full)
         self._elide()
 
@@ -12436,7 +12734,7 @@ class MainWindow(QMainWindow):
         for x in self.store.library:
             cats.setdefault(x.get("category") or "Χωρίς κατηγορία", []).append(x)
         for cat, items in cats.items():
-            sm = m.addMenu(f"📂 {cat}")
+            sm = m.addMenu(f"📂 {tr(cat)}")
             for x in items:
                 a = sm.addAction(f"{x['name']}   (βαρ. {x.get('weight', 5)})")
                 a.triggered.connect(lambda _=False, x=x: self.add_task(x))
@@ -13480,7 +13778,7 @@ class MainWindow(QMainWindow):
         from PyQt6.QtGui import QActionGroup
         grp = QActionGroup(self)
         for pt, lab in ((9, "Μικρά"), (10, "Κανονικά"), (11, "Μεγάλα"), (12, "Πολύ μεγάλα")):
-            a = QAction(f"{lab} ({pt} pt)", self, checkable=True)
+            a = QAction(f"{tr(lab)} ({pt} pt)", self, checkable=True)
             a.setChecked(pt == cur)
             a.triggered.connect(lambda _=False, pt=pt: self._set_font(pt))
             grp.addAction(a)
@@ -13493,6 +13791,14 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=k: self._set_theme(k))
             grp2.addAction(a)
             mth.addAction(a)
+        mlg = m.addMenu("🌐 Γλώσσα / Language" if LANG == "el" else "🌐 Language / Γλώσσα")
+        grp3 = QActionGroup(self)
+        for k, lab in LANGS:
+            a = QAction(lab, self, checkable=True)
+            a.setChecked(LANG == k)
+            a.triggered.connect(lambda _=False, k=k: self._set_lang(k))
+            grp3.addAction(a)
+            mlg.addAction(a)
         m.addSeparator()
         chk(m, "🖥 Πλήρης οθόνη", self.isFullScreen(), lambda on: self.showFullScreen() if on else self.showMaximized(),
             sc="F11")
@@ -13532,6 +13838,22 @@ class MainWindow(QMainWindow):
         self._cols_fit_key = None
         self.refresh()
         self.statusBar().showMessage(f"🔠 Γράμματα {pt} pt", 4000)
+
+    def _set_lang(self, k):
+        if k == LANG and k == self.cfg.get("lang", "el"):
+            return
+        self.cfg["lang"] = k
+        cfg = load_config(); cfg["lang"] = k; save_config(cfg)
+        if ask(self, "🌐 Γλώσσα / Language", "Η νέα γλώσσα εφαρμόζεται με επανεκκίνηση.\nΝα γίνει επανεκκίνηση τώρα;"):
+            self._restart()
+
+    def _restart(self):
+        self._save()
+        if not self.readonly:
+            remove_lock(self.store.dir, self.me)
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--no-splash"])
+        self._closing_restart = True
+        QApplication.quit()
 
     def _set_theme(self, k):
         if k == self.cfg.get("theme", "auto"):
@@ -13781,7 +14103,8 @@ class MainWindow(QMainWindow):
         old_dir = self.cfg["data_dir"]
         restart = (os.path.normcase(os.path.abspath(new["data_dir"])) != os.path.normcase(os.path.abspath(old_dir))
                    or bool(new.get("readonly")) != bool(self.cfg.get("readonly"))
-                   or new.get("theme", "auto") != self.cfg.get("theme", "auto"))
+                   or new.get("theme", "auto") != self.cfg.get("theme", "auto")
+                   or new.get("lang", "el") != self.cfg.get("lang", "el"))
         if not restart:
             self._sync_teardown()
             self.cfg = new
@@ -13996,7 +14319,7 @@ class MainWindow(QMainWindow):
     def show_help(self):
         d = QDialog(self); d.setWindowTitle("Οδηγός χρήσης"); d.resize(700, 680)
         l = QVBoxLayout(d)
-        tb = QTextBrowser(); tb.setHtml(HELP_HTML + f"<p><small>Δεδομένα: <code>{self.store.file}</code></small></p>")
+        tb = QTextBrowser(); tb.setHtml(tr(HELP_HTML) + f"<p><small>Δεδομένα: <code>{self.store.file}</code></small></p>")
         l.addWidget(tb)
         b = QPushButton("Κατάλαβα"); b.clicked.connect(d.accept); l.addWidget(b)
         d.exec()
@@ -14528,7 +14851,7 @@ class Splash(QWidget):
                          Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(620, 380)
-        self.v, self.target, self.text, self.note = 0.0, 0.0, "Εκκίνηση…", note
+        self.v, self.target, self.text, self.note = 0.0, 0.0, tr("Εκκίνηση…"), tr(note)
         self.logo = logo_pixmap(132)
         scr = QApplication.primaryScreen().availableGeometry()
         self.move(scr.center().x() - 310, scr.center().y() - 190)
@@ -14539,7 +14862,7 @@ class Splash(QWidget):
         self._t0 = time.time()
 
     def step(self, v, text):
-        self.target, self.text = v, text
+        self.target, self.text = v, tr(text)
         for _ in range(6):
             self._tick()
             QApplication.processEvents()
@@ -14617,11 +14940,1217 @@ class Splash(QWidget):
         pn.end()
 
 
+# ── μεταφράσεις: (ελληνικά, είδος, en, ro, de, fr, es, it) – τα μεγάλα κείμενα μόνο en (οι άλλες γλώσσες παίρνουν τα en)
+_I18N_ROWS = [
+    ('📅 Χρονοδιάγραμμα {0} – {1} (εκτίμηση {2})', '', '📅 Schedule {0} – {1} (estimate {2})', '📅 Grafic {0} – {1} (estimare {2})', '📅 Zeitplan {0} – {1} (Prognose {2})', '📅 Planning {0} – {1} (estimation {2})', '📅 Cronograma {0} – {1} (estimación {2})', '📅 Cronoprogramma {0} – {1} (stima {2})'),
+    ('Η νέα γλώσσα εφαρμόζεται με επανεκκίνηση.\nΝα γίνει επανεκκίνηση τώρα;', '', 'The new language is applied after a restart.\nRestart now?', 'Noua limbă se aplică după repornire.\nRepornire acum?', 'Die neue Sprache wird nach einem Neustart übernommen.\nJetzt neu starten?', "La nouvelle langue s'applique après un redémarrage.\nRedémarrer maintenant ?", 'El nuevo idioma se aplica tras reiniciar.\n¿Reiniciar ahora?', 'La nuova lingua si applica dopo il riavvio.\nRiavviare ora?'),
+    ('Θεμελίωση', '', 'Foundations', 'Fundații', 'Gründung', 'Fondations', 'Cimentación', 'Fondazioni'),
+    ('Προετοιμασία', '', 'Preparation', 'Pregătire', 'Vorbereitung', 'Préparation', 'Preparación', 'Preparazione'),
+    ('Χωματουργικά', '', 'Earthworks', 'Terasamente', 'Erdarbeiten', 'Terrassements', 'Movimiento de tierras', 'Movimenti terra'),
+    ('Η/Μ', '', 'E/M', 'E/M', 'E/M', 'E/M', 'E/M', 'E/M'),
+    ('Εξυγίανση αδρανή', '', 'Soil improvement with aggregates', 'Îmbunătățire teren cu agregate', 'Bodenaustausch mit Schotter', 'Substitution de sol en granulats', 'Mejora del terreno con áridos', 'Bonifica con inerti'),
+    ('Τοποθέτηση ξυλοτύπου', '', 'Formwork installation', 'Montare cofraj', 'Schalung stellen', 'Pose du coffrage', 'Colocación de encofrado', 'Posa casseri'),
+    ('Τοποθέτηση οπλισμού', '', 'Reinforcement installation', 'Montare armătură', 'Bewehrung verlegen', 'Pose des armatures', 'Colocación de armadura', 'Posa armature'),
+    ('Τοποθέτηση αγκυρίων & γειώσεων', '', 'Anchor bolts & earthing installation', 'Montare buloane de ancorare & împământare', 'Ankerbolzen & Erdung setzen', "Pose des tiges d'ancrage & mise à la terre", 'Colocación de pernos de anclaje y puesta a tierra', 'Posa tirafondi e messa a terra'),
+    ('Σκυροδέτηση', '', 'Concreting', 'Betonare', 'Betonieren', 'Bétonnage', 'Hormigonado', 'Getto del calcestruzzo'),
+    ('Τοπογραφική χάραξη', '', 'Survey setting-out', 'Trasare topografică', 'Vermessung / Absteckung', 'Implantation topographique', 'Replanteo topográfico', 'Tracciamento topografico'),
+    ('Εκσκαφή', '', 'Excavation', 'Săpătură', 'Aushub', 'Terrassement', 'Excavación', 'Scavo'),
+    ('Επίχωση & συμπύκνωση', '', 'Backfilling & compaction', 'Umplutură & compactare', 'Verfüllung & Verdichtung', 'Remblai & compactage', 'Relleno y compactación', 'Rinterro e compattazione'),
+    ('Σκυροδέτηση καθαριότητας', '', 'Blinding concrete', 'Beton de egalizare', 'Sauberkeitsschicht', 'Béton de propreté', 'Hormigón de limpieza', 'Magrone'),
+    ('Αφαίρεση ξυλοτύπου', '', 'Formwork removal', 'Decofrare', 'Ausschalen', 'Décoffrage', 'Desencofrado', 'Disarmo casseri'),
+    ('Συντήρηση σκυροδέματος', '', 'Concrete curing', 'Tratarea betonului', 'Nachbehandlung des Betons', 'Cure du béton', 'Curado del hormigón', 'Maturazione del calcestruzzo'),
+    ('Κανάλια καλωδίων / σωληνώσεις', '', 'Cable trenches / ducts', 'Canale de cabluri / tubulaturi', 'Kabelkanäle / Leerrohre', 'Caniveaux de câbles / fourreaux', 'Canalizaciones de cables / tubos', 'Canali cavi / tubazioni'),
+    ('Εκσκαφή στο σωστό βάθος', '', 'Excavation to the correct depth', 'Săpătură la adâncimea corectă', 'Aushub auf richtige Tiefe', 'Fouille à la bonne profondeur', 'Excavación a la profundidad correcta', 'Scavo alla quota corretta'),
+    ('Διάστρωση σε στρώσεις ≤30 cm', '', 'Spreading in layers ≤30 cm', 'Așternere în straturi ≤30 cm', 'Einbau in Lagen ≤30 cm', 'Mise en œuvre en couches ≤30 cm', 'Extendido en capas ≤30 cm', 'Stesa in strati ≤30 cm'),
+    ('Συμπύκνωση – δοκιμή πλάκας / Proctor OK', '', 'Compaction – plate load test / Proctor OK', 'Compactare – încercare cu placa / Proctor OK', 'Verdichtung – Plattendruckversuch / Proctor OK', 'Compactage – essai de plaque / Proctor OK', 'Compactación – ensayo de placa / Proctor OK', 'Compattazione – prova su piastra / Proctor OK'),
+    ('Τοπογραφικός έλεγχος στάθμης', '', 'Survey level check', 'Verificare topografică a cotei', 'Höhenkontrolle (Vermessung)', 'Contrôle topographique du niveau', 'Control topográfico de cota', 'Controllo topografico della quota'),
+    ('Διαστάσεις σύμφωνα με τα σχέδια', '', 'Dimensions according to the drawings', 'Dimensiuni conform planșelor', 'Maße gemäß Plänen', 'Dimensions conformes aux plans', 'Dimensiones según planos', 'Dimensioni secondo i disegni'),
+    ('Κατακορυφότητα / ευστάθεια', '', 'Plumbness / stability', 'Verticalitate / stabilitate', 'Lotrechtheit / Standsicherheit', 'Aplomb / stabilité', 'Verticalidad / estabilidad', 'Verticalità / stabilità'),
+    ('Καθαρισμός & λάδωμα', '', 'Cleaning & oiling', 'Curățare & ungere', 'Reinigen & Schalöl', 'Nettoyage & huilage', 'Limpieza y desencofrante', 'Pulizia e disarmante'),
+    ('Διάμετροι & αποστάσεις σύμφωνα με τα σχέδια', '', 'Diameters & spacing according to the drawings', 'Diametre & distanțe conform planșelor', 'Durchmesser & Abstände gemäß Plänen', 'Diamètres & espacements conformes aux plans', 'Diámetros y separaciones según planos', 'Diametri e interassi secondo i disegni'),
+    ('Επικαλύψεις – αποστατήρες', '', 'Concrete cover – spacers', 'Acoperiri – distanțieri', 'Betondeckung – Abstandhalter', 'Enrobage – cales', 'Recubrimientos – separadores', 'Copriferro – distanziatori'),
+    ('Μήκη υπερκάλυψης', '', 'Lap lengths', 'Lungimi de suprapunere', 'Übergreifungslängen', 'Longueurs de recouvrement', 'Longitudes de solape', 'Lunghezze di sovrapposizione'),
+    ('Παραλαβή από επίβλεψη', '', 'Acceptance by supervision', 'Recepție de către dirigenție', 'Abnahme durch die Bauleitung', "Réception par la maîtrise d'œuvre", 'Recepción por la supervisión', 'Accettazione da parte della DL'),
+    ('Θέσεις αγκυρίων – τοπογραφικός έλεγχος', '', 'Anchor positions – survey check', 'Poziții buloane – verificare topografică', 'Ankerpositionen – Vermessungskontrolle', 'Positions des ancrages – contrôle topographique', 'Posiciones de anclajes – control topográfico', 'Posizioni tirafondi – controllo topografico'),
+    ('Υψόμετρα αγκυρίων', '', 'Anchor levels', 'Cote buloane', 'Ankerhöhen', 'Niveaux des ancrages', 'Cotas de anclajes', 'Quote tirafondi'),
+    ('Template / οδηγός στερεωμένος', '', 'Template / guide fixed', 'Șablon / ghidaj fixat', 'Schablone / Führung fixiert', 'Gabarit / guide fixé', 'Plantilla / guía fijada', 'Dima / guida fissata'),
+    ('Συνέχεια γείωσης & αναμονές', '', 'Earthing continuity & starter bars', 'Continuitate împământare & mustăți', 'Durchgängigkeit der Erdung & Anschlüsse', 'Continuité de terre & attentes', 'Continuidad de tierra y esperas', 'Continuità di terra e riprese'),
+    ('Δελτία αποστολής – κατηγορία σκυροδέματος', '', 'Delivery notes – concrete class', 'Avize de livrare – clasa betonului', 'Lieferscheine – Betonklasse', 'Bons de livraison – classe de béton', 'Albaranes – clase de hormigón', 'Bolle di consegna – classe del calcestruzzo'),
+    ('Δόνηση', '', 'Vibration', 'Vibrare', 'Verdichten (Rütteln)', 'Vibration', 'Vibrado', 'Vibrazione'),
+    ('Λήψη δοκιμίων', '', 'Taking test specimens', 'Prelevare probe', 'Probekörper entnehmen', "Prélèvement d'éprouvettes", 'Toma de probetas', 'Prelievo provini'),
+    ('Τελείωμα επιφάνειας', '', 'Surface finishing', 'Finisarea suprafeței', 'Oberflächenbearbeitung', 'Finition de surface', 'Acabado de superficie', 'Finitura superficiale'),
+    ('Έναρξη συντήρησης (curing)', '', 'Start of curing', 'Începerea tratării (curing)', 'Beginn der Nachbehandlung', 'Début de la cure', 'Inicio del curado', 'Inizio maturazione (curing)'),
+    ('Εξυγίανση θεμελίων', '', 'Foundation soil improvement', 'Îmbunătățirea terenului de fundare', 'Bodenaustausch unter Fundamenten', 'Substitution du sol de fondation', 'Mejora del terreno de cimentación', 'Bonifica del piano di posa'),
+    ('Έλεγχος φόρτισης πλάκας', '', 'Plate load test', 'Încercare cu placa', 'Plattendruckversuch', 'Essai de plaque', 'Ensayo de carga con placa', 'Prova di carico su piastra'),
+    ('Έλεγχος συμπύκνωσης (κώνος άμμου)', '', 'Compaction test (sand cone)', 'Verificare compactare (con de nisip)', 'Verdichtungsprüfung (Sandersatz)', 'Contrôle de compactage (cône à sable)', 'Control de compactación (cono de arena)', 'Prova di compattazione (cono di sabbia)'),
+    ('Έλεγχος οπλισμού', '', 'Reinforcement inspection', 'Verificare armătură', 'Bewehrungsabnahme', 'Contrôle des armatures', 'Inspección de armaduras', 'Controllo armature'),
+    ('Λήψη δοκιμίων σκυροδέματος', '', 'Concrete test specimens', 'Probe de beton', 'Betonprobekörper', 'Éprouvettes de béton', 'Probetas de hormigón', 'Provini di calcestruzzo'),
+    ('Φόρτιση πλάκας (Ev2)', '', 'Plate load (Ev2)', 'Încercare cu placa (Ev2)', 'Plattendruck (Ev2)', 'Essai de plaque (Ev2)', 'Carga con placa (Ev2)', 'Carico su piastra (Ev2)'),
+    ('Κώνος άμμου (συμπύκνωση)', '', 'Sand cone (compaction)', 'Con de nisip (compactare)', 'Sandersatz (Verdichtung)', 'Cône à sable (compactage)', 'Cono de arena (compactación)', 'Cono di sabbia (compattazione)'),
+    ('Έλεγχος οπλισμού (επίβλεψη)', '', 'Reinforcement inspection (supervision)', 'Verificare armătură (dirigenție)', 'Bewehrungsabnahme (Bauleitung)', "Contrôle des armatures (maîtrise d'œuvre)", 'Inspección de armaduras (supervisión)', 'Controllo armature (DL)'),
+    ('Δοκίμια σκυροδέματος', '', 'Concrete specimens', 'Probe de beton', 'Betonprobekörper', 'Éprouvettes de béton', 'Probetas de hormigón', 'Provini di calcestruzzo'),
+    ('Θέμελιο αποζεύκτη / εξοπλισμού', '', 'Disconnector / equipment foundation', 'Fundație separator / echipament', 'Fundament Trenner / Ausrüstung', 'Fondation sectionneur / équipement', 'Cimiento de seccionador / equipo', 'Fondazione sezionatore / apparecchiatura'),
+    ('Θεμέλιο αποζεύκτη / εξοπλισμού', '', 'Disconnector / equipment foundation', 'Fundație separator / echipament', 'Fundament Trenner / Ausrüstung', 'Fondation sectionneur / équipement', 'Cimiento de seccionador / equipo', 'Fondazione sezionatore / apparecchiatura'),
+    ('Ημερολογιακές ημέρες', '', 'Calendar days', 'Zile calendaristice', 'Kalendertage', 'Jours calendaires', 'Días naturales', 'Giorni di calendario'),
+    ('Χωρίς Κυριακές (Δευ–Σαβ)', '', 'Without Sundays (Mon–Sat)', 'Fără duminici (Lun–Sâm)', 'Ohne Sonntage (Mo–Sa)', 'Sans dimanches (lun–sam)', 'Sin domingos (lun–sáb)', 'Senza domeniche (lun–sab)'),
+    ('Μόνο εργάσιμες (Δευ–Παρ)', '', 'Working days only (Mon–Fri)', 'Doar zile lucrătoare (Lun–Vin)', 'Nur Werktage (Mo–Fr)', 'Jours ouvrés seulement (lun–ven)', 'Solo laborables (lun–vie)', 'Solo feriali (lun–ven)'),
+    ('Δεν ξεκίνησε', '', 'Not started', 'Neînceput', 'Nicht begonnen', 'Non commencé', 'Sin iniciar', 'Non iniziato'),
+    ('Σε εξέλιξη', '', 'In progress', 'În curs', 'In Arbeit', 'En cours', 'En curso', 'In corso'),
+    ('Ολοκληρώθηκε', '', 'Completed', 'Finalizat', 'Abgeschlossen', 'Terminé', 'Terminado', 'Completato'),
+    ('Δευ', '', 'Mon', 'Lun', 'Mo', 'lun', 'lun', 'lun'),
+    ('Τρι', '', 'Tue', 'Mar', 'Di', 'mar', 'mar', 'mar'),
+    ('Τετ', '', 'Wed', 'Mie', 'Mi', 'mer', 'mié', 'mer'),
+    ('Πεμ', '', 'Thu', 'Joi', 'Do', 'jeu', 'jue', 'gio'),
+    ('Παρ', '', 'Fri', 'Vin', 'Fr', 'ven', 'vie', 'ven'),
+    ('Σαβ', '', 'Sat', 'Sâm', 'Sa', 'sam', 'sáb', 'sab'),
+    ('Κυρ', '', 'Sun', 'Dum', 'So', 'dim', 'dom', 'dom'),
+    ('Δευ {0}', '', 'Mon {0}', 'Lun {0}', 'Mo {0}', 'lun {0}', 'lun {0}', 'lun {0}'),
+    ('Τρι {0}', '', 'Tue {0}', 'Mar {0}', 'Di {0}', 'mar {0}', 'mar {0}', 'mar {0}'),
+    ('Τετ {0}', '', 'Wed {0}', 'Mie {0}', 'Mi {0}', 'mer {0}', 'mié {0}', 'mer {0}'),
+    ('Πεμ {0}', '', 'Thu {0}', 'Joi {0}', 'Do {0}', 'jeu {0}', 'jue {0}', 'gio {0}'),
+    ('Παρ {0}', '', 'Fri {0}', 'Vin {0}', 'Fr {0}', 'ven {0}', 'vie {0}', 'ven {0}'),
+    ('Σαβ {0}', '', 'Sat {0}', 'Sâm {0}', 'Sa {0}', 'sam {0}', 'sáb {0}', 'sab {0}'),
+    ('Κυρ {0}', '', 'Sun {0}', 'Dum {0}', 'So {0}', 'dim {0}', 'dom {0}', 'dom {0}'),
+    ('{0} ημέρες με προσωπικό', '', '{0} days with personnel', '{0} zile cu personal', '{0} Tage mit Personal', '{0} jours avec personnel', '{0} días con personal', '{0} giorni con personale'),
+    ('{0} εργολάβοι', '', '{0} subcontractors', '{0} subcontractanți', '{0} Subunternehmer', '{0} sous-traitants', '{0} subcontratistas', '{0} subappaltatori'),
+    ('{0} ανθρωποημέρες', '', '{0} man-days', '{0} zile-om', '{0} Manntage', '{0} jours-homme', '{0} jornadas', '{0} giorni-uomo'),
+    ('{0} ανθρωποώρες', '', '{0} man-hours', '{0} ore-om', '{0} Mannstunden', '{0} heures-homme', '{0} horas-hombre', '{0} ore-uomo'),
+    ('Μ.Ο. {0} άτομα/ημέρα', '', 'Avg. {0} workers/day', 'Medie {0} persoane/zi', 'Ø {0} Personen/Tag', 'Moy. {0} personnes/jour', 'Media {0} personas/día', 'Media {0} persone/giorno'),
+    ('{0} εγγραφές', '', '{0} entries', '{0} înregistrări', '{0} Einträge', '{0} saisies', '{0} entradas', '{0} voci'),
+    ('σύνολο ανθρωποημερών: {0}', '', 'total man-days: {0}', 'total zile-om: {0}', 'Manntage gesamt: {0}', 'total jours-homme : {0}', 'total jornadas: {0}', 'totale giorni-uomo: {0}'),
+    ('ανθρωποώρες: {0}', '', 'man-hours: {0}', 'ore-om: {0}', 'Mannstunden: {0}', 'heures-homme : {0}', 'horas-hombre: {0}', 'ore-uomo: {0}'),
+    ('⛔ {0} διακοπές', '', '⛔ {0} stoppages', '⛔ {0} opriri', '⛔ {0} Stillstände', '⛔ {0} arrêts', '⛔ {0} paradas', '⛔ {0} fermi'),
+    ('🎌 {0} αργίες', '', '🎌 {0} holidays', '🎌 {0} sărbători', '🎌 {0} Feiertage', '🎌 {0} jours fériés', '🎌 {0} festivos', '🎌 {0} festività'),
+    ('📅 Λήξη {0} (σε {1} ημ.)', '', '📅 End {0} (in {1} d)', '📅 Sfârșit {0} (în {1} z)', '📅 Ende {0} (in {1} T)', '📅 Fin {0} (dans {1} j)', '📅 Fin {0} (en {1} d)', '📅 Fine {0} (tra {1} gg)'),
+    ('📅 Λήξη {0} (πέρασε {1} ημ.)', '', '📅 End {0} ({1} d overdue)', '📅 Sfârșit {0} (depășit cu {1} z)', '📅 Ende {0} ({1} T überschritten)', '📅 Fin {0} (dépassée de {1} j)', '📅 Fin {0} (superado en {1} d)', '📅 Fine {0} (superata di {1} gg)'),
+    ('📅 Λήξη {0} (σε {1} ημ.) → εκτίμηση {2}', '', '📅 End {0} (in {1} d) → estimate {2}', '📅 Sfârșit {0} (în {1} z) → estimare {2}', '📅 Ende {0} (in {1} T) → Prognose {2}', '📅 Fin {0} (dans {1} j) → estimation {2}', '📅 Fin {0} (en {1} d) → estimación {2}', '📅 Fine {0} (tra {1} gg) → stima {2}'),
+    ('📅 Λήξη {0} (πέρασε {1} ημ.) → εκτίμηση {2}', '', '📅 End {0} ({1} d overdue) → estimate {2}', '📅 Sfârșit {0} (depășit cu {1} z) → estimare {2}', '📅 Ende {0} ({1} T überschritten) → Prognose {2}', '📅 Fin {0} (dépassée de {1} j) → estimation {2}', '📅 Fin {0} (superado en {1} d) → estimación {2}', '📅 Fine {0} (superata di {1} gg) → stima {2}'),
+    ('🏁 Τέλος {0}', '', '🏁 Finished {0}', '🏁 Terminat {0}', '🏁 Fertig {0}', '🏁 Terminé {0}', '🏁 Terminado {0}', '🏁 Finito {0}'),
+    ('Πρόγραμμα σήμερα: {0}%', '', 'Planned today: {0}%', 'Planificat azi: {0}%', 'Soll heute: {0}%', "Prévu aujourd'hui : {0}%", 'Previsto hoy: {0}%', 'Previsto oggi: {0}%'),
+    ('⏳ Περιμένει: {0}', '', '⏳ Waiting for: {0}', '⏳ Așteaptă: {0}', '⏳ Wartet auf: {0}', '⏳ Attend : {0}', '⏳ Espera: {0}', '⏳ Attende: {0}'),
+    ('Ξεκίνησε πριν ολοκληρωθούν: {0}', '', 'Started before these finished: {0}', 'A început înainte de finalizarea: {0}', 'Begonnen, bevor fertig waren: {0}', 'Commencée avant la fin de : {0}', 'Empezó antes de terminar: {0}', 'Iniziata prima del completamento di: {0}'),
+    ('Μετά από:', '', 'After:', 'După:', 'Nach:', 'Après :', 'Después de:', 'Dopo:'),
+    ('Τέλος → Έναρξη', '', 'Finish → Start', 'Sfârșit → Început', 'Ende → Anfang', 'Fin → Début', 'Fin → Inicio', 'Fine → Inizio'),
+    ('Έναρξη → Έναρξη', '', 'Start → Start', 'Început → Început', 'Anfang → Anfang', 'Début → Début', 'Inicio → Inicio', 'Inizio → Inizio'),
+    ('Τέλος → Τέλος', '', 'Finish → Finish', 'Sfârșit → Sfârșit', 'Ende → Ende', 'Fin → Fin', 'Fin → Fin', 'Fine → Fine'),
+    ('Έναρξη → Τέλος', '', 'Start → Finish', 'Început → Sfârșit', 'Anfang → Ende', 'Début → Fin', 'Inicio → Fin', 'Inizio → Fine'),
+    ('• {0}  (Τέλος → Έναρξη)', '', '• {0}  (Finish → Start)', '• {0}  (Sfârșit → Început)', '• {0}  (Ende → Anfang)', '• {0}  (Fin → Début)', '• {0}  (Fin → Inicio)', '• {0}  (Fine → Inizio)'),
+    ('• {0}  (Έναρξη → Έναρξη)', '', '• {0}  (Start → Start)', '• {0}  (Început → Început)', '• {0}  (Anfang → Anfang)', '• {0}  (Début → Début)', '• {0}  (Inicio → Inicio)', '• {0}  (Inizio → Inizio)'),
+    ('• {0}  (Τέλος → Τέλος)', '', '• {0}  (Finish → Finish)', '• {0}  (Sfârșit → Sfârșit)', '• {0}  (Ende → Ende)', '• {0}  (Fin → Fin)', '• {0}  (Fin → Fin)', '• {0}  (Fine → Fine)'),
+    ('• {0}  (Έναρξη → Τέλος)', '', '• {0}  (Start → Finish)', '• {0}  (Început → Sfârșit)', '• {0}  (Anfang → Ende)', '• {0}  (Début → Fin)', '• {0}  (Inicio → Fin)', '• {0}  (Inizio → Fine)'),
+    ('• {0}  (Τέλος → Έναρξη, {1} ημ.)', '', '• {0}  (Finish → Start, {1} d)', '• {0}  (Sfârșit → Început, {1} z)', '• {0}  (Ende → Anfang, {1} T)', '• {0}  (Fin → Début, {1} j)', '• {0}  (Fin → Inicio, {1} d)', '• {0}  (Fine → Inizio, {1} gg)'),
+    ('• {0}  (Έναρξη → Έναρξη, {1} ημ.)', '', '• {0}  (Start → Start, {1} d)', '• {0}  (Început → Început, {1} z)', '• {0}  (Anfang → Anfang, {1} T)', '• {0}  (Début → Début, {1} j)', '• {0}  (Inicio → Inicio, {1} d)', '• {0}  (Inizio → Inizio, {1} gg)'),
+    ('• {0}  (Τέλος → Τέλος, {1} ημ.)', '', '• {0}  (Finish → Finish, {1} d)', '• {0}  (Sfârșit → Sfârșit, {1} z)', '• {0}  (Ende → Ende, {1} T)', '• {0}  (Fin → Fin, {1} j)', '• {0}  (Fin → Fin, {1} d)', '• {0}  (Fine → Fine, {1} gg)'),
+    ('• {0}  (Έναρξη → Τέλος, {1} ημ.)', '', '• {0}  (Start → Finish, {1} d)', '• {0}  (Început → Sfârșit, {1} z)', '• {0}  (Anfang → Ende, {1} T)', '• {0}  (Début → Fin, {1} j)', '• {0}  (Inicio → Fin, {1} d)', '• {0}  (Inizio → Fine, {1} gg)'),
+    ('🎌 ΑΡΓΙΑ: {0}', '', '🎌 HOLIDAY: {0}', '🎌 SĂRBĂTOARE: {0}', '🎌 FEIERTAG: {0}', '🎌 JOUR FÉRIÉ : {0}', '🎌 FESTIVO: {0}', '🎌 FESTIVO: {0}'),
+    ('😴 Ρεπό: {0}', '', '😴 Day off: {0}', '😴 Zi liberă: {0}', '😴 Ruhetag: {0}', '😴 Repos : {0}', '😴 Descanso: {0}', '😴 Riposo: {0}'),
+    ('⛔ ΔΙΑΚΟΠΗ – δεν μετράει: {0}', '', '⛔ STOPPAGE – does not count: {0}', '⛔ OPRIRE – nu se socotește: {0}', '⛔ STILLSTAND – zählt nicht: {0}', '⛔ ARRÊT – ne compte pas : {0}', '⛔ PARADA – no cuenta: {0}', '⛔ FERMO – non conta: {0}'),
+    ('Αργία (χρονοδιάγραμμα)', '', 'Holiday (schedule)', 'Sărbătoare (grafic)', 'Feiertag (Zeitplan)', 'Jour férié (planning)', 'Festivo (cronograma)', 'Festività (cronoprogramma)'),
+    ('Βροχή', '', 'Rain', 'Ploaie', 'Regen', 'Pluie', 'Lluvia', 'Pioggia'),
+    ('Παγετός', '', 'Frost', 'Îngheț', 'Frost', 'Gel', 'Helada', 'Gelo'),
+    ("<b>📋 Σήμερα:</b> <span style='color:{0}'>τίποτα ακόμα</span>", '', "<b>📋 Today:</b> <span style='color:{0}'>nothing yet</span>", "<b>📋 Azi:</b> <span style='color:{0}'>nimic încă</span>", "<b>📋 Heute:</b> <span style='color:{0}'>noch nichts</span>", "<b>📋 Aujourd'hui :</b> <span style='color:{0}'>rien pour l'instant</span>", "<b>📋 Hoy:</b> <span style='color:{0}'>nada aún</span>", "<b>📋 Oggi:</b> <span style='color:{0}'>ancora niente</span>"),
+    ('<b>📋 Σήμερα:</b> {0}', '', '<b>📋 Today:</b> {0}', '<b>📋 Azi:</b> {0}', '<b>📋 Heute:</b> {0}', "<b>📋 Aujourd'hui :</b> {0}", '<b>📋 Hoy:</b> {0}', '<b>📋 Oggi:</b> {0}'),
+    ('Σβήνει έναρξη / τέλος / πρόοδο', '', 'Clears start / finish / progress', 'Șterge început / sfârșit / progres', 'Löscht Start / Ende / Fortschritt', 'Efface début / fin / avancement', 'Borra inicio / fin / avance', 'Cancella inizio / fine / avanzamento'),
+    ('Ξεκινά σήμερα (σε ομάδα: όλες από κάτω)', '', 'Starts today (on a group: all below)', 'Începe azi (la grup: toate dedesubt)', 'Beginnt heute (bei Gruppe: alle darunter)', "Commence aujourd'hui (groupe : toutes dessous)", 'Empieza hoy (en grupo: todas debajo)', 'Inizia oggi (su gruppo: tutte sotto)'),
+    ('Τελείωσε σήμερα (σε ομάδα: όλες από κάτω)', '', 'Finished today (on a group: all below)', 'S-a terminat azi (la grup: toate dedesubt)', 'Heute fertig (bei Gruppe: alle darunter)', "Terminé aujourd'hui (groupe : toutes dessous)", 'Terminó hoy (en grupo: todas debajo)', 'Finito oggi (su gruppo: tutte sotto)'),
+    ('Ποσοστό προόδου', '', 'Progress percentage', 'Procent progres', 'Fortschritt in Prozent', "Pourcentage d'avancement", 'Porcentaje de avance', 'Percentuale di avanzamento'),
+    ('Εγγραφή ημερολογίου', '', 'Diary entry', 'Înregistrare în jurnal', 'Tagebucheintrag', 'Saisie au journal', 'Entrada de diario', 'Voce di giornale'),
+    ('✏ Διόρθωση', '', '✏ Edit', '✏ Editare', '✏ Bearbeiten', '✏ Modifier', '✏ Editar', '✏ Modifica'),
+    ('Μετονομασία / βάρος (ή διπλό κλικ)', '', 'Rename / weight (or double-click)', 'Redenumire / pondere (sau dublu-clic)', 'Umbenennen / Gewicht (oder Doppelklick)', 'Renommer / poids (ou double-clic)', 'Renombrar / peso (o doble clic)', 'Rinomina / peso (o doppio clic)'),
+    ('⬆ Ένα επίπεδο πάνω', '', '⬆ One level up', '⬆ Un nivel mai sus', '⬆ Eine Ebene höher', '⬆ Un niveau plus haut', '⬆ Un nivel arriba', '⬆ Un livello su'),
+    ('Ανεβαίνει ένα επίπεδο (π.χ. η ΦΑΣΗ Γ από μέσα στη ΦΑΣΗ Β πάει δίπλα της) – ή σύρετε με το ποντίκι', '', 'Moves up one level (e.g. PHASE C from inside PHASE B goes next to it) – or drag with the mouse', 'Urcă un nivel (ex. FAZA C din FAZA B ajunge lângă ea) – sau trageți cu mouse-ul', 'Eine Ebene höher (z. B. PHASE C aus PHASE B kommt daneben) – oder mit der Maus ziehen', "Remonte d'un niveau (p. ex. PHASE C sortie de PHASE B se place à côté) – ou glissez à la souris", 'Sube un nivel (p. ej. FASE C dentro de FASE B pasa a su lado) – o arrastre con el ratón', 'Sale di un livello (es. FASE C da dentro FASE B va accanto) – o trascina con il mouse'),
+    ('Διαγραφή υπο-εργασιών (οι εργασίες μένουν)', '', 'Delete sub-tasks (tasks remain)', 'Șterge sub-lucrările (lucrările rămân)', 'Teilarbeiten löschen (Arbeiten bleiben)', 'Supprimer les sous-tâches (les tâches restent)', 'Eliminar subtareas (las tareas quedan)', 'Elimina sotto-attività (le attività restano)'),
+    ('Η ίδια ανάλυση και σε άλλες εργασίες', '', 'The same breakdown in other tasks too', 'Aceeași defalcare și în alte lucrări', 'Dieselbe Aufgliederung auch in anderen Arbeiten', "La même décomposition dans d'autres tâches", 'El mismo desglose en otras tareas', 'La stessa suddivisione anche in altre attività'),
+    ('Πρόοδος εργασιών εργοταξίου', '', 'Site task progress', 'Progresul lucrărilor de șantier', 'Baustellen-Fortschritt', 'Avancement des travaux du chantier', 'Avance de obras', 'Avanzamento lavori di cantiere'),
+    ('έκδοση {0}', '', 'version {0}', 'versiunea {0}', 'Version {0}', 'version {0}', 'versión {0}', 'versione {0}'),
+    ('Προετοιμασία…', '', 'Preparing…', 'Pregătire…', 'Vorbereitung…', 'Préparation…', 'Preparando…', 'Preparazione…'),
+    ('Χρειάζεται σύνδεση στο internet · 1–3 λεπτά', '', 'Internet connection required · 1–3 minutes', 'Necesită conexiune la internet · 1–3 minute', 'Internetverbindung nötig · 1–3 Minuten', 'Connexion internet requise · 1–3 minutes', 'Se necesita internet · 1–3 minutos', 'Serve la connessione internet · 1–3 minuti'),
+    ('Έλεγχος εργαλείου εγκατάστασης (pip)…', '', 'Checking installer (pip)…', 'Verificare instalator (pip)…', 'Installer wird geprüft (pip)…', "Vérification de l'installateur (pip)…", 'Comprobando instalador (pip)…', 'Verifica installatore (pip)…'),
+    ('Εγκατάσταση {0}/{1}:  {2}…', '', 'Installing {0}/{1}:  {2}…', 'Instalare {0}/{1}:  {2}…', 'Installation {0}/{1}:  {2}…', 'Installation {0}/{1} :  {2}…', 'Instalando {0}/{1}:  {2}…', 'Installazione {0}/{1}:  {2}…'),
+    ('✔ Όλα έτοιμα – ξεκινάμε!', '', "✔ All set – let's go!", '✔ Totul e gata – pornim!', "✔ Alles bereit – los geht's!", "✔ Tout est prêt – c'est parti !", '✔ Todo listo – ¡vamos!', '✔ Tutto pronto – si parte!'),
+    ('Κάποια πακέτα δεν εγκαταστάθηκαν…', '', 'Some packages were not installed…', 'Unele pachete nu s-au instalat…', 'Einige Pakete wurden nicht installiert…', "Certains paquets n'ont pas été installés…", 'Algunos paquetes no se instalaron…', 'Alcuni pacchetti non sono stati installati…'),
+    ('☀ Αίθριος', '', '☀ Clear', '☀ Senin', '☀ Klar', '☀ Dégagé', '☀ Despejado', '☀ Sereno'),
+    ('🌤 Λίγα σύννεφα', '', '🌤 Few clouds', '🌤 Puțini nori', '🌤 Leicht bewölkt', '🌤 Peu nuageux', '🌤 Pocas nubes', '🌤 Poco nuvoloso'),
+    ('☁ Συννεφιά', '', '☁ Overcast', '☁ Înnorat', '☁ Bedeckt', '☁ Couvert', '☁ Nublado', '☁ Coperto'),
+    ('🌫 Ομίχλη', '', '🌫 Fog', '🌫 Ceață', '🌫 Nebel', '🌫 Brouillard', '🌫 Niebla', '🌫 Nebbia'),
+    ('🌦 Ψιχάλα', '', '🌦 Drizzle', '🌦 Burniță', '🌦 Nieselregen', '🌦 Bruine', '🌦 Llovizna', '🌦 Pioggerella'),
+    ('🌧 Βροχή', '', '🌧 Rain', '🌧 Ploaie', '🌧 Regen', '🌧 Pluie', '🌧 Lluvia', '🌧 Pioggia'),
+    ('❄ Χιόνι', '', '❄ Snow', '❄ Zăpadă', '❄ Schnee', '❄ Neige', '❄ Nieve', '❄ Neve'),
+    ('🌧 Μπόρες', '', '🌧 Showers', '🌧 Averse', '🌧 Schauer', '🌧 Averses', '🌧 Chubascos', '🌧 Rovesci'),
+    ('❄ Χιονόπτωση', '', '❄ Snowfall', '❄ Ninsoare', '❄ Schneefall', '❄ Chute de neige', '❄ Nevada', '❄ Nevicata'),
+    ('⛈ Καταιγίδα', '', '⛈ Thunderstorm', '⛈ Furtună', '⛈ Gewitter', '⛈ Orage', '⛈ Tormenta', '⛈ Temporale'),
+    ('κωδ. {0}', '', 'code {0}', 'cod {0}', 'Code {0}', 'code {0}', 'código {0}', 'codice {0}'),
+    ('Νέο έργο', '', 'New project', 'Proiect nou', 'Neues Projekt', 'Nouveau projet', 'Nuevo proyecto', 'Nuovo progetto'),
+    ('Το έργο μου', '', 'My project', 'Proiectul meu', 'Mein Projekt', 'Mon projet', 'Mi proyecto', 'Il mio progetto'),
+    ('Το αρχείο δεν είναι βάση έργου SiteLeader', '', 'The file is not a SiteLeader project database', 'Fișierul nu este o bază de date SiteLeader', 'Die Datei ist keine SiteLeader-Projektdatenbank', "Le fichier n'est pas une base de projet SiteLeader", 'El archivo no es una base de proyecto SiteLeader', 'Il file non è un database di progetto SiteLeader'),
+    ('⏰ {0}–{1} ({2} ώρ.)', '', '⏰ {0}–{1} ({2} h)', '⏰ {0}–{1} ({2} h)', '⏰ {0}–{1} ({2} Std.)', '⏰ {0}–{1} ({2} h)', '⏰ {0}–{1} ({2} h)', '⏰ {0}–{1} ({2} h)'),
+    (' · Σάβ {0}–{1}', '', ' · Sat {0}–{1}', ' · Sâm {0}–{1}', ' · Sa {0}–{1}', ' · Sam {0}–{1}', ' · Sáb {0}–{1}', ' · Sab {0}–{1}'),
+    ('άτομα', '', 'persons', 'persoane', 'Personen', 'personnes', 'personas', 'persone'),
+    ('Διακοπή', '', 'Stoppage', 'Oprire', 'Stillstand', 'Arrêt', 'Parada', 'Fermo'),
+    ('Κυριακή', '', 'Sunday', 'Duminică', 'Sonntag', 'Dimanche', 'Domingo', 'Domenica'),
+    ('Σαββατοκύριακο', '', 'Weekend', 'Weekend', 'Wochenende', 'Week-end', 'Fin de semana', 'Fine settimana'),
+    ('Η «{0}» είναι ήδη σε εξέλιξη', '', '"{0}" is already in progress', '„{0}” este deja în curs', '„{0}“ läuft bereits', '« {0} » est déjà en cours', '«{0}» ya está en curso', '«{0}» è già in corso'),
+    ('▶ Έναρξη', '', '▶ Start', '▶ Început', '▶ Start', '▶ Début', '▶ Inicio', '▶ Inizio'),
+    ('▶ Ξεκίνησε: {0}', '', '▶ Started: {0}', '▶ Început: {0}', '▶ Begonnen: {0}', '▶ Commencé : {0}', '▶ Iniciado: {0}', '▶ Iniziato: {0}'),
+    ('Η «{0}» έχει ήδη ολοκληρωθεί', '', '"{0}" is already completed', '„{0}” este deja finalizată', '„{0}“ ist bereits abgeschlossen', '« {0} » est déjà terminée', '«{0}» ya está terminada', '«{0}» è già completata'),
+    ('Ολοκλήρωση', '', 'Completion', 'Finalizare', 'Abschluss', 'Achèvement', 'Finalización', 'Completamento'),
+    ('✔ Ολοκλήρωση', '', '✔ Completion', '✔ Finalizare', '✔ Abschluss', '✔ Achèvement', '✔ Finalización', '✔ Completamento'),
+    ('✔ Ολοκληρώθηκε: {0}', '', '✔ Completed: {0}', '✔ Finalizat: {0}', '✔ Abgeschlossen: {0}', '✔ Terminé : {0}', '✔ Terminado: {0}', '✔ Completato: {0}'),
+    ('Όλες οι εργασίες του θεμελίου έχουν ολοκληρωθεί 🎉', '', 'All tasks of the foundation are completed 🎉', 'Toate lucrările fundației sunt finalizate 🎉', 'Alle Arbeiten des Fundaments sind abgeschlossen 🎉', 'Toutes les tâches de la fondation sont terminées 🎉', 'Todas las tareas del cimiento están terminadas 🎉', 'Tutte le attività della fondazione sono completate 🎉'),
+    ('✔ {0} – το θεμέλιο ολοκληρώθηκε 🎉', '', '✔ {0} – foundation completed 🎉', '✔ {0} – fundație finalizată 🎉', '✔ {0} – Fundament abgeschlossen 🎉', '✔ {0} – fondation terminée 🎉', '✔ {0} – cimiento terminado 🎉', '✔ {0} – fondazione completata 🎉'),
+    ('Η εργασία δεν βρέθηκε (ίσως διαγράφηκε)', '', 'Task not found (maybe deleted)', 'Lucrarea nu a fost găsită (poate ștearsă)', 'Arbeit nicht gefunden (evtl. gelöscht)', 'Tâche introuvable (peut-être supprimée)', 'Tarea no encontrada (quizás eliminada)', 'Attività non trovata (forse eliminata)'),
+    ('↶ Αναίρεση: {0}', '', '↶ Undo: {0}', '↶ Anulare: {0}', '↶ Rückgängig: {0}', '↶ Annuler : {0}', '↶ Deshacer: {0}', '↶ Annulla: {0}'),
+    ('↶ Ξανά σε εξέλιξη: {0}', '', '↶ In progress again: {0}', '↶ Din nou în curs: {0}', '↶ Wieder in Arbeit: {0}', '↶ De nouveau en cours : {0}', '↶ De nuevo en curso: {0}', '↶ Di nuovo in corso: {0}'),
+    ('↶ Αναίρεση έναρξης: {0}', '', '↶ Start undone: {0}', '↶ Început anulat: {0}', '↶ Start rückgängig: {0}', '↶ Début annulé : {0}', '↶ Inicio deshecho: {0}', '↶ Inizio annullato: {0}'),
+    ('Λάθος σημείο ελέγχου', '', 'Wrong checkpoint', 'Punct de control greșit', 'Falscher Prüfpunkt', 'Point de contrôle erroné', 'Punto de control erróneo', 'Punto di controllo errato'),
+    ('υπάρχει ήδη', '', 'already exists', 'există deja', 'existiert bereits', 'existe déjà', 'ya existe', 'esiste già'),
+    ('Γράφτηκε – αλλά δεν κλείνει: ', '', 'Logged – but cannot close: ', 'Înregistrat – dar nu se poate închide: ', 'Eingetragen – kann aber nicht schließen: ', 'Enregistré – mais ne peut pas se clôturer : ', 'Registrado – pero no se puede cerrar: ', 'Registrato – ma non si può chiudere:'),
+    ('📓 Γράφτηκε στο ημερολόγιο', '', '📓 Written to the diary', '📓 Scris în jurnal', '📓 Ins Tagebuch eingetragen', '📓 Inscrit au journal', '📓 Anotado en el diario', '📓 Scritto nel giornale'),
+    ('Το έργο δεν βρέθηκε', '', 'Project not found', 'Proiectul nu a fost găsit', 'Projekt nicht gefunden', 'Projet introuvable', 'Proyecto no encontrado', 'Progetto non trovato'),
+    ('Διαγράφηκε', '', 'Deleted', 'Șters', 'Gelöscht', 'Supprimé', 'Eliminado', 'Eliminato'),
+    ('δεν υπήρχε', '', 'did not exist', 'nu exista', 'existierte nicht', "n'existait pas", 'no existía', 'non esisteva'),
+    ('⛔ Ημέρα διακοπής {0}', '', '⛔ Stoppage day {0}', '⛔ Zi de oprire {0}', '⛔ Stillstandstag {0}', "⛔ Jour d'arrêt {0}", '⛔ Día de parada {0}', '⛔ Giorno di fermo {0}'),
+    ('Αφαιρέθηκε', '', 'Removed', 'Eliminat', 'Entfernt', 'Retiré', 'Quitado', 'Rimosso'),
+    ('Άγνωστη ενέργεια: {0}', '', 'Unknown action: {0}', 'Acțiune necunoscută: {0}', 'Unbekannte Aktion: {0}', 'Action inconnue : {0}', 'Acción desconocida: {0}', 'Azione sconosciuta: {0}'),
+    ('ήδη εφαρμόστηκε', '', 'already applied', 'deja aplicat', 'bereits angewendet', 'déjà appliqué', 'ya aplicado', 'già applicato'),
+    ('σφάλμα: {0}', '', 'error: {0}', 'eroare: {0}', 'Fehler: {0}', 'erreur : {0}', 'error: {0}', 'errore: {0}'),
+    ('Η εργασία δεν βρέθηκε', '', 'Task not found', 'Lucrarea nu a fost găsită', 'Arbeit nicht gefunden', 'Tâche introuvable', 'Tarea no encontrada', 'Attività non trovata'),
+    ('Λάθος PIN', '', 'Wrong PIN', 'PIN greșit', 'Falsche PIN', 'PIN erroné', 'PIN incorrecto', 'PIN errato'),
+    ('χωρίς δεδομένα', '', 'no data', 'fără date', 'keine Daten', 'aucune donnée', 'sin datos', 'nessun dato'),
+    ('κενή φωτογραφία', '', 'empty photo', 'fotografie goală', 'leeres Foto', 'photo vide', 'foto vacía', 'foto vuota'),
+    ('🔴 Καθυστέρηση {0} ημ.', '', '🔴 Delay {0} d', '🔴 Întârziere {0} z', '🔴 Verzug {0} T', '🔴 Retard {0} j', '🔴 Retraso {0} d', '🔴 Ritardo {0} gg'),
+    ('🟢 Εντός προγράμματος', '', '🟢 On schedule', '🟢 În grafic', '🟢 Im Zeitplan', '🟢 Dans les délais', '🟢 En plazo', '🟢 In linea con il programma'),
+    ('✔ Ολοκληρώθηκε', '', '✔ Completed', '✔ Finalizat', '✔ Abgeschlossen', '✔ Terminé', '✔ Terminado', '✔ Completato'),
+    ('ορίστηκε', '', 'set', 'setat', 'festgelegt', 'défini', 'definido', 'impostato'),
+    ('χωρίς PIN', '', 'no PIN', 'fără PIN', 'ohne PIN', 'sans PIN', 'sin PIN', 'senza PIN'),
+    ('{0} v{1} · δεδομένα: {2} · βάσεις έργων: {3}', '', '{0} v{1} · data: {2} · project databases: {3}', '{0} v{1} · date: {2} · baze proiecte: {3}', '{0} v{1} · Daten: {2} · Projektdatenbanken: {3}', '{0} v{1} · données : {2} · bases de projets : {3}', '{0} v{1} · datos: {2} · bases de proyectos: {3}', '{0} v{1} · dati: {2} · database progetti: {3}'),
+    ('  ✔ {0}: {1}% · {2} εργασίες · {3} θεμέλια · {4} εγγραφές', '', '  ✔ {0}: {1}% · {2} tasks · {3} foundations · {4} entries', '  ✔ {0}: {1}% · {2} lucrări · {3} fundații · {4} înregistrări', '  ✔ {0}: {1}% · {2} Arbeiten · {3} Fundamente · {4} Einträge', '  ✔ {0} : {1}% · {2} tâches · {3} fondations · {4} saisies', '  ✔ {0}: {1}% · {2} tareas · {3} cimientos · {4} entradas', '  ✔ {0}: {1}% · {2} attività · {3} fondazioni · {4} voci'),
+    ('ναι', '', 'yes', 'da', 'ja', 'oui', 'sí', 'sì'),
+    ('όχι', '', 'no', 'nu', 'nein', 'non', 'no', 'no'),
+    ('Δεν υπάρχουν δεδομένα ακόμα', '', 'No data yet', 'Încă nu există date', 'Noch keine Daten', 'Pas encore de données', 'Aún no hay datos', 'Ancora nessun dato'),
+    ('Σελίδα {0}', '', 'Page {0}', 'Pagina {0}', 'Seite {0}', 'Page {0}', 'Página {0}', 'Pagina {0}'),
+    ('  ·  ολοκληρώθηκε {0}', '', '  ·  completed {0}', '  ·  finalizat {0}', '  ·  abgeschlossen {0}', '  ·  terminé {0}', '  ·  terminado {0}', '  ·  completato {0}'),
+    ('  ·  εκτίμηση λήξης {0} (+{1} ημ.)', '', '  ·  estimated finish {0} (+{1} d)', '  ·  finalizare estimată {0} (+{1} z)', '  ·  voraussichtliches Ende {0} (+{1} T)', '  ·  fin estimée {0} (+{1} j)', '  ·  fin estimado {0} (+{1} d)', '  ·  fine stimata {0} (+{1} gg)'),
+    ('Χρονοδιάγραμμα', '', 'Schedule', 'Grafic', 'Zeitplan', 'Planning', 'Cronograma', 'Cronoprogramma'),
+    ('Πηγή χρονοδιαγράμματος', '', 'Schedule source', 'Sursa graficului', 'Quelle des Zeitplans', 'Source du planning', 'Origen del cronograma', 'Origine del cronoprogramma'),
+    ('Θεμέλιο', '', 'Foundation', 'Fundație', 'Fundament', 'Fondation', 'Cimiento', 'Fondazione'),
+    ('Εργασία', '', 'Task', 'Lucrare', 'Arbeit', 'Tâche', 'Tarea', 'Attività'),
+    ('Κατηγορία', '', 'Category', 'Categorie', 'Kategorie', 'Catégorie', 'Categoría', 'Categoria'),
+    ('Βαρύτητα', '', 'Weight', 'Pondere', 'Gewichtung', 'Poids', 'Peso', 'Peso'),
+    ('Μονάδα', '', 'Unit', 'Unitate', 'Einheit', 'Unité', 'Unidad', 'Unità'),
+    ('Ποσότητα', '', 'Quantity', 'Cantitate', 'Menge', 'Quantité', 'Cantidad', 'Quantità'),
+    ('Προγρ. Έναρξη', '', 'Plan start', 'Început planificat', 'Plan-Start', 'Début prévu', 'Inicio previsto', 'Inizio previsto'),
+    ('Προγρ. Λήξη', '', 'Plan finish', 'Sfârșit planificat', 'Plan-Ende', 'Fin prévue', 'Fin prevista', 'Fine prevista'),
+    ('Έναρξη', '', 'Start', 'Început', 'Start', 'Début', 'Inicio', 'Inizio'),
+    ('Λήξη', '', 'Finish', 'Sfârșit', 'Ende', 'Fin', 'Fin', 'Fine'),
+    ('Πρόοδος %', '', 'Progress %', 'Progres %', 'Fortschritt %', 'Avancement %', 'Avance %', 'Avanzamento %'),
+    ('Χρονοδιάγραμμα (', 'f', 'Schedule (', 'Grafic (', 'Zeitplan (', 'Planning (', 'Cronograma (', 'Cronoprogramma ('),
+    (');;MS Project (*.mpp *.xml *.mpx);;Όλα τα αρχεία (*.*)', 'f', ');;MS Project (*.mpp *.xml *.mpx);;All files (*.*)', ');;MS Project (*.mpp *.xml *.mpx);;Toate fișierele (*.*)', ');;MS Project (*.mpp *.xml *.mpx);;Alle Dateien (*.*)', ');;MS Project (*.mpp *.xml *.mpx);;Tous les fichiers (*.*)', ');;MS Project (*.mpp *.xml *.mpx);;Todos los archivos (*.*)', ');;MS Project (*.mpp *.xml *.mpx);;Tutti i file (*.*)'),
+    ('Κατέβασμα Java… {0}', '', 'Downloading Java… {0}', 'Descărcare Java… {0}', 'Java wird heruntergeladen… {0}', 'Téléchargement de Java… {0}', 'Descargando Java… {0}', 'Download di Java… {0}'),
+    ('Αποσυμπίεση Java…', '', 'Unpacking Java…', 'Dezarhivare Java…', 'Java wird entpackt…', 'Décompression de Java…', 'Descomprimiendo Java…', 'Decompressione di Java…'),
+    ('Δεν κατέβηκε το Java ({0}). Ελέγξτε τη σύνδεση internet.', '', 'Java was not downloaded ({0}). Check your internet connection.', 'Java nu s-a descărcat ({0}). Verificați internetul.', 'Java wurde nicht geladen ({0}). Internetverbindung prüfen.', "Java n'a pas été téléchargé ({0}). Vérifiez la connexion internet.", 'Java no se descargó ({0}). Compruebe internet.', 'Java non è stato scaricato ({0}). Controlla la connessione.'),
+    ('Εγκατάσταση αναγνώστη MS Project (μία φορά, 1–2 λεπτά)…', '', 'Installing MS Project reader (once, 1–2 minutes)…', 'Instalare cititor MS Project (o dată, 1–2 minute)…', 'MS-Project-Leser wird installiert (einmalig, 1–2 Min.)…', 'Installation du lecteur MS Project (une fois, 1–2 min)…', 'Instalando lector de MS Project (una vez, 1–2 min)…', 'Installazione lettore MS Project (una volta, 1–2 min)…'),
+    ('Δεν εγκαταστάθηκε το πακέτο «mpxj». Χρειάζεται internet.', '', 'The "mpxj" package was not installed. Internet is required.', 'Pachetul „mpxj” nu s-a instalat. Necesită internet.', 'Paket „mpxj“ nicht installiert. Internet nötig.', "Le paquet « mpxj » n'a pas été installé. Internet requis.", 'El paquete «mpxj» no se instaló. Se necesita internet.', 'Il pacchetto «mpxj» non è stato installato. Serve internet.'),
+    ('Κατέβασμα Java (μία φορά, ~45 MB)…', '', 'Downloading Java (once, ~45 MB)…', 'Descărcare Java (o dată, ~45 MB)…', 'Java wird geladen (einmalig, ~45 MB)…', 'Téléchargement de Java (une fois, ~45 Mo)…', 'Descargando Java (una vez, ~45 MB)…', 'Download di Java (una volta, ~45 MB)…'),
+    ('Ανάγνωση χρονοδιαγράμματος…', '', 'Reading schedule…', 'Citire grafic…', 'Zeitplan wird gelesen…', 'Lecture du planning…', 'Leyendo cronograma…', 'Lettura del cronoprogramma…'),
+    ('Η μορφή του αρχείου δεν αναγνωρίστηκε.', '', 'File format not recognised.', 'Formatul fișierului nu a fost recunoscut.', 'Dateiformat nicht erkannt.', 'Format de fichier non reconnu.', 'Formato de archivo no reconocido.', 'Formato del file non riconosciuto.'),
+    ('Δεν υπάρχουν εργασίες για εκτύπωση', '', 'No tasks to print', 'Nicio lucrare de tipărit', 'Keine Arbeiten zum Drucken', 'Aucune tâche à imprimer', 'No hay tareas para imprimir', 'Nessuna attività da stampare'),
+    ('Έναρξη – Λήξη', '', 'Start – Finish', 'Început – Sfârșit', 'Start – Ende', 'Début – Fin', 'Inicio – Fin', 'Inizio – Fine'),
+    ('Διάρκ.', '', 'Dur.', 'Durată', 'Dauer', 'Durée', 'Dur.', 'Durata'),
+    ('Γενικά', '', 'General', 'General', 'Allgemein', 'Général', 'General', 'Generale'),
+    ('Δεν βρέθηκαν εργασίες με ημερομηνίες στο χρονοδιάγραμμα.', '', 'No dated tasks were found in the schedule.', 'Nu s-au găsit lucrări cu date în grafic.', 'Keine Arbeiten mit Datum im Zeitplan gefunden.', 'Aucune tâche datée trouvée dans le planning.', 'No se encontraron tareas con fechas en el cronograma.', 'Nessuna attività con date nel cronoprogramma.'),
+    (');;Όλα τα αρχεία (*.*)', '', ');;All files (*.*)', ');;Toate fișierele (*.*)', ');;Alle Dateien (*.*)', ');;Tous les fichiers (*.*)', ');;Todos los archivos (*.*)', ');;Tutti i file (*.*)'),
+    ('Όλες οι εικόνες (', '', 'All images (', 'Toate imaginile (', 'Alle Bilder (', 'Toutes les images (', 'Todas las imágenes (', 'Tutte le immagini ('),
+    ('Μη έγκυρο SVG', '', 'Invalid SVG', 'SVG invalid', 'Ungültiges SVG', 'SVG invalide', 'SVG no válido', 'SVG non valido'),
+    ('Η εικόνα δεν αναγνωρίζεται', '', 'Image not recognised', 'Imagine nerecunoscută', 'Bild nicht erkannt', 'Image non reconnue', 'Imagen no reconocida', 'Immagine non riconosciuta'),
+    ('γράψτε π.χ. «Πτολ» και διαλέξτε από τη λίστα', '', 'type e.g. "Lond" and pick from the list', 'scrieți de ex. „Buc” și alegeți din listă', 'z. B. „Berl“ tippen und aus der Liste wählen', 'tapez p. ex. « Lyo » et choisissez dans la liste', 'escriba p. ej. «Mad» y elija de la lista', "scrivi ad es. «Mil» e scegli dall'elenco"),
+    ('Αποθήκευση', '', 'Save', 'Salvare', 'Speichern', 'Enregistrer', 'Guardar', 'Salva'),
+    ('Άκυρο', '', 'Cancel', 'Anulare', 'Abbrechen', 'Annuler', 'Cancelar', 'Annulla'),
+    (' (μόνο ανάγνωση)', '', ' (read only)', ' (doar citire)', ' (nur lesen)', ' (lecture seule)', ' (solo lectura)', ' (sola lettura)'),
+    ('Θεμέλιο / ζώνη:', '', 'Foundation / zone:', 'Fundație / zonă:', 'Fundament / Zone:', 'Fondation / zone :', 'Cimiento / zona:', 'Fondazione / zona:'),
+    ('Εργασία:', '', 'Task:', 'Lucrare:', 'Arbeit:', 'Tâche :', 'Tarea:', 'Attività:'),
+    ('Κατηγορία:', '', 'Category:', 'Categorie:', 'Kategorie:', 'Catégorie :', 'Categoría:', 'Categoria:'),
+    ('1 = μικρή σημασία … 10 = πολύ μεγάλη σημασία στο σύνολο', '', '1 = low importance … 10 = very high importance overall', '1 = importanță mică … 10 = foarte mare în total', '1 = geringe … 10 = sehr hohe Bedeutung insgesamt', '1 = faible importance … 10 = très grande importance', '1 = poca importancia … 10 = muy grande en el total', '1 = poca importanza … 10 = molto grande sul totale'),
+    ('Βαρύτητα (1–10):', '', 'Weight (1–10):', 'Pondere (1–10):', 'Gewichtung (1–10):', 'Poids (1–10) :', 'Peso (1–10):', 'Peso (1–10):'),
+    ('— Όχι —', '', '— No —', '— Nu —', '— Nein —', '— Non —', '— No —', '— No —'),
+    ('Ποιοτικός έλεγχος:', '', 'Quality check:', 'Control de calitate:', 'Qualitätsprüfung:', 'Contrôle qualité :', 'Control de calidad:', 'Controllo qualità:'),
+    ('Ξεκίνησε στις:', '', 'Started on:', 'Început la:', 'Begonnen am:', 'Commencé le :', 'Iniciado el:', 'Iniziato il:'),
+    ('Έναρξη:', '', 'Start:', 'Început:', 'Start:', 'Début :', 'Inicio:', 'Inizio:'),
+    ('Ολοκληρώθηκε στις:', '', 'Completed on:', 'Finalizat la:', 'Abgeschlossen am:', 'Terminé le :', 'Terminado el:', 'Completato il:'),
+    ('Λήξη:', '', 'Finish:', 'Sfârșit:', 'Ende:', 'Fin :', 'Fin:', 'Fine:'),
+    ('Πρόοδος:', '', 'Progress:', 'Progres:', 'Fortschritt:', 'Avancement :', 'Avance:', 'Avanzamento:'),
+    ('Διάρκεια:', '', 'Duration:', 'Durată:', 'Dauer:', 'Durée :', 'Duración:', 'Durata:'),
+    ('Σημειώσεις:', '', 'Notes:', 'Note:', 'Notizen:', 'Notes :', 'Notas:', 'Note:'),
+    ('τεμ.', '', 'pcs', 'buc.', 'Stk.', 'pcs', 'uds.', 'pz.'),
+    ('Μονάδα μέτρησης:', '', 'Unit of measure:', 'Unitate de măsură:', 'Maßeinheit:', 'Unité de mesure :', 'Unidad de medida:', 'Unità di misura:'),
+    ('— (χωρίς ποσότητα)', '', '— (no quantity)', '— (fără cantitate)', '— (ohne Menge)', '— (sans quantité)', '— (sin cantidad)', '— (senza quantità)'),
+    ('Συνολική ποσότητα:', '', 'Total quantity:', 'Cantitate totală:', 'Gesamtmenge:', 'Quantité totale :', 'Cantidad total:', 'Quantità totale:'),
+    ('Εκτελεσμένη (από ημερολόγιο): {0}', '', 'Executed (from diary): {0}', 'Executat (din jurnal): {0}', 'Ausgeführt (aus Tagebuch): {0}', 'Exécuté (journal) : {0}', 'Ejecutado (del diario): {0}', 'Eseguito (dal giornale): {0}'),
+    ('Έχει πρόγραμμα', '', 'Has a schedule', 'Are grafic', 'Hat Zeitplan', 'A un planning', 'Tiene cronograma', 'Ha un programma'),
+    ('Προγρ. έναρξη:', '', 'Plan start:', 'Început planificat:', 'Plan-Start:', 'Début prévu :', 'Inicio previsto:', 'Inizio previsto:'),
+    (' ημέρες', '', ' days', ' zile', ' Tage', ' jours', ' días', ' giorni'),
+    ('Προγρ. διάρκεια:', '', 'Plan duration:', 'Durată planificată:', 'Plan-Dauer:', 'Durée prévue :', 'Duración prevista:', 'Durata prevista:'),
+    ('Προγρ. λήξη:', '', 'Plan finish:', 'Sfârșit planificat:', 'Plan-Ende:', 'Fin prévue :', 'Fin prevista:', 'Fine prevista:'),
+    ('Ποσότητα && Πρόγραμμα', '', 'Quantity && schedule', 'Cantitate && grafic', 'Menge && Zeitplan', 'Quantité && planning', 'Cantidad && cronograma', 'Quantità && programma'),
+    ('Εμφάνιση εργασιών από όλα τα θεμέλια', '', 'Show tasks of all foundations', 'Arată lucrările tuturor fundațiilor', 'Arbeiten aller Fundamente zeigen', 'Afficher les tâches de toutes les fondations', 'Mostrar tareas de todos los cimientos', 'Mostra le attività di tutte le fondazioni'),
+    ('🔗 Σύνδεση με την επιλεγμένη:', '', '🔗 Link with the selected one:', '🔗 Legătură cu cea selectată:', '🔗 Verknüpfung mit der gewählten:', '🔗 Lien avec la tâche choisie :', '🔗 Vínculo con la seleccionada:', '🔗 Collegamento con quella scelta:'),
+    (' εργάσιμες', '', ' working days', ' zile lucrătoare', ' Arbeitstage', ' jours ouvrés', ' días laborables', ' giorni lavorativi'),
+    ('Καθυστέρηση (ή επικάλυψη με αρνητικό) σε εργάσιμες ημέρες', '', 'Lag (or overlap if negative) in working days', 'Decalaj (sau suprapunere dacă e negativ) în zile lucrătoare', 'Verzögerung (negativ = Überlappung) in Arbeitstagen', 'Décalage (négatif = chevauchement) en jours ouvrés', 'Desfase (negativo = solape) en días laborables', 'Ritardo (negativo = sovrapposizione) in giorni lavorativi'),
+    ('Εξαρτήσεις', '', 'Dependencies', 'Dependențe', 'Abhängigkeiten', 'Dépendances', 'Dependencias', 'Dipendenze'),
+    ('Νέο σημείο ελέγχου…', '', 'New checkpoint…', 'Punct de control nou…', 'Neuer Prüfpunkt…', 'Nouveau point de contrôle…', 'Nuevo punto de control…', 'Nuovo punto di controllo…'),
+    ('✔ Όλα', '', '✔ All', '✔ Toate', '✔ Alle', '✔ Tous', '✔ Todos', '✔ Tutti'),
+    ('Λίστα ελέγχου', '', 'Checklist', 'Listă de verificare', 'Checkliste', 'Liste de contrôle', 'Lista de control', 'Lista di controllo'),
+    ('📷 Προσθήκη φωτογραφιών', '', '📷 Add photos', '📷 Adaugă fotografii', '📷 Fotos hinzufügen', '📷 Ajouter des photos', '📷 Añadir fotos', '📷 Aggiungi foto'),
+    ('✏️ Λεζάντα', '', '✏️ Caption', '✏️ Legendă', '✏️ Bildtext', '✏️ Légende', '✏️ Pie de foto', '✏️ Didascalia'),
+    ('🔍 Άνοιγμα', '', '🔍 Open', '🔍 Deschide', '🔍 Öffnen', '🔍 Ouvrir', '🔍 Abrir', '🔍 Apri'),
+    ('Φωτογραφίες', '', 'Photos', 'Fotografii', 'Fotos', 'Photos', 'Fotos', 'Foto'),
+    (' {0} ημ.', '', ' {0} d', ' {0} z', ' {0} T', ' {0} j', ' {0} d', ' {0} gg'),
+    ('Λεζάντα', '', 'Caption', 'Legendă', 'Bildtext', 'Légende', 'Pie de foto', 'Didascalia'),
+    ('Λεζάντα φωτογραφίας:', '', 'Photo caption:', 'Legenda fotografiei:', 'Bildtext:', 'Légende de la photo :', 'Pie de foto:', 'Didascalia della foto:'),
+    ('Φωτογραφία', '', 'Photo', 'Fotografie', 'Foto', 'Photo', 'Foto', 'Foto'),
+    ('Αφαίρεση της φωτογραφίας από την εργασία;', '', 'Remove the photo from the task?', 'Eliminați fotografia din lucrare?', 'Foto aus der Arbeit entfernen?', 'Retirer la photo de la tâche ?', '¿Quitar la foto de la tarea?', "Rimuovere la foto dall'attività?"),
+    ('Η πρόοδος βγαίνει αυτόματα από την 🧩 ανάλυση της εργασίας', '', "Progress comes automatically from the task's 🧩 breakdown", 'Progresul vine automat din 🧩 defalcarea lucrării', 'Fortschritt kommt automatisch aus der 🧩 Aufgliederung', "L'avancement vient automatiquement de la 🧩 décomposition", 'El avance sale automáticamente del 🧩 desglose', "L'avanzamento deriva automaticamente dalla 🧩 suddivisione"),
+    ('100% (ολοκληρώθηκε)', '', '100% (completed)', '100% (finalizat)', '100% (abgeschlossen)', '100% (terminé)', '100% (terminado)', '100% (completato)'),
+    ('0% (δεν ξεκίνησε)', '', '0% (not started)', '0% (neînceput)', '0% (nicht begonnen)', '0% (pas commencé)', '0% (sin empezar)', '0% (non iniziato)'),
+    ('{0}% (από ποσότητες)', '', '{0}% (from quantities)', '{0}% (din cantități)', '{0}% (aus Mengen)', '{0}% (selon quantités)', '{0}% (por cantidades)', '{0}% (dalle quantità)'),
+    ('{0} ημέρες', '', '{0} days', '{0} zile', '{0} Tage', '{0} jours', '{0} días', '{0} giorni'),
+    (' (μέχρι σήμερα)', '', ' (until today)', ' (până azi)', ' (bis heute)', " (jusqu'à aujourd'hui)", ' (hasta hoy)', ' (fino a oggi)'),
+    ('Γράψτε ή διαλέξτε όνομα εργασίας.', '', 'Type or pick a task name.', 'Scrieți sau alegeți numele lucrării.', 'Arbeitsnamen eingeben oder wählen.', 'Saisissez ou choisissez un nom de tâche.', 'Escriba o elija el nombre de la tarea.', "Scrivi o scegli il nome dell'attività."),
+    ('Ημερομηνίες', '', 'Dates', 'Date', 'Daten', 'Dates', 'Fechas', 'Date'),
+    ('Η λήξη δεν μπορεί να είναι πριν την έναρξη.', '', 'Finish cannot be before start.', 'Sfârșitul nu poate fi înainte de început.', 'Ende darf nicht vor dem Start liegen.', 'La fin ne peut pas précéder le début.', 'El fin no puede ser anterior al inicio.', "La fine non può precedere l'inizio."),
+    ('⚙ Στοιχεία έργου', '', '⚙ Project details', '⚙ Detalii proiect', '⚙ Projektdaten', '⚙ Détails du projet', '⚙ Datos del proyecto', '⚙ Dati del progetto'),
+    ('<h2>⚙ Στοιχεία έργου</h2>', '', '<h2>⚙ Project details</h2>', '<h2>⚙ Detalii proiect</h2>', '<h2>⚙ Projektdaten</h2>', '<h2>⚙ Détails du projet</h2>', '<h2>⚙ Datos del proyecto</h2>', '<h2>⚙ Dati del progetto</h2>'),
+    ('π.χ. ΚΑΤΑΣΚΕΥΗ ΥΠΟΓΕΙΩΝ ΒΑΣΕΩΝ ΑΠΟ ΟΠΛΙΣΜΕΝΟ ΣΚΥΡΟΔΕΜΑ …', '', 'e.g. CONSTRUCTION OF REINFORCED CONCRETE FOUNDATIONS …', 'ex. EXECUȚIE FUNDAȚII DIN BETON ARMAT …', 'z. B. BAU VON STAHLBETONFUNDAMENTEN …', 'p. ex. RÉALISATION DE FONDATIONS EN BÉTON ARMÉ …', 'p. ej. CONSTRUCCIÓN DE CIMIENTOS DE HORMIGÓN ARMADO …', 'es. COSTRUZIONE DI FONDAZIONI IN CEMENTO ARMATO …'),
+    ('Όνομα έργου *:', '', 'Project name *:', 'Nume proiect *:', 'Projektname *:', 'Nom du projet * :', 'Nombre del proyecto *:', 'Nome progetto *:'),
+    ('📍 Τοποθεσία:', '', '📍 Location:', '📍 Locație:', '📍 Ort:', '📍 Lieu :', '📍 Ubicación:', '📍 Località:'),
+    ('αυτόματα', '', 'automatic', 'automat', 'automatisch', 'automatique', 'automático', 'automatico'),
+    ('Πλ.', '', 'Lat.', 'Lat.', 'Br.', 'Lat.', 'Lat.', 'Lat.'),
+    ('Μήκ.', '', 'Lon.', 'Long.', 'L.', 'Long.', 'Long.', 'Long.'),
+    ('Συντεταγμένες:', '', 'Coordinates:', 'Coordonate:', 'Koordinaten:', 'Coordonnées :', 'Coordenadas:', 'Coordinate:'),
+    ('Υπεύθυνος:', '', 'Responsible:', 'Responsabil:', 'Verantwortlich:', 'Responsable :', 'Responsable:', 'Responsabile:'),
+    ('Μέτρηση ημερών:', '', 'Day counting:', 'Numărare zile:', 'Tageszählung:', 'Décompte des jours :', 'Cómputo de días:', 'Conteggio giorni:'),
+    (' λεπτά διάλειμμα', '', ' min break', ' min pauză', ' Min. Pause', ' min de pause', ' min de pausa', ' min di pausa'),
+    ('έως', '', 'to', 'până la', 'bis', 'à', 'a', 'a'),
+    ('⏰ Ωράριο εργασίας:', '', '⏰ Working hours:', '⏰ Program de lucru:', '⏰ Arbeitszeit:', '⏰ Horaires de travail :', '⏰ Horario de trabajo:', '⏰ Orario di lavoro:'),
+    ('Διαφορετικό ωράριο το Σάββατο:', '', 'Different hours on Saturday:', 'Alt program sâmbăta:', 'Andere Zeiten am Samstag:', 'Horaires différents le samedi :', 'Horario distinto el sábado:', 'Orario diverso il sabato:'),
+    ('⚖ Αυτόματη βαρύτητα από τη διάρκεια', '', '⚖ Automatic weight from duration', '⚖ Pondere automată din durată', '⚖ Automatische Gewichtung nach Dauer', '⚖ Poids automatique selon la durée', '⚖ Peso automático según duración', '⚖ Peso automatico dalla durata'),
+    ('Χρονοδιάγραμμα:', '', 'Schedule:', 'Grafic:', 'Zeitplan:', 'Planning :', 'Cronograma:', 'Cronoprogramma:'),
+    ('Βροχή ≥', '', 'Rain ≥', 'Ploaie ≥', 'Regen ≥', 'Pluie ≥', 'Lluvia ≥', 'Pioggia ≥'),
+    ('  ή ελάχιστη ≤', '', '  or minimum ≤', '  sau minimă ≤', '  oder Minimum ≤', '  ou minimum ≤', '  o mínima ≤', '  o minima ≤'),
+    ('Πρόταση διακοπής:', '', 'Stoppage suggestion:', 'Sugestie oprire:', 'Stillstand-Vorschlag:', "Suggestion d'arrêt :", 'Sugerencia de parada:', 'Suggerimento fermo:'),
+    ('🖼 Επιλογή λογοτύπου…', '', '🖼 Choose logo…', '🖼 Alegeți sigla…', '🖼 Logo wählen…', '🖼 Choisir un logo…', '🖼 Elegir logotipo…', '🖼 Scegli logo…'),
+    ('✕ Αφαίρεση', '', '✕ Remove', '✕ Elimină', '✕ Entfernen', '✕ Retirer', '✕ Quitar', '✕ Rimuovi'),
+    ('Λογότυπο (PDF):', '', 'Logo (PDF):', 'Siglă (PDF):', 'Logo (PDF):', 'Logo (PDF) :', 'Logotipo (PDF):', 'Logo (PDF):'),
+    ('Σημειώσεις έργου:', '', 'Project notes:', 'Note proiect:', 'Projektnotizen:', 'Notes du projet :', 'Notas del proyecto:', 'Note del progetto:'),
+    ('= {0} ώρες/ημέρα', '', '= {0} hours/day', '= {0} ore/zi', '= {0} Std./Tag', '= {0} heures/jour', '= {0} horas/día', '= {0} ore/giorno'),
+    (' · Σάββατο {0}', '', ' · Saturday {0}', ' · Sâmbătă {0}', ' · Samstag {0}', ' · Samedi {0}', ' · Sábado {0}', ' · Sabato {0}'),
+    ('✔ ο καιρός θα κατεβαίνει αυτόματα', '', '✔ weather will download automatically', '✔ vremea se va descărca automat', '✔ Wetter wird automatisch geladen', '✔ la météo se téléchargera automatiquement', '✔ el tiempo se descargará automáticamente', '✔ il meteo verrà scaricato automaticamente'),
+    ('γράψτε τοποθεσία και διαλέξτε από τη λίστα', '', 'type a location and pick from the list', 'scrieți locația și alegeți din listă', 'Ort eingeben und aus der Liste wählen', 'tapez un lieu et choisissez dans la liste', 'escriba la ubicación y elija de la lista', "scrivi la località e scegli dall'elenco"),
+    ('Λογότυπο', '', 'Logo', 'Siglă', 'Logo', 'Logo', 'Logotipo', 'Logo'),
+    ('Δώστε όνομα έργου.', '', 'Enter a project name.', 'Introduceți numele proiectului.', 'Projektnamen eingeben.', 'Saisissez le nom du projet.', 'Introduzca el nombre del proyecto.', 'Inserisci il nome del progetto.'),
+    ('Νέα θεμέλια / ζώνες', '', 'New foundations / zones', 'Fundații / zone noi', 'Neue Fundamente / Zonen', 'Nouvelles fondations / zones', 'Nuevos cimientos / zonas', 'Nuove fondazioni / zone'),
+    ('Πρόθεμα:', '', 'Prefix:', 'Prefix:', 'Präfix:', 'Préfixe :', 'Prefijo:', 'Prefisso:'),
+    ('Από:', '', 'From:', 'De la:', 'Von:', 'Du :', 'Desde:', 'Da:'),
+    ('Έως:', '', 'To:', 'Până la:', 'Bis:', 'Au :', 'Hasta:', 'A:'),
+    ('Κατάληξη (προαιρ.):', '', 'Suffix (optional):', 'Sufix (opțional):', 'Suffix (optional):', 'Suffixe (facultatif) :', 'Sufijo (opcional):', 'Suffisso (facoltativo):'),
+    ('Παράδειγμα:', '', 'Example:', 'Exemplu:', 'Beispiel:', 'Exemple :', 'Ejemplo:', 'Esempio:'),
+    ('<i>π.χ. «Θ» 1–24 → Θ1 … Θ24, ή «Container » 1–20</i>', '', '<i>e.g. "F" 1–24 → F1 … F24, or "Container " 1–20</i>', '<i>ex. „F” 1–24 → F1 … F24, sau „Container ” 1–20</i>', '<i>z. B. „F“ 1–24 → F1 … F24 oder „Container “ 1–20</i>', '<i>p. ex. « F » 1–24 → F1 … F24, ou « Container » 1–20</i>', '<i>p. ej. «F» 1–24 → F1 … F24, o «Container » 1–20</i>', '<i>es. «F» 1–24 → F1 … F24, oppure «Container » 1–20</i>'),
+    ('Δημιουργία', '', 'Create', 'Creare', 'Erstellen', 'Créer', 'Crear', 'Crea'),
+    ('{0} … {1}  ({2} τεμ.)', '', '{0} … {1}  ({2} pcs)', '{0} … {1}  ({2} buc.)', '{0} … {1}  ({2} Stk.)', '{0} … {1}  ({2} pcs)', '{0} … {1}  ({2} uds.)', '{0} … {1}  ({2} pz.)'),
+    ('Προσθήκη εργασιών σε θεμέλια', '', 'Add tasks to foundations', 'Adaugă lucrări la fundații', 'Arbeiten zu Fundamenten hinzufügen', 'Ajouter des tâches aux fondations', 'Añadir tareas a cimientos', 'Aggiungi attività alle fondazioni'),
+    ('1. Εργασίες (με τη σειρά εκτέλεσης)', '', '1. Tasks (in execution order)', '1. Lucrări (în ordinea execuției)', '1. Arbeiten (in Ausführungsreihenfolge)', "1. Tâches (dans l'ordre d'exécution)", '1. Tareas (en orden de ejecución)', '1. Attività (in ordine di esecuzione)'),
+    ('{0}   [{1}, βαρ. {2}, {3} ημ.]', '', '{0}   [{1}, wt. {2}, {3} d]', '{0}   [{1}, pond. {2}, {3} z]', '{0}   [{1}, Gew. {2}, {3} T]', '{0}   [{1}, poids {2}, {3} j]', '{0}   [{1}, peso {2}, {3} d]', '{0}   [{1}, peso {2}, {3} gg]'),
+    ('<i>Σύρετε για να αλλάξετε τη σειρά.</i>', '', '<i>Drag to change the order.</i>', '<i>Trageți pentru a schimba ordinea.</i>', '<i>Ziehen, um die Reihenfolge zu ändern.</i>', "<i>Faites glisser pour changer l'ordre.</i>", '<i>Arrastre para cambiar el orden.</i>', "<i>Trascina per cambiare l'ordine.</i>"),
+    ('2. Θεμέλια / ζώνες', '', '2. Foundations / zones', '2. Fundații / zone', '2. Fundamente / Zonen', '2. Fondations / zones', '2. Cimientos / zonas', '2. Fondazioni / zone'),
+    ('Όλα', '', 'All', 'Toate', 'Alle', 'Toutes', 'Todos', 'Tutte'),
+    ('Κανένα', '', 'None', 'Niciuna', 'Keine', 'Aucune', 'Ninguno', 'Nessuna'),
+    ('3. Επιλογές', '', '3. Options', '3. Opțiuni', '3. Optionen', '3. Options', '3. Opciones', '3. Opzioni'),
+    ('Παράλειψη αν υπάρχει ήδη στο θεμέλιο', '', 'Skip if it already exists in the foundation', 'Omite dacă există deja în fundație', 'Überspringen, wenn bereits im Fundament', 'Ignorer si elle existe déjà dans la fondation', 'Omitir si ya existe en el cimiento', 'Salta se esiste già nella fondazione'),
+    ('Αυτόματο πρόγραμμα (ημέρες από τη βιβλιοθήκη)', '', 'Automatic schedule (days from the library)', 'Grafic automat (zile din bibliotecă)', 'Automatischer Zeitplan (Tage aus Bibliothek)', 'Planning automatique (jours de la bibliothèque)', 'Cronograma automático (días de la biblioteca)', 'Programma automatico (giorni dalla libreria)'),
+    ('Έναρξη 1ου θεμελίου:', '', 'Start of 1st foundation:', 'Începutul primei fundații:', 'Start des 1. Fundaments:', 'Début de la 1re fondation :', 'Inicio del 1.er cimiento:', 'Inizio della 1ª fondazione:'),
+    (' εργάσιμες ημ.', '', ' working days', ' zile lucrătoare', ' Arbeitstage', ' jours ouvrés', ' días laborables', ' giorni lavorativi'),
+    ('Κάθε επόμενο θεμέλιο ξεκινά μετά από:', '', 'Each next foundation starts after:', 'Fiecare fundație următoare începe după:', 'Jedes nächste Fundament beginnt nach:', 'Chaque fondation suivante commence après :', 'Cada cimiento siguiente empieza tras:', 'Ogni fondazione successiva inizia dopo:'),
+    ('Προσθήκη', '', 'Add', 'Adaugă', 'Hinzufügen', 'Ajouter', 'Añadir', 'Aggiungi'),
+    ('Επιλέξτε τουλάχιστον μία εργασία και ένα θεμέλιο.', '', 'Select at least one task and one foundation.', 'Selectați cel puțin o lucrare și o fundație.', 'Mindestens eine Arbeit und ein Fundament wählen.', 'Choisissez au moins une tâche et une fondation.', 'Seleccione al menos una tarea y un cimiento.', "Seleziona almeno un'attività e una fondazione."),
+    ('Ημερομηνία:', '', 'Date:', 'Data:', 'Datum:', 'Date :', 'Fecha:', 'Data:'),
+    ('🧩 Ανάλυση:', '', '🧩 Breakdown:', '🧩 Defalcare:', '🧩 Aufgliederung:', '🧩 Décomposition :', '🧩 Desglose:', '🧩 Suddivisione:'),
+    ('Ποσότητα ημέρας:', '', 'Day quantity:', 'Cantitate zi:', 'Tagesmenge:', 'Quantité du jour :', 'Cantidad del día:', 'Quantità del giorno:'),
+    ('Ενημέρωση % προόδου:', '', 'Update progress %:', 'Actualizare progres %:', 'Fortschritt % aktualisieren:', "Mettre à jour l'avancement % :", 'Actualizar avance %:', 'Aggiorna avanzamento %:'),
+    (' ώρες', '', ' hours', ' ore', ' Std.', ' heures', ' horas', ' ore'),
+    ('⏰ Ώρες ημέρας:', '', '⏰ Day hours:', '⏰ Ore pe zi:', '⏰ Tagesstunden:', '⏰ Heures du jour :', '⏰ Horas del día:', '⏰ Ore del giorno:'),
+    ('Εργολάβος / συνεργείο', '', 'Subcontractor / crew', 'Subcontractant / echipă', 'Subunternehmer / Trupp', 'Sous-traitant / équipe', 'Subcontratista / cuadrilla', 'Subappaltatore / squadra'),
+    ('Ειδικότητα', '', 'Trade', 'Specialitate', 'Gewerk', 'Corps de métier', 'Oficio', 'Mestiere'),
+    ('Άτομα', '', 'Workers', 'Muncitori', 'Personen', 'Personnes', 'Personas', 'Persone'),
+    ('Ώρες', '', 'Hours', 'Ore', 'Stunden', 'Heures', 'Horas', 'Ore'),
+    ('➕ Γραμμή', '', '➕ Row', '➕ Rând', '➕ Zeile', '➕ Ligne', '➕ Fila', '➕ Riga'),
+    ('↺ Όπως την τελευταία φορά', '', '↺ Same as last time', '↺ Ca data trecută', '↺ Wie beim letzten Mal', '↺ Comme la dernière fois', '↺ Como la última vez', "↺ Come l'ultima volta"),
+    ('👷 Προσωπικό:', '', '👷 Personnel:', '👷 Personal:', '👷 Personal:', '👷 Personnel :', '👷 Personal:', '👷 Personale:'),
+    ('π.χ. JCB, αντλία σκυροδέματος', '', 'e.g. JCB, concrete pump', 'ex. JCB, pompă de beton', 'z. B. JCB, Betonpumpe', 'p. ex. JCB, pompe à béton', 'p. ej. JCB, bomba de hormigón', 'es. JCB, pompa calcestruzzo'),
+    ('Μηχανήματα:', '', 'Machinery:', 'Utilaje:', 'Maschinen:', 'Engins :', 'Maquinaria:', 'Macchinari:'),
+    ('Η εργασία ολοκληρώθηκε αυτή την ημέρα', '', 'The task was completed on this day', 'Lucrarea s-a finalizat în această zi', 'Die Arbeit wurde an diesem Tag abgeschlossen', 'La tâche a été terminée ce jour', 'La tarea se terminó este día', "L'attività è stata completata in questo giorno"),
+    ('Καιρός:', '', 'Weather:', 'Vreme:', 'Wetter:', 'Météo :', 'Tiempo:', 'Meteo:'),
+    ('π.χ. Ζάχος ΑΤΕ', '', 'e.g. Smith Construction Ltd', 'ex. Construct SRL', 'z. B. Bau GmbH', 'p. ex. BTP SARL', 'p. ej. Construcciones SL', 'es. Costruzioni SRL'),
+    ('π.χ. Σιδεράδες', '', 'e.g. Steel fixers', 'ex. Fierari betoniști', 'z. B. Eisenflechter', 'p. ex. Ferrailleurs', 'p. ej. Ferrallistas', 'es. Ferraioli'),
+    (' άτ.', '', ' p.', ' pers.', ' Pers.', ' pers.', ' pers.', ' pers.'),
+    (' ώρ.', '', ' h', ' h', ' Std.', ' h', ' h', ' h'),
+    ('Σύνολο: {0} άτομα · {1} ανθρωποώρες', '', 'Total: {0} workers · {1} man-hours', 'Total: {0} persoane · {1} ore-om', 'Summe: {0} Personen · {1} Mannstunden', 'Total : {0} personnes · {1} heures-homme', 'Total: {0} personas · {1} horas-hombre', 'Totale: {0} persone · {1} ore-uomo'),
+    ('— όλη η εργασία —', '', '— whole task —', '— toată lucrarea —', '— ganze Arbeit —', '— toute la tâche —', '— toda la tarea —', "— tutta l'attività —"),
+    ('Η υπο-εργασία ολοκληρώθηκε αυτή την ημέρα', '', 'The sub-task was completed on this day', 'Sub-lucrarea s-a finalizat în această zi', 'Die Teilarbeit wurde an diesem Tag abgeschlossen', 'La sous-tâche a été terminée ce jour', 'La subtarea se terminó este día', 'La sotto-attività è stata completata in questo giorno'),
+    ('εκτελεσμένη {0} από {1} {2}', '', 'executed {0} of {1} {2}', 'executat {0} din {1} {2}', 'ausgeführt {0} von {1} {2}', 'exécuté {0} sur {1} {2}', 'ejecutado {0} de {1} {2}', 'eseguito {0} di {1} {2}'),
+    ('(η εργασία δεν έχει ποσότητα)', '', '(the task has no quantity)', '(lucrarea nu are cantitate)', '(die Arbeit hat keine Menge)', "(la tâche n'a pas de quantité)", '(la tarea no tiene cantidad)', "(l'attività non ha quantità)"),
+    ('— (λήψη από την καρτέλα «Καιρός & Διακοπές»)', '', '— (download from the "Weather & stoppages" tab)', '— (descărcare din fila „Vreme și opriri”)', '— (Abruf im Tab „Wetter & Stillstände“)', "— (à récupérer dans l'onglet « Météo & arrêts »)", '— (descargar en la pestaña «Tiempo y paradas»)', '— (scarica dalla scheda «Meteo e fermi»)'),
+    ('Ημερολόγιο', '', 'Diary', 'Jurnal', 'Bautagebuch', 'Journal', 'Diario', 'Giornale'),
+    ('Δεν υπάρχουν εργασίες – προσθέστε πρώτα εργασίες.', '', 'No tasks – add tasks first.', 'Nu există lucrări – adăugați întâi lucrări.', 'Keine Arbeiten – zuerst Arbeiten hinzufügen.', "Aucune tâche – ajoutez d'abord des tâches.", 'No hay tareas – añada tareas primero.', 'Nessuna attività – aggiungi prima le attività.'),
+    ('Εργασία μενού', '', 'Menu task', 'Lucrare din meniu', 'Menü-Arbeit', 'Tâche du menu', 'Tarea del menú', 'Attività del menu'),
+    ('Όνομα:', '', 'Name:', 'Nume:', 'Name:', 'Nom :', 'Nombre:', 'Nome:'),
+    ('Μονάδα:', '', 'Unit:', 'Unitate:', 'Einheit:', 'Unité :', 'Unidad:', 'Unità:'),
+    ('Ποσότητα ανά θεμέλιο:', '', 'Quantity per foundation:', 'Cantitate pe fundație:', 'Menge pro Fundament:', 'Quantité par fondation :', 'Cantidad por cimiento:', 'Quantità per fondazione:'),
+    ('Τυπική διάρκεια:', '', 'Typical duration:', 'Durată tipică:', 'Typische Dauer:', 'Durée type :', 'Duración típica:', 'Durata tipica:'),
+    ('Ένα σημείο ελέγχου ανά γραμμή', '', 'One checkpoint per line', 'Un punct de control pe rând', 'Ein Prüfpunkt pro Zeile', 'Un point de contrôle par ligne', 'Un punto de control por línea', 'Un punto di controllo per riga'),
+    ('Λίστα ελέγχου:', '', 'Checklist:', 'Listă de verificare:', 'Checkliste:', 'Liste de contrôle :', 'Lista de control:', 'Lista di controllo:'),
+    ('Δώστε όνομα.', '', 'Enter a name.', 'Introduceți un nume.', 'Namen eingeben.', 'Saisissez un nom.', 'Introduzca un nombre.', 'Inserisci un nome.'),
+    ('Ρυθμίσεις', '', 'Settings', 'Setări', 'Einstellungen', 'Paramètres', 'Ajustes', 'Impostazioni'),
+    ('📡 Server && κινητά (συγχρονισμός)', '', '📡 Server && phones (sync)', '📡 Server && telefoane (sincronizare)', '📡 Server && Handys (Sync)', '📡 Serveur && téléphones (synchro)', '📡 Servidor && móviles (sincronización)', '📡 Server && telefoni (sincronizzazione)'),
+    ('📴 Χωρίς server – μόνο αυτός ο υπολογιστής', '', '📴 No server – this computer only', '📴 Fără server – doar acest calculator', '📴 Ohne Server – nur dieser Computer', '📴 Sans serveur – cet ordinateur seulement', '📴 Sin servidor – solo este equipo', '📴 Senza server – solo questo computer'),
+    ('π.χ. siteleader.local  ή  192.168.1.50  (θύρα 8766)', '', 'e.g. siteleader.local  or  192.168.1.50  (port 8766)', 'ex. siteleader.local  sau  192.168.1.50  (port 8766)', 'z. B. siteleader.local  oder  192.168.1.50  (Port 8766)', 'p. ex. siteleader.local  ou  192.168.1.50  (port 8766)', 'p. ej. siteleader.local  o  192.168.1.50  (puerto 8766)', 'es. siteleader.local  o  192.168.1.50  (porta 8766)'),
+    ('🔍 Εύρεση αυτόματα', '', '🔍 Find automatically', '🔍 Căutare automată', '🔍 Automatisch suchen', '🔍 Rechercher automatiquement', '🔍 Buscar automáticamente', '🔍 Trova automaticamente'),
+    ('✔ Δοκιμή', '', '✔ Test', '✔ Test', '✔ Testen', '✔ Tester', '✔ Probar', '✔ Prova'),
+    ('Διεύθυνση server:', '', 'Server address:', 'Adresă server:', 'Serveradresse:', 'Adresse du serveur :', 'Dirección del servidor:', 'Indirizzo server:'),
+    ('αν ο server έχει PIN', '', 'if the server has a PIN', 'dacă serverul are PIN', 'falls der Server eine PIN hat', 'si le serveur a un PIN', 'si el servidor tiene PIN', 'se il server ha un PIN'),
+    ('Θύρα:', '', 'Port:', 'Port:', 'Port:', 'Port :', 'Puerto:', 'Porta:'),
+    ('προαιρετικό PIN για τα κινητά (π.χ. 1234)', '', 'optional PIN for phones (e.g. 1234)', 'PIN opțional pentru telefoane (ex. 1234)', 'optionale PIN für Handys (z. B. 1234)', 'PIN facultatif pour les téléphones (p. ex. 1234)', 'PIN opcional para móviles (p. ej. 1234)', 'PIN facoltativo per i telefoni (es. 1234)'),
+    ('PIN κινητών:', '', 'Phones PIN:', 'PIN telefoane:', 'Handy-PIN:', 'PIN téléphones :', 'PIN móviles:', 'PIN telefoni:'),
+    ('📁 Φάκελος δεδομένων (και κοινόχρηστος: OneDrive / δίκτυο)', '', '📁 Data folder (also shared: OneDrive / network)', '📁 Dosar date (și partajat: OneDrive / rețea)', '📁 Datenordner (auch geteilt: OneDrive / Netzwerk)', '📁 Dossier de données (aussi partagé : OneDrive / réseau)', '📁 Carpeta de datos (también compartida: OneDrive / red)', '📁 Cartella dati (anche condivisa: OneDrive / rete)'),
+    ('Τοπικός', '', 'Local', 'Local', 'Lokal', 'Local', 'Local', 'Locale'),
+    ('Φάκελος:', '', 'Folder:', 'Dosar:', 'Ordner:', 'Dossier :', 'Carpeta:', 'Cartella:'),
+    ('👤 Χρήστης, πρόσβαση && ενημερώσεις', '', '👤 User, access && updates', '👤 Utilizator, acces && actualizări', '👤 Benutzer, Zugriff && Updates', '👤 Utilisateur, accès && mises à jour', '👤 Usuario, acceso && actualizaciones', '👤 Utente, accesso && aggiornamenti'),
+    ('Όνομα χρήστη:', '', 'User name:', 'Nume utilizator:', 'Benutzername:', "Nom d'utilisateur :", 'Nombre de usuario:', 'Nome utente:'),
+    ('🌓 Αυτόματο (όπως τα Windows)', '', '🌓 Automatic (like Windows)', '🌓 Automat (ca Windows)', '🌓 Automatisch (wie Windows)', '🌓 Automatique (comme Windows)', '🌓 Automático (como Windows)', '🌓 Automatico (come Windows)'),
+    ('🌙 Σκούρο', '', '🌙 Dark', '🌙 Întunecat', '🌙 Dunkel', '🌙 Sombre', '🌙 Oscuro', '🌙 Scuro'),
+    ('☀ Φωτεινό', '', '☀ Light', '☀ Luminos', '☀ Hell', '☀ Clair', '☀ Claro', '☀ Chiaro'),
+    ('Εμφάνιση:', '', 'Appearance:', 'Aspect:', 'Darstellung:', 'Apparence :', 'Apariencia:', 'Aspetto:'),
+    ('🔄 Αυτόματος έλεγχος για νέα έκδοση (GitHub)', '', '🔄 Check automatically for a new version (GitHub)', '🔄 Verificare automată versiune nouă (GitHub)', '🔄 Automatisch nach neuer Version suchen (GitHub)', '🔄 Vérifier automatiquement les nouvelles versions (GitHub)', '🔄 Buscar automáticamente nueva versión (GitHub)', '🔄 Controlla automaticamente nuove versioni (GitHub)'),
+    ('🔍 Ψάχνω στο δίκτυο… (έως 20 δευτερόλεπτα)', '', '🔍 Searching the network… (up to 20 seconds)', '🔍 Caut în rețea… (până la 20 secunde)', '🔍 Suche im Netzwerk… (bis zu 20 Sekunden)', "🔍 Recherche sur le réseau… (jusqu'à 20 secondes)", '🔍 Buscando en la red… (hasta 20 segundos)', '🔍 Ricerca in rete… (fino a 20 secondi)'),
+    ('✔ Βρέθηκε: {0} (v{1})', '', '✔ Found: {0} (v{1})', '✔ Găsit: {0} (v{1})', '✔ Gefunden: {0} (v{1})', '✔ Trouvé : {0} (v{1})', '✔ Encontrado: {0} (v{1})', '✔ Trovato: {0} (v{1})'),
+    ('  ·  🔒 θέλει PIN', '', '  ·  🔒 needs PIN', '  ·  🔒 necesită PIN', '  ·  🔒 PIN nötig', '  ·  🔒 PIN requis', '  ·  🔒 requiere PIN', '  ·  🔒 serve il PIN'),
+    ('  ·  και άλλοι {0}', '', '  ·  and {0} more', '  ·  și încă {0}', '  ·  und {0} weitere', '  ·  et {0} autres', '  ·  y {0} más', '  ·  e altri {0}'),
+    ('… δοκιμή', '', '… testing', '… test', '… Test', '… test', '… prueba', '… prova'),
+    ('✖ Δεν απαντά: {0}', '', '✖ No answer: {0}', '✖ Nu răspunde: {0}', '✖ Keine Antwort: {0}', '✖ Pas de réponse : {0}', '✖ No responde: {0}', '✖ Nessuna risposta: {0}'),
+    ('✖ Λάθος PIN', '', '✖ Wrong PIN', '✖ PIN greșit', '✖ Falsche PIN', '✖ PIN erroné', '✖ PIN incorrecto', '✖ PIN errato'),
+    ('✔ OK: {0} · v{1} · {2} έργα', '', '✔ OK: {0} · v{1} · {2} projects', '✔ OK: {0} · v{1} · {2} proiecte', '✔ OK: {0} · v{1} · {2} Projekte', '✔ OK : {0} · v{1} · {2} projets', '✔ OK: {0} · v{1} · {2} proyectos', '✔ OK: {0} · v{1} · {2} progetti'),
+    ('Φάκελος δεδομένων', '', 'Data folder', 'Dosar date', 'Datenordner', 'Dossier de données', 'Carpeta de datos', 'Cartella dati'),
+    ('Φάκελος', '', 'Folder', 'Dosar', 'Ordner', 'Dossier', 'Carpeta', 'Cartella'),
+    ('Ο φάκελος δεν υπάρχει.', '', 'The folder does not exist.', 'Dosarul nu există.', 'Der Ordner existiert nicht.', "Le dossier n'existe pas.", 'La carpeta no existe.', 'La cartella non esiste.'),
+    ('PDF Report – επιλογές', '', 'PDF Report – options', 'Raport PDF – opțiuni', 'PDF-Bericht – Optionen', 'Rapport PDF – options', 'Informe PDF – opciones', 'Report PDF – opzioni'),
+    ('Μόνο το επιλεγμένο θεμέλιο / ζώνη', '', 'Only the selected foundation / zone', 'Doar fundația / zona selectată', 'Nur das gewählte Fundament / Zone', 'Seulement la fondation / zone choisie', 'Solo el cimiento / zona seleccionado', 'Solo la fondazione / zona selezionata'),
+    ('Πίνακας θεμέλια × εργασίες', '', 'Foundations × tasks table', 'Tabel fundații × lucrări', 'Tabelle Fundamente × Arbeiten', 'Tableau fondations × tâches', 'Tabla cimientos × tareas', 'Tabella fondazioni × attività'),
+    ('Ημερήσιο ημερολόγιο', '', 'Daily diary', 'Jurnal zilnic', 'Tägliches Bautagebuch', 'Journal quotidien', 'Diario diario', 'Giornale giornaliero'),
+    ('Δημιουργία PDF', '', 'Create PDF', 'Creare PDF', 'PDF erstellen', 'Créer le PDF', 'Crear PDF', 'Crea PDF'),
+    ('Εβδομαδιαία αναφορά', '', 'Weekly report', 'Raport săptămânal', 'Wochenbericht', 'Rapport hebdomadaire', 'Informe semanal', 'Report settimanale'),
+    ('Τελευταίες 7 ημέρες', '', 'Last 7 days', 'Ultimele 7 zile', 'Letzte 7 Tage', '7 derniers jours', 'Últimos 7 días', 'Ultimi 7 giorni'),
+    ('Τρέχουσα εβδομάδα', '', 'This week', 'Săptămâna curentă', 'Diese Woche', 'Semaine en cours', 'Esta semana', 'Settimana corrente'),
+    ('Προηγούμενη εβδομάδα', '', 'Previous week', 'Săptămâna trecută', 'Vorige Woche', 'Semaine précédente', 'Semana anterior', 'Settimana precedente'),
+    ('Φωτογραφίες της περιόδου', '', 'Photos of the period', 'Fotografiile perioadei', 'Fotos des Zeitraums', 'Photos de la période', 'Fotos del periodo', 'Foto del periodo'),
+    ('Το «Έως» είναι πριν το «Από».', '', '"To" is before "From".', '„Până la” este înainte de „De la”.', '„Bis“ liegt vor „Von“.', '« Au » est avant « Du ».', '«Hasta» es anterior a «Desde».', '«A» è prima di «Da».'),
+    ('Λίστα ελέγχου πριν το κλείσιμο', '', 'Checklist before closing', 'Listă de verificare înainte de închidere', 'Checkliste vor dem Abschluss', 'Liste de contrôle avant clôture', 'Lista de control antes del cierre', 'Lista di controllo prima della chiusura'),
+    ('✔ Όλα ελέγχθηκαν', '', '✔ All checked', '✔ Totul verificat', '✔ Alles geprüft', '✔ Tout vérifié', '✔ Todo comprobado', '✔ Tutto verificato'),
+    ('✔ Κλείσιμο εργασίας', '', '✔ Close task', '✔ Închide lucrarea', '✔ Arbeit abschließen', '✔ Clôturer la tâche', '✔ Cerrar tarea', '✔ Chiudi attività'),
+    ('▶ Τι ξεκινάει;', '', '▶ What starts?', '▶ Ce începe?', '▶ Was beginnt?', "▶ Qu'est-ce qui commence ?", '▶ ¿Qué empieza?', '▶ Cosa inizia?'),
+    ('✔ Τι τελείωσε;', '', '✔ What finished?', '✔ Ce s-a terminat?', '✔ Was ist fertig?', "✔ Qu'est-ce qui est fini ?", '✔ ¿Qué terminó?', '✔ Cosa è finito?'),
+    ('Σήμερα', '', 'Today', 'Azi', 'Heute', "Aujourd'hui", 'Hoy', 'Oggi'),
+    ('Χθες', '', 'Yesterday', 'Ieri', 'Gestern', 'Hier', 'Ayer', 'Ieri'),
+    ('⏳  {0} · {1}   (περιμένει: {2})', '', '⏳  {0} · {1}   (waiting for: {2})', '⏳  {0} · {1}   (așteaptă: {2})', '⏳  {0} · {1}   (wartet auf: {2})', '⏳  {0} · {1}   (attend : {2})', '⏳  {0} · {1}   (espera: {2})', '⏳  {0} · {1}   (attende: {2})'),
+    ('◐  {0} · {1}   ({2}%, από {3})', '', '◐  {0} · {1}   ({2}%, since {3})', '◐  {0} · {1}   ({2}%, din {3})', '◐  {0} · {1}   ({2}%, seit {3})', '◐  {0} · {1}   ({2}%, depuis {3})', '◐  {0} · {1}   ({2}%, desde {3})', '◐  {0} · {1}   ({2}%, da {3})'),
+    ('— Δεν υπάρχει εργασία ', '', '— There is no task ', '— Nu există nicio lucrare ', '— Es gibt keine Arbeit, ', '— Aucune tâche ', '— No hay ninguna tarea ', '— Nessuna attività'),
+    ('που να μπορεί να ξεκινήσει', '', 'that can start', 'care poate începe', 'die beginnen kann', 'ne peut commencer', 'que pueda empezar', 'può iniziare'),
+    ('σε εξέλιξη', '', 'in progress', 'în curs', 'in Arbeit', 'en cours', 'en curso', 'in corso'),
+    ('⛔ Δεν δουλέψαμε', '', '⛔ We did not work', '⛔ Nu am lucrat', '⛔ Nicht gearbeitet', '⛔ Pas travaillé', '⛔ No trabajamos', '⛔ Non abbiamo lavorato'),
+    ('❄ Παγετός / χιόνι', '', '❄ Frost / snow', '❄ Îngheț / zăpadă', '❄ Frost / Schnee', '❄ Gel / neige', '❄ Helada / nieve', '❄ Gelo / neve'),
+    ('🎉 Αργία', '', '🎉 Holiday', '🎉 Sărbătoare', '🎉 Feiertag', '🎉 Jour férié', '🎉 Festivo', '🎉 Festività'),
+    ('🚚 Δεν ήρθαν υλικά', '', '🚚 Materials did not arrive', '🚚 Nu au sosit materialele', '🚚 Material nicht geliefert', '🚚 Matériaux non livrés', '🚚 No llegaron materiales', '🚚 Materiali non arrivati'),
+    ('👷 Χωρίς συνεργείο', '', '👷 No crew', '👷 Fără echipă', '👷 Kein Trupp', "👷 Pas d'équipe", '👷 Sin cuadrilla', '👷 Nessuna squadra'),
+    ('✏️ Άλλο…', '', '✏️ Other…', '✏️ Altceva…', '✏️ Anderes…', '✏️ Autre…', '✏️ Otro…', '✏️ Altro…'),
+    ('Αιτία', '', 'Reason', 'Motiv', 'Grund', 'Motif', 'Motivo', 'Motivo'),
+    ('Γιατί δεν δουλέψατε;', '', "Why didn't you work?", 'De ce nu ați lucrat?', 'Warum wurde nicht gearbeitet?', "Pourquoi n'avez-vous pas travaillé ?", '¿Por qué no trabajaron?', 'Perché non avete lavorato?'),
+    ('➡ Επόμενο', '', '➡ Next', '➡ Următor', '➡ Weiter', '➡ Suivant', '➡ Siguiente', '➡ Avanti'),
+    ('Κλείσιμο', '', 'Close', 'Închide', 'Schließen', 'Fermer', 'Cerrar', 'Chiudi'),
+    (' · {0} ημ.', '', ' · {0} d', ' · {0} z', ' · {0} T', ' · {0} j', ' · {0} d', ' · {0} gg'),
+    (' · ⏳ περιμένει ', '', ' · ⏳ waiting ', ' · ⏳ așteaptă ', ' · ⏳ wartet ', ' · ⏳ attend ', ' · ⏳ espera ', ' · ⏳ attende'),
+    ('Λεπτομέρειες / φωτογραφίες / λίστα ελέγχου', '', 'Details / photos / checklist', 'Detalii / fotografii / listă de verificare', 'Details / Fotos / Checkliste', 'Détails / photos / liste de contrôle', 'Detalles / fotos / lista de control', 'Dettagli / foto / lista di controllo'),
+    ('✔ Τέλος «%s» → επόμενο', '', '✔ Finish "%s" → next', '✔ Termină „%s” → următoarea', '✔ „%s“ fertig → nächste', '✔ Fin « %s » → suivante', '✔ Fin «%s» → siguiente', '✔ Fine «%s» → successiva'),
+    ('▶ Έναρξη «%s»', '', '▶ Start "%s"', '▶ Începe „%s”', '▶ „%s“ starten', '▶ Commencer « %s »', '▶ Iniciar «%s»', '▶ Inizia «%s»'),
+    ('🎉 Ολοκληρώθηκε', '', '🎉 Completed', '🎉 Finalizat', '🎉 Abgeschlossen', '🎉 Terminé', '🎉 Terminado', '🎉 Completato'),
+    ('Κάποια εργασία ξεπέρασε τις προγραμματισμένες ημέρες', '', 'Some task exceeded its scheduled days', 'O lucrare a depășit zilele planificate', 'Eine Arbeit hat die geplanten Tage überschritten', 'Une tâche a dépassé les jours prévus', 'Alguna tarea superó los días previstos', "Un'attività ha superato i giorni previsti"),
+    ('🎉 Όλα ολοκληρώθηκαν', '', '🎉 All completed', '🎉 Totul finalizat', '🎉 Alles abgeschlossen', '🎉 Tout est terminé', '🎉 Todo terminado', '🎉 Tutto completato'),
+    ('○ Επόμενο: <b>{0}</b>', '', '○ Next: <b>{0}</b>', '○ Următoarea: <b>{0}</b>', '○ Nächste: <b>{0}</b>', '○ Suivante : <b>{0}</b>', '○ Siguiente: <b>{0}</b>', '○ Successiva: <b>{0}</b>'),
+    ('🎉 Έτοιμο', '', '🎉 Done', '🎉 Gata', '🎉 Fertig', '🎉 Fini', '🎉 Listo', '🎉 Fatto'),
+    ('✔ Τέλος → επόμενο', '', '✔ Finish → next', '✔ Termină → următoarea', '✔ Fertig → nächste', '✔ Fin → suivante', '✔ Fin → siguiente', '✔ Fine → successiva'),
+    ('Απόκρυψη', '', 'Hide', 'Ascunde', 'Ausblenden', 'Masquer', 'Ocultar', 'Nascondi'),
+    ('▶ Ξεκινάει κάτι', '', '▶ Something starts', '▶ Începe ceva', '▶ Etwas beginnt', '▶ Quelque chose commence', '▶ Empieza algo', '▶ Inizia qualcosa'),
+    ('Διάλεξε τις εργασίες που ξεκινούν σήμερα', '', 'Choose the tasks starting today', 'Alegeți lucrările care încep azi', 'Arbeiten wählen, die heute beginnen', "Choisissez les tâches qui commencent aujourd'hui", 'Elija las tareas que empiezan hoy', 'Scegli le attività che iniziano oggi'),
+    ('✔ Τελείωσε κάτι', '', '✔ Something finished', '✔ S-a terminat ceva', '✔ Etwas ist fertig', '✔ Quelque chose est fini', '✔ Terminó algo', '✔ Qualcosa è finito'),
+    ('Διάλεξε τις εργασίες που τελείωσαν', '', 'Choose the tasks that finished', 'Alegeți lucrările terminate', 'Fertige Arbeiten wählen', 'Choisissez les tâches terminées', 'Elija las tareas terminadas', 'Scegli le attività finite'),
+    ('Ποσότητα, συνεργείο, άτομα, μηχανήματα', '', 'Quantity, crew, workers, machinery', 'Cantitate, echipă, persoane, utilaje', 'Menge, Trupp, Personen, Maschinen', 'Quantité, équipe, personnes, engins', 'Cantidad, cuadrilla, personas, maquinaria', 'Quantità, squadra, persone, macchinari'),
+    ('Βροχή, παγετός, αργία… – η μέρα δεν μετράει', '', 'Rain, frost, holiday… – the day does not count', 'Ploaie, îngheț, sărbătoare… – ziua nu contează', 'Regen, Frost, Feiertag… – der Tag zählt nicht', 'Pluie, gel, jour férié… – le jour ne compte pas', 'Lluvia, helada, festivo… – el día no cuenta', 'Pioggia, gelo, festività… – il giorno non conta'),
+    ('↶ Αναίρεση', '', '↶ Undo', '↶ Anulare', '↶ Rückgängig', '↶ Annuler', '↶ Deshacer', '↶ Annulla'),
+    ('Ακύρωση της τελευταίας ενέργειας (Ctrl+Z)', '', 'Undo the last action (Ctrl+Z)', 'Anulează ultima acțiune (Ctrl+Z)', 'Letzte Aktion rückgängig (Strg+Z)', 'Annuler la dernière action (Ctrl+Z)', 'Deshacer la última acción (Ctrl+Z)', "Annulla l'ultima azione (Ctrl+Z)"),
+    ('⬇ Ενημέρωση τώρα', '', '⬇ Update now', '⬇ Actualizează acum', '⬇ Jetzt aktualisieren', '⬇ Mettre à jour', '⬇ Actualizar ahora', '⬇ Aggiorna ora'),
+    ('🔄 Ενημέρωση χρονοδιαγράμματος', '', '🔄 Update schedule', '🔄 Actualizare grafic', '🔄 Zeitplan aktualisieren', '🔄 Mettre à jour le planning', '🔄 Actualizar cronograma', '🔄 Aggiorna cronoprogramma'),
+    ('🧙 Ξεκίνα τον οδηγό', '', '🧙 Start the wizard', '🧙 Pornește asistentul', '🧙 Assistenten starten', "🧙 Lancer l'assistant", '🧙 Iniciar asistente', '🧙 Avvia la procedura guidata'),
+    ('📅 Εβδομαδιαία αναφορά', '', '📅 Weekly report', '📅 Raport săptămânal', '📅 Wochenbericht', '📅 Rapport hebdomadaire', '📅 Informe semanal', '📅 Report settimanale'),
+    ('📡 Σύνδεση κινητών', '', '📡 Connect phones', '📡 Conectare telefoane', '📡 Handys verbinden', '📡 Connecter les téléphones', '📡 Conectar móviles', '📡 Collega telefoni'),
+    ('✅ <b>Όλα ενημερωμένα.</b> Καλή δουλειά!', '', '✅ <b>All up to date.</b> Good work!', '✅ <b>Totul la zi.</b> Spor la treabă!', '✅ <b>Alles aktuell.</b> Gute Arbeit!', '✅ <b>Tout est à jour.</b> Bon travail !', '✅ <b>Todo al día.</b> ¡Buen trabajo!', '✅ <b>Tutto aggiornato.</b> Buon lavoro!'),
+    ('  ·  🏁 Τέλος {0}', '', '  ·  🏁 End {0}', '  ·  🏁 Sfârșit {0}', '  ·  🏁 Ende {0}', '  ·  🏁 Fin {0}', '  ·  🏁 Fin {0}', '  ·  🏁 Fine {0}'),
+    ('  ·  📅 Λήξη {0}', '', '  ·  📅 Finish {0}', '  ·  📅 Termen {0}', '  ·  📅 Ende {0}', '  ·  📅 Échéance {0}', '  ·  📅 Fin {0}', '  ·  📅 Scadenza {0}'),
+    (' (σε {0} ημ.)', '', ' (in {0} d)', ' (în {0} z)', ' (in {0} T)', ' (dans {0} j)', ' (en {0} d)', ' (tra {0} gg)'),
+    (' (πέρασε {0} ημ.)', '', ' ({0} d ago)', ' (acum {0} z)', ' (vor {0} T)', ' (il y a {0} j)', ' (hace {0} d)', ' ({0} gg fa)'),
+    (' → εκτίμηση {0}', '', ' → estimate {0}', ' → estimare {0}', ' → Prognose {0}', ' → estimation {0}', ' → estimación {0}', ' → stima {0}'),
+    ('  ·  ✔ {0}  ◐ {1}  ○ {2} εργασίες', '', '  ·  ✔ {0}  ◐ {1}  ○ {2} tasks', '  ·  ✔ {0}  ◐ {1}  ○ {2} lucrări', '  ·  ✔ {0}  ◐ {1}  ○ {2} Arbeiten', '  ·  ✔ {0}  ◐ {1}  ○ {2} tâches', '  ·  ✔ {0}  ◐ {1}  ○ {2} tareas', '  ·  ✔ {0}  ◐ {1}  ○ {2} attività'),
+    ('⚪ Χωρίς εργασίες', '', '⚪ No tasks', '⚪ Fără lucrări', '⚪ Keine Arbeiten', '⚪ Aucune tâche', '⚪ Sin tareas', '⚪ Nessuna attività'),
+    ('🟡 Χωρίς πρόγραμμα', '', '🟡 No schedule', '🟡 Fără grafic', '🟡 Kein Zeitplan', '🟡 Pas de planning', '🟡 Sin cronograma', '🟡 Nessun programma'),
+    ('⛔ Σήμερα: ημέρα διακοπής', '', '⛔ Today: stoppage day', '⛔ Azi: zi de oprire', '⛔ Heute: Stillstandstag', "⛔ Aujourd'hui : jour d'arrêt", '⛔ Hoy: día de parada', '⛔ Oggi: giorno di fermo'),
+    ('<b>📋 Σήμερα:</b> ', '', '<b>📋 Today:</b> ', '<b>📋 Azi:</b> ', '<b>📋 Heute:</b> ', "<b>📋 Aujourd'hui :</b> ", '<b>📋 Hoy:</b> ', '<b>📋 Oggi:</b>'),
+    ("<span style='color:{0}'>τίποτα ακόμα</span>", '', "<span style='color:{0}'>nothing yet</span>", "<span style='color:{0}'>nimic încă</span>", "<span style='color:{0}'>noch nichts</span>", "<span style='color:{0}'>rien pour l'instant</span>", "<span style='color:{0}'>nada aún</span>", "<span style='color:{0}'>ancora niente</span>"),
+    ('π.χ. ΕΚΣΚΑΦΗ', '', 'e.g. EXCAVATION', 'ex. SĂPĂTURĂ', 'z. B. AUSHUB', 'p. ex. TERRASSEMENT', 'p. ej. EXCAVACIÓN', 'es. SCAVO'),
+    ('επίπεδο %d…', '', 'level %d…', 'nivelul %d…', 'Ebene %d…', 'niveau %d…', 'nivel %d…', 'livello %d…'),
+    ('Διόρθωση υπο-εργασίας', '', 'Edit sub-task', 'Editare sub-lucrare', 'Teilarbeit bearbeiten', 'Modifier la sous-tâche', 'Editar subtarea', 'Modifica sotto-attività'),
+    ('Ανάλυση εργασίας', '', 'Task breakdown', 'Defalcarea lucrării', 'Aufgliederung der Arbeit', 'Décomposition de la tâche', 'Desglose de la tarea', "Suddivisione dell'attività"),
+    ('Πόσο «μετράει» στην πρόοδο της εργασίας (1 = όλες ίσες)', '', 'How much it "counts" in the task progress (1 = all equal)', 'Cât „contează” în progresul lucrării (1 = toate egale)', 'Wie stark es im Fortschritt „zählt“ (1 = alle gleich)', "Combien elle « compte » dans l'avancement (1 = toutes égales)", 'Cuánto «cuenta» en el avance (1 = todas iguales)', "Quanto «conta» nell'avanzamento (1 = tutte uguali)"),
+    ('Βάρος:', '', 'Weight:', 'Pondere:', 'Gewicht:', 'Poids :', 'Peso:', 'Peso:'),
+    ('➕ Θα δημιουργηθ{0} {1} υπο-εργασί{2}', '', '➕ {1} sub-task(s) will be created', '➕ Se vor crea {1} sub-lucrări', '➕ {1} Teilarbeit(en) werden angelegt', '➕ {1} sous-tâche(s) seront créées', '➕ Se crearán {1} subtarea(s)', '➕ Verranno create {1} sotto-attività'),
+    ('  (οι {0} υπάρχουν ήδη)', '', '  ({0} already exist)', '  ({0} există deja)', '  ({0} existieren bereits)', '  ({0} existent déjà)', '  ({0} ya existen)', '  ({0} esistono già)'),
+    ('<b>Προεπισκόπηση:</b><br>', '', '<b>Preview:</b><br>', '<b>Previzualizare:</b><br>', '<b>Vorschau:</b><br>', '<b>Aperçu :</b><br>', '<b>Vista previa:</b><br>', '<b>Anteprima:</b><br>'),
+    ('Ανάλυση', '', 'Breakdown', 'Defalcare', 'Aufgliederung', 'Décomposition', 'Desglose', 'Suddivisione'),
+    ('Γράψτε τουλάχιστον το πρώτο επίπεδο.', '', 'Write at least the first level.', 'Scrieți cel puțin primul nivel.', 'Mindestens die erste Ebene eingeben.', 'Saisissez au moins le premier niveau.', 'Escriba al menos el primer nivel.', 'Scrivi almeno il primo livello.'),
+    ('Πάρα πολλοί συνδυασμοί (>300). Χωρίστε τους σε λιγότερους.', '', 'Too many combinations (>300). Split them into fewer.', 'Prea multe combinații (>300). Împărțiți-le.', 'Zu viele Kombinationen (>300). Bitte aufteilen.', 'Trop de combinaisons (>300). Réduisez-les.', 'Demasiadas combinaciones (>300). Divídalas.', 'Troppe combinazioni (>300). Dividile.'),
+    ('📋 Αντιγραφή ανάλυσης', '', '📋 Copy breakdown', '📋 Copiere defalcare', '📋 Aufgliederung kopieren', '📋 Copier la décomposition', '📋 Copiar desglose', '📋 Copia suddivisione'),
+    ('Καμία', '', 'None', 'Niciuna', 'Keine', 'Aucune', 'Ninguna', 'Nessuna'),
+    ('🔼 Α → Ω  ({0})', '', '🔼 A → Z  ({0})', '🔼 A → Z  ({0})', '🔼 A → Z  ({0})', '🔼 A → Z  ({0})', '🔼 A → Z  ({0})', '🔼 A → Z  ({0})'),
+    ('🔽 Ω → Α  ({0})', '', '🔽 Z → A  ({0})', '🔽 Z → A  ({0})', '🔽 Z → A  ({0})', '🔽 Z → A  ({0})', '🔽 Z → A  ({0})', '🔽 Z → A  ({0})'),
+    ('↩ Αρχική σειρά', '', '↩ Original order', '↩ Ordinea inițială', '↩ Ursprüngliche Reihenfolge', "↩ Ordre d'origine", '↩ Orden original', '↩ Ordine originale'),
+    ('↔ Αυτόματο πλάτος στήλης', '', '↔ Auto-fit column', '↔ Lățime automată coloană', '↔ Spaltenbreite anpassen', '↔ Largeur automatique de la colonne', '↔ Ancho automático de columna', '↔ Larghezza automatica colonna'),
+    ('↔ Αυτόματο πλάτος σε όλες', '', '↔ Auto-fit all', '↔ Lățime automată la toate', '↔ Alle Spalten anpassen', '↔ Largeur automatique partout', '↔ Ancho automático en todas', '↔ Larghezza automatica per tutte'),
+    ('⊞ Ανάπτυξη όλων', '', '⊞ Expand all', '⊞ Extinde tot', '⊞ Alle aufklappen', '⊞ Tout développer', '⊞ Expandir todo', '⊞ Espandi tutto'),
+    ('⊟ Σύμπτυξη όλων', '', '⊟ Collapse all', '⊟ Restrânge tot', '⊟ Alle zuklappen', '⊟ Tout réduire', '⊟ Contraer todo', '⊟ Comprimi tutto'),
+    ('🧩 Ανάλυση σε όλο το έργο', '', '🧩 Breakdown across the project', '🧩 Defalcare în tot proiectul', '🧩 Aufgliederung im ganzen Projekt', '🧩 Décomposition sur tout le projet', '🧩 Desglose en todo el proyecto', '🧩 Suddivisione in tutto il progetto'),
+    ('Βάρος κάθε υπο-εργασίας:', '', 'Weight of each sub-task:', 'Ponderea fiecărei sub-lucrări:', 'Gewicht jeder Teilarbeit:', 'Poids de chaque sous-tâche :', 'Peso de cada subtarea:', 'Peso di ogni sotto-attività:'),
+    ("<b style='font-size:15px'>2. Σε ποιες εργασίες;</b>", '', "<b style='font-size:15px'>2. Which tasks?</b>", "<b style='font-size:15px'>2. Ce lucrări?</b>", "<b style='font-size:15px'>2. Welche Arbeiten?</b>", "<b style='font-size:15px'>2. Quelles tâches ?</b>", "<b style='font-size:15px'>2. ¿Qué tareas?</b>", "<b style='font-size:15px'>2. Quali attività?</b>"),
+    ('✅ Όλες', '', '✅ All', '✅ Toate', '✅ Alle', '✅ Toutes', '✅ Todas', '✅ Tutte'),
+    ('⬜ Καμία', '', '⬜ None', '⬜ Niciuna', '⬜ Keine', '⬜ Aucune', '⬜ Ninguna', '⬜ Nessuna'),
+    ('🆕 Μόνο όσες δεν έχουν ανάλυση', '', '🆕 Only those without a breakdown', '🆕 Doar cele fără defalcare', '🆕 Nur ohne Aufgliederung', '🆕 Seulement celles sans décomposition', '🆕 Solo las que no tienen desglose', '🆕 Solo quelle senza suddivisione'),
+    ('✔ Εφαρμογή', '', '✔ Apply', '✔ Aplică', '✔ Anwenden', '✔ Appliquer', '✔ Aplicar', '✔ Applica'),
+    ('➕ Θα δημιουργηθούν {0} υπο-εργασίες σε {1} εργασίες', '', '➕ {0} sub-tasks will be created in {1} tasks', '➕ Se vor crea {0} sub-lucrări în {1} lucrări', '➕ {0} Teilarbeiten werden in {1} Arbeiten angelegt', '➕ {0} sous-tâches seront créées dans {1} tâches', '➕ Se crearán {0} subtareas en {1} tareas', '➕ Verranno create {0} sotto-attività in {1} attività'),
+    ('Γράψτε την ανάλυση και τσεκάρετε εργασίες', '', 'Write the breakdown and tick tasks', 'Scrieți defalcarea și bifați lucrările', 'Aufgliederung eingeben und Arbeiten ankreuzen', 'Saisissez la décomposition et cochez les tâches', 'Escriba el desglose y marque tareas', 'Scrivi la suddivisione e spunta le attività'),
+    ('Δεν υπάρχει κάτι νέο να προστεθεί.', '', 'Nothing new to add.', 'Nimic nou de adăugat.', 'Nichts Neues hinzuzufügen.', 'Rien de nouveau à ajouter.', 'Nada nuevo que añadir.', 'Niente di nuovo da aggiungere.'),
+    ('Πάρα πολλοί συνδυασμοί (>300).', '', 'Too many combinations (>300).', 'Prea multe combinații (>300).', 'Zu viele Kombinationen (>300).', 'Trop de combinaisons (>300).', 'Demasiadas combinaciones (>300).', 'Troppe combinazioni (>300).'),
+    ('➕  Ανάλυση εργασίας', '', '➕  Task breakdown', '➕  Defalcarea lucrării', '➕  Aufgliederung der Arbeit', '➕  Décomposition de la tâche', '➕  Desglose de la tarea', "➕  Suddivisione dell'attività"),
+    ('➕  Ανάλυση σε πολλές εργασίες', '', '➕  Breakdown in many tasks', '➕  Defalcare în mai multe lucrări', '➕  Aufgliederung in vielen Arbeiten', '➕  Décomposition sur plusieurs tâches', '➕  Desglose en varias tareas', '➕  Suddivisione in più attività'),
+    ('Προβολή:', '', 'View:', 'Vizualizare:', 'Ansicht:', 'Affichage :', 'Vista:', 'Vista:'),
+    ('📋 Εργασία ▸ Ανάλυση', '', '📋 Task ▸ Breakdown', '📋 Lucrare ▸ Defalcare', '📋 Arbeit ▸ Aufgliederung', '📋 Tâche ▸ Décomposition', '📋 Tarea ▸ Desglose', '📋 Attività ▸ Suddivisione'),
+    ('🧩 Ανάλυση ▸ Εργασία (π.χ. όλη η ΠΥΛΗ 830)', '', '🧩 Breakdown ▸ Task (e.g. all of GATE 830)', '🧩 Defalcare ▸ Lucrare (ex. toată POARTA 830)', '🧩 Aufgliederung ▸ Arbeit (z. B. ganzes TOR 830)', '🧩 Décomposition ▸ Tâche (p. ex. tout le PORTAIL 830)', '🧩 Desglose ▸ Tarea (p. ej. toda la PUERTA 830)', '🧩 Suddivisione ▸ Attività (es. tutto il VARCO 830)'),
+    ('🔍 Αναζήτηση (π.χ. ΦΑΣΗ Α)…', '', '🔍 Search (e.g. PHASE A)…', '🔍 Căutare (ex. FAZA A)…', '🔍 Suche (z. B. PHASE A)…', '🔍 Recherche (p. ex. PHASE A)…', '🔍 Buscar (p. ej. FASE A)…', '🔍 Cerca (es. FASE A)…'),
+    ('Κρύψε τα ολοκληρωμένα', '', 'Hide completed', 'Ascunde cele finalizate', 'Abgeschlossene ausblenden', 'Masquer les terminées', 'Ocultar terminadas', 'Nascondi completate'),
+    ('Σύμπτυξη σε 1ο επίπεδο', '', 'Collapse to 1st level', 'Restrânge la primul nivel', 'Auf 1. Ebene zuklappen', 'Réduire au 1er niveau', 'Contraer al 1.er nivel', 'Comprimi al 1° livello'),
+    ('Τέλος', '', 'End', 'Sfârșit', 'Ende', 'Fin', 'Fin', 'Fine'),
+    ('Εργασία / ανάλυση', '', 'Task / breakdown', 'Lucrare / defalcare', 'Arbeit / Aufgliederung', 'Tâche / décomposition', 'Tarea / desglose', 'Attività / suddivisione'),
+    ('Υπο-εργ.', '', 'Sub-tasks', 'Sub-lucrări', 'Teilarb.', 'Sous-tâches', 'Subtareas', 'Sotto-att.'),
+    ('✔ Τέλος', '', '✔ Finish', '✔ Sfârșit', '✔ Ende', '✔ Fin', '✔ Fin', '✔ Fine'),
+    ('📓 Ημέρα', '', '📓 Day', '📓 Zi', '📓 Tag', '📓 Jour', '📓 Día', '📓 Giorno'),
+    ('— χωρίς ανάλυση', '', '— no breakdown', '— fără defalcare', '— ohne Aufgliederung', '— sans décomposition', '— sin desglose', '— senza suddivisione'),
+    ('Διαλέξτε πρώτα μία ή περισσότερες γραμμές από το δέντρο.', '', 'Select one or more rows of the tree first.', 'Selectați întâi unul sau mai multe rânduri.', 'Zuerst eine oder mehrere Zeilen wählen.', "Sélectionnez d'abord une ou plusieurs lignes.", 'Seleccione primero una o varias filas.', 'Seleziona prima una o più righe.'),
+    ('➕ {0} υπο-εργασίες σε {1} εργασί{2}', '', '➕ {0} sub-tasks in {1} task(s)', '➕ {0} sub-lucrări în {1} lucrări', '➕ {0} Teilarbeiten in {1} Arbeit(en)', '➕ {0} sous-tâches dans {1} tâche(s)', '➕ {0} subtareas en {1} tarea(s)', '➕ {0} sotto-attività in {1} attività'),
+    ('✏ Διορθώθηκε', '', '✏ Edited', '✏ Editat', '✏ Bearbeitet', '✏ Modifié', '✏ Editado', '✏ Modificato'),
+    ('Διαλέξτε ένα επίπεδο της ανάλυσης (όχι εργασία).', '', 'Select a breakdown level (not a task).', 'Selectați un nivel al defalcării (nu o lucrare).', 'Eine Ebene der Aufgliederung wählen (keine Arbeit).', 'Choisissez un niveau de décomposition (pas une tâche).', 'Seleccione un nivel del desglose (no una tarea).', "Seleziona un livello della suddivisione (non un'attività)."),
+    ('⬆ Ανέβηκε ένα επίπεδο', '', '⬆ Moved one level up', '⬆ Mutat un nivel mai sus', '⬆ Eine Ebene höher verschoben', "⬆ Remonté d'un niveau", '⬆ Subido un nivel', '⬆ Spostato su di un livello'),
+    ('Η ανάλυση μετακινείται μόνο μέσα στην ίδια εργασία', '', 'The breakdown only moves within the same task', 'Defalcarea se mută doar în aceeași lucrare', 'Aufgliederung nur innerhalb derselben Arbeit verschiebbar', 'La décomposition ne se déplace que dans la même tâche', 'El desglose solo se mueve dentro de la misma tarea', 'La suddivisione si sposta solo nella stessa attività'),
+    ('↕ Μετακινήθηκε', '', '↕ Moved', '↕ Mutat', '↕ Verschoben', '↕ Déplacé', '↕ Movido', '↕ Spostato'),
+    ('Να κλείσουν {0} γραμμές με ημερομηνία σήμερα;', '', "Close {0} rows with today's date?", 'Închideți {0} rânduri cu data de azi?', '{0} Zeilen mit heutigem Datum abschließen?', "Clôturer {0} lignes à la date d'aujourd'hui ?", '¿Cerrar {0} filas con fecha de hoy?', 'Chiudere {0} righe con la data di oggi?'),
+    ('✔ {0} τελείωσαν', '', '✔ {0} finished', '✔ {0} terminate', '✔ {0} fertig', '✔ {0} terminées', '✔ {0} terminadas', '✔ {0} finite'),
+    ('Να ξεκινήσουν {0} γραμμές σήμερα;', '', 'Start {0} rows today?', 'Începeți {0} rânduri azi?', '{0} Zeilen heute starten?', "Commencer {0} lignes aujourd'hui ?", '¿Iniciar {0} filas hoy?', 'Iniziare {0} righe oggi?'),
+    ('▶ {0} ξεκίνησαν', '', '▶ {0} started', '▶ {0} începute', '▶ {0} begonnen', '▶ {0} commencées', '▶ {0} iniciadas', '▶ {0} iniziate'),
+    ('Να σβηστούν έναρξη / τέλος / πρόοδος σε {0} γραμμές;', '', 'Clear start / finish / progress in {0} rows?', 'Ștergeți început / sfârșit / progres în {0} rânduri?', 'Start / Ende / Fortschritt in {0} Zeilen löschen?', 'Effacer début / fin / avancement sur {0} lignes ?', '¿Borrar inicio / fin / avance en {0} filas?', 'Cancellare inizio / fine / avanzamento in {0} righe?'),
+    ('Ποσοστό για {0} γραμμ{1} (0–100):', '', 'Percentage for {0} row(s) (0–100):', 'Procent pentru {0} rânduri (0–100):', 'Prozent für {0} Zeile(n) (0–100):', 'Pourcentage pour {0} ligne(s) (0–100) :', 'Porcentaje para {0} fila(s) (0–100):', 'Percentuale per {0} righe (0–100):'),
+    ('🗑 {0} υπο-εργασίες', '', '🗑 {0} sub-tasks', '🗑 {0} sub-lucrări', '🗑 {0} Teilarbeiten', '🗑 {0} sous-tâches', '🗑 {0} subtareas', '🗑 {0} sotto-attività'),
+    ('Η εργασία δεν έχει ανάλυση για αντιγραφή.', '', 'The task has no breakdown to copy.', 'Lucrarea nu are defalcare de copiat.', 'Die Arbeit hat keine Aufgliederung zum Kopieren.', "La tâche n'a pas de décomposition à copier.", 'La tarea no tiene desglose para copiar.', "L'attività non ha una suddivisione da copiare."),
+    ('📋 Η ανάλυση μπήκε σε {0} εργασίες', '', '📋 The breakdown was added to {0} tasks', '📋 Defalcarea a fost adăugată la {0} lucrări', '📋 Aufgliederung in {0} Arbeiten übernommen', '📋 Décomposition ajoutée à {0} tâches', '📋 El desglose se añadió a {0} tareas', '📋 Suddivisione aggiunta a {0} attività'),
+    ('➕ Ανάλυση εδώ…', '', '➕ Breakdown here…', '➕ Defalcare aici…', '➕ Aufgliederung hier…', '➕ Décomposition ici…', '➕ Desglose aquí…', '➕ Suddivisione qui…'),
+    ('💡 Σύρετε ένα επίπεδο με το ποντίκι για να το βάλετε αλλού', '', '💡 Drag a level with the mouse to move it elsewhere', '💡 Trageți un nivel cu mouse-ul pentru a-l muta', '💡 Ebene mit der Maus an eine andere Stelle ziehen', '💡 Faites glisser un niveau pour le déplacer', '💡 Arrastre un nivel con el ratón para moverlo', '💡 Trascina un livello con il mouse per spostarlo'),
+    ('🔢 Σειρά εργασιών', '', '🔢 Task order', '🔢 Ordinea lucrărilor', '🔢 Reihenfolge der Arbeiten', '🔢 Ordre des tâches', '🔢 Orden de tareas', '🔢 Ordine delle attività'),
+    ('💾 Αποθήκευση της σειράς ως πρότυπο…', '', '💾 Save the order as a template…', '💾 Salvează ordinea ca șablon…', '💾 Reihenfolge als Vorlage speichern…', "💾 Enregistrer l'ordre comme modèle…", '💾 Guardar el orden como plantilla…', "💾 Salva l'ordine come modello…"),
+    ('Εφαρμογή', '', 'Apply', 'Aplică', 'Anwenden', 'Appliquer', 'Aplicar', 'Applica'),
+    ('Πρότυπο', '', 'Template', 'Șablon', 'Vorlage', 'Modèle', 'Plantilla', 'Modello'),
+    ('Όνομα προτύπου:', '', 'Template name:', 'Nume șablon:', 'Vorlagenname:', 'Nom du modèle :', 'Nombre de plantilla:', 'Nome modello:'),
+    ('Θεμέλιο – ', '', 'Foundation – ', 'Fundație – ', 'Fundament – ', 'Fondation – ', 'Cimiento – ', 'Fondazione –'),
+    ('Σύνδεση', '', 'Link', 'Legătură', 'Verknüpfung', 'Lien', 'Vínculo', 'Collegamento'),
+    ('Καθυστ.', '', 'Lag', 'Decalaj', 'Verzug', 'Décalage', 'Desfase', 'Ritardo'),
+    ('🧪 Έλεγχος (πύλη)', '', '🧪 Check (gate)', '🧪 Control (poartă)', '🧪 Prüfung (Tor)', '🧪 Contrôle (étape)', '🧪 Control (puerta)', '🧪 Controllo (varco)'),
+    ('📋 Πρότυπο σειράς εργασιών', '', '📋 Task sequence template', '📋 Șablon secvență lucrări', '📋 Vorlage Arbeitsfolge', '📋 Modèle de séquence de tâches', '📋 Plantilla de secuencia de tareas', '📋 Modello di sequenza attività'),
+    ('π.χ. Θεμέλιο αποζεύκτη', '', 'e.g. Disconnector foundation', 'ex. Fundație separator', 'z. B. Trenner-Fundament', 'p. ex. Fondation de sectionneur', 'p. ej. Cimiento de seccionador', 'es. Fondazione sezionatore'),
+    ('📚 Από βιβλιοθήκη', '', '📚 From library', '📚 Din bibliotecă', '📚 Aus Bibliothek', '📚 Depuis la bibliothèque', '📚 Desde biblioteca', '📚 Dalla libreria'),
+    (' ημ.', '', ' d', ' z', ' T', ' j', ' d', ' gg'),
+    (' (εδώ: με «{0}»)', '', ' (here: with "{0}")', ' (aici: cu „{0}”)', ' (hier: mit „{0}“)', ' (ici : avec « {0} »)', ' (aquí: con «{0}»)', ' (qui: con «{0}»)'),
+    ('Σύνδεση με την προηγούμενη εργασία', '', 'Link with the previous task', 'Legătură cu lucrarea anterioară', 'Verknüpfung mit der vorherigen Arbeit', 'Lien avec la tâche précédente', 'Vínculo con la tarea anterior', "Collegamento con l'attività precedente"),
+    ('Δώστε ένα όνομα στο πρότυπο.', '', 'Give the template a name.', 'Dați un nume șablonului.', 'Vorlage benennen.', 'Donnez un nom au modèle.', 'Dé un nombre a la plantilla.', 'Dai un nome al modello.'),
+    ('Προσθέστε τουλάχιστον μία εργασία.', '', 'Add at least one task.', 'Adăugați cel puțin o lucrare.', 'Mindestens eine Arbeit hinzufügen.', 'Ajoutez au moins une tâche.', 'Añada al menos una tarea.', "Aggiungi almeno un'attività."),
+    ('📋 Εργασίες από πρότυπο σειράς', '', '📋 Tasks from a sequence template', '📋 Lucrări din șablon de secvență', '📋 Arbeiten aus Folge-Vorlage', '📋 Tâches depuis un modèle de séquence', '📋 Tareas desde plantilla de secuencia', '📋 Attività da modello di sequenza'),
+    ('{0}  ({1} εργασίες)', '', '{0}  ({1} tasks)', '{0}  ({1} lucrări)', '{0}  ({1} Arbeiten)', '{0}  ({1} tâches)', '{0}  ({1} tareas)', '{0}  ({1} attività)'),
+    ('1️⃣ Πρότυπο:', '', '1️⃣ Template:', '1️⃣ Șablon:', '1️⃣ Vorlage:', '1️⃣ Modèle :', '1️⃣ Plantilla:', '1️⃣ Modello:'),
+    ('2️⃣ Σε ποια θεμέλια:', '', '2️⃣ Which foundations:', '2️⃣ Ce fundații:', '2️⃣ Welche Fundamente:', '2️⃣ Quelles fondations :', '2️⃣ Qué cimientos:', '2️⃣ Quali fondazioni:'),
+    ('ή νέα θεμέλια, π.χ. Ζυγός 1, Ζυγός 2 (με κόμμα)', '', 'or new foundations, e.g. Bay 1, Bay 2 (comma-separated)', 'sau fundații noi, ex. Travee 1, Travee 2 (cu virgulă)', 'oder neue Fundamente, z. B. Feld 1, Feld 2 (mit Komma)', 'ou nouvelles fondations, p. ex. Travée 1, Travée 2 (virgules)', 'o nuevos cimientos, p. ej. Vano 1, Vano 2 (con comas)', 'o nuove fondazioni, es. Campata 1, Campata 2 (con virgole)'),
+    ('3️⃣ Έναρξη:', '', '3️⃣ Start:', '3️⃣ Început:', '3️⃣ Start:', '3️⃣ Début :', '3️⃣ Inicio:', '3️⃣ Inizio:'),
+    ('Όλα τα θεμέλια ξεκινούν μαζί', '', 'All foundations start together', 'Toate fundațiile încep împreună', 'Alle Fundamente beginnen gleichzeitig', 'Toutes les fondations commencent ensemble', 'Todos los cimientos empiezan a la vez', 'Tutte le fondazioni iniziano insieme'),
+    ('Το ίδιο συνεργείο πάει από θεμέλιο σε θεμέλιο (κλιμακωτά)', '', 'The same crew moves from foundation to foundation (staggered)', 'Aceeași echipă trece de la o fundație la alta (eșalonat)', 'Derselbe Trupp zieht von Fundament zu Fundament (gestaffelt)', 'La même équipe passe de fondation en fondation (échelonné)', 'La misma cuadrilla pasa de cimiento en cimiento (escalonado)', 'La stessa squadra passa da fondazione a fondazione (scaglionato)'),
+    ('Συνεργεία:', '', 'Crews:', 'Echipe:', 'Trupps:', 'Équipes :', 'Cuadrillas:', 'Squadre:'),
+    ('📋 Δημιουργία', '', '📋 Create', '📋 Creare', '📋 Erstellen', '📋 Créer', '📋 Crear', '📋 Crea'),
+    ('Τσεκάρετε θεμέλια ή γράψτε νέα.', '', 'Tick foundations or write new ones.', 'Bifați fundații sau scrieți altele noi.', 'Fundamente ankreuzen oder neue eingeben.', 'Cochez des fondations ou saisissez-en de nouvelles.', 'Marque cimientos o escriba nuevos.', 'Spunta le fondazioni o scrivine di nuove.'),
+    ('👷 Εργολάβοι & ειδικότητες', '', '👷 Subcontractors & trades', '👷 Subcontractanți & specialități', '👷 Subunternehmer & Gewerke', '👷 Sous-traitants & corps de métier', '👷 Subcontratistas y oficios', '👷 Subappaltatori e mestieri'),
+    ('Ειδικότητες (με κόμμα)', '', 'Trades (comma-separated)', 'Specialități (cu virgulă)', 'Gewerke (mit Komma)', 'Corps de métier (virgules)', 'Oficios (con comas)', 'Mestieri (con virgole)'),
+    ('Τηλέφωνο', '', 'Phone', 'Telefon', 'Telefon', 'Téléphone', 'Teléfono', 'Telefono'),
+    ('➕ Νέος εργολάβος', '', '➕ New subcontractor', '➕ Subcontractant nou', '➕ Neuer Subunternehmer', '➕ Nouveau sous-traitant', '➕ Nuevo subcontratista', '➕ Nuovo subappaltatore'),
+    ('🗑 Αφαίρεση', '', '🗑 Remove', '🗑 Elimină', '🗑 Entfernen', '🗑 Retirer', '🗑 Quitar', '🗑 Rimuovi'),
+    ('Ειδικότητες: ', '', 'Trades: ', 'Specialități: ', 'Gewerke: ', 'Corps de métier : ', 'Oficios: ', 'Mestieri:'),
+    ('📅 Ημερομηνίες φάσης', '', '📅 Phase dates', '📅 Datele fazei', '📅 Phasendaten', '📅 Dates de la phase', '📅 Fechas de la fase', '📅 Date della fase'),
+    ('Η λήξη είναι πριν από την έναρξη.', '', 'The end is before the start.', 'Sfârșitul este înainte de început.', 'Das Ende liegt vor dem Start.', 'La fin est avant le début.', 'El fin es anterior al inicio.', "La fine è prima dell'inizio."),
+    ('🧪 Ποιοτικός έλεγχος', '', '🧪 Quality check', '🧪 Control de calitate', '🧪 Qualitätsprüfung', '🧪 Contrôle qualité', '🧪 Control de calidad', '🧪 Controllo qualità'),
+    ('✅ Πέρασε', '', '✅ Passed', '✅ Admis', '✅ Bestanden', '✅ Réussi', '✅ Superado', '✅ Superato'),
+    ('❌ Απέτυχε', '', '❌ Failed', '❌ Respins', '❌ Nicht bestanden', '❌ Échoué', '❌ Fallido', '❌ Non superato'),
+    ('Αποτέλεσμα:', '', 'Result:', 'Rezultat:', 'Ergebnis:', 'Résultat :', 'Resultado:', 'Risultato:'),
+    ('π.χ. Ev2 = 92 MPa · συμπύκνωση 98%', '', 'e.g. Ev2 = 92 MPa · compaction 98%', 'ex. Ev2 = 92 MPa · compactare 98%', 'z. B. Ev2 = 92 MPa · Verdichtung 98%', 'p. ex. Ev2 = 92 MPa · compactage 98%', 'p. ej. Ev2 = 92 MPa · compactación 98%', 'es. Ev2 = 92 MPa · compattazione 98%'),
+    ('Μέτρηση:', '', 'Measurement:', 'Măsurătoare:', 'Messwert:', 'Mesure :', 'Medición:', 'Misura:'),
+    ('π.χ. ≥ 80 MPa · ≥ 95% Proctor', '', 'e.g. ≥ 80 MPa · ≥ 95% Proctor', 'ex. ≥ 80 MPa · ≥ 95% Proctor', 'z. B. ≥ 80 MPa · ≥ 95% Proctor', 'p. ex. ≥ 80 MPa · ≥ 95% Proctor', 'p. ej. ≥ 80 MPa · ≥ 95% Proctor', 'es. ≥ 80 MPa · ≥ 95% Proctor'),
+    ('Όριο / απαίτηση:', '', 'Limit / requirement:', 'Limită / cerință:', 'Grenzwert / Anforderung:', 'Limite / exigence :', 'Límite / requisito:', 'Limite / requisito:'),
+    ('Εργαστήριο / επιβλέπων', '', 'Laboratory / supervisor', 'Laborator / supraveghetor', 'Labor / Bauleitung', 'Laboratoire / contrôleur', 'Laboratorio / supervisor', 'Laboratorio / direttore lavori'),
+    ('📎 Πιστοποιητικά / φωτογραφίες:', '', '📎 Certificates / photos:', '📎 Certificate / fotografii:', '📎 Zertifikate / Fotos:', '📎 Certificats / photos :', '📎 Certificados / fotos:', '📎 Certificati / foto:'),
+    ('📎 Προσθήκη αρχείων…', '', '📎 Add files…', '📎 Adăugare fișiere…', '📎 Dateien hinzufügen…', '📎 Ajouter des fichiers…', '📎 Añadir archivos…', '📎 Aggiungi file…'),
+    ('📂 Άνοιγμα', '', '📂 Open', '📂 Deschide', '📂 Öffnen', '📂 Ouvrir', '📂 Abrir', '📂 Apri'),
+    ("<span style='color:%s'>Ιστορικό: %s</span>", '', "<span style='color:%s'>History: %s</span>", "<span style='color:%s'>Istoric: %s</span>", "<span style='color:%s'>Verlauf: %s</span>", "<span style='color:%s'>Historique : %s</span>", "<span style='color:%s'>Historial: %s</span>", "<span style='color:%s'>Cronologia: %s</span>"),
+    ('   (δεν υπάρχει σε αυτόν τον υπολογιστή)', '', '   (not on this computer)', '   (nu există pe acest calculator)', '   (nicht auf diesem Computer)', '   (absent de cet ordinateur)', '   (no está en este equipo)', '   (non presente su questo computer)'),
+    ('Πιστοποιητικά / φωτογραφίες', '', 'Certificates / photos', 'Certificate / fotografii', 'Zertifikate / Fotos', 'Certificats / photos', 'Certificados / fotos', 'Certificati / foto'),
+    ('PDF / εικόνες (*.pdf *.PDF ', 'f', 'PDF / images (*.pdf *.PDF ', 'PDF / imagini (*.pdf *.PDF ', 'PDF / Bilder (*.pdf *.PDF ', 'PDF / images (*.pdf *.PDF ', 'PDF / imágenes (*.pdf *.PDF ', 'PDF / immagini (*.pdf *.PDF'),
+    ('<b>{0}</b><br>Πρόγραμμα: {1} – {2}', '', '<b>{0}</b><br>Schedule: {1} – {2}', '<b>{0}</b><br>Grafic: {1} – {2}', '<b>{0}</b><br>Plan: {1} – {2}', '<b>{0}</b><br>Planning : {1} – {2}', '<b>{0}</b><br>Programa: {1} – {2}', '<b>{0}</b><br>Programma: {1} – {2}'),
+    ('<br>Πραγματικό: {0} – {1}', '', '<br>Actual: {0} – {1}', '<br>Real: {0} – {1}', '<br>Ist: {0} – {1}', '<br>Réel : {0} – {1}', '<br>Real: {0} – {1}', '<br>Effettivo: {0} – {1}'),
+    ('<br>Πρόβλεψη λήξης: {0}', '', '<br>Forecast end: {0}', '<br>Sfârșit estimat: {0}', '<br>Prognose Ende: {0}', '<br>Fin prévue : {0}', '<br>Fin prevista: {0}', '<br>Fine prevista: {0}'),
+    ('<br><i>Σύρετε για νέα έναρξη · την άκρη για νέα διάρκεια</i>', '', '<br><i>Drag for a new start · the edge for a new duration</i>', '<br><i>Trageți pentru un nou început · marginea pentru o nouă durată</i>', '<br><i>Ziehen für neuen Start · Rand für neue Dauer</i>', '<br><i>Glissez pour un nouveau début · le bord pour une nouvelle durée</i>', '<br><i>Arrastre para nuevo inicio · el borde para nueva duración</i>', '<br><i>Trascina per un nuovo inizio · il bordo per una nuova durata</i>'),
+    ('📊 {0}: νέα έναρξη {1}', '', '📊 {0}: new start {1}', '📊 {0}: început nou {1}', '📊 {0}: neuer Start {1}', '📊 {0} : nouveau début {1}', '📊 {0}: nuevo inicio {1}', '📊 {0}: nuovo inizio {1}'),
+    ('📊 {0}: διάρκεια {1} εργάσιμες', '', '📊 {0}: duration {1} working days', '📊 {0}: durată {1} zile lucrătoare', '📊 {0}: Dauer {1} Arbeitstage', '📊 {0} : durée {1} jours ouvrés', '📊 {0}: duración {1} días laborables', '📊 {0}: durata {1} giorni lavorativi'),
+    ('📅 Εισαγωγή χρονοδιαγράμματος', '', '📅 Import schedule', '📅 Import grafic', '📅 Zeitplan importieren', '📅 Importer un planning', '📅 Importar cronograma', '📅 Importa cronoprogramma'),
+    ('Πού να μπει;', '', 'Where should it go?', 'Unde să fie pus?', 'Wohin?', 'Où le placer ?', '¿Dónde ponerlo?', 'Dove inserirlo?'),
+    ('🆕 Νέο έργο', '', '🆕 New project', '🆕 Proiect nou', '🆕 Neues Projekt', '🆕 Nouveau projet', '🆕 Nuevo proyecto', '🆕 Nuovo progetto'),
+    ('🔄 Ενημέρωση του έργου «{0}» (η πρόοδος μένει)', '', '🔄 Update project "{0}" (progress is kept)', '🔄 Actualizare proiect „{0}” (progresul rămâne)', '🔄 Projekt „{0}“ aktualisieren (Fortschritt bleibt)', "🔄 Mettre à jour le projet « {0} » (l'avancement est conservé)", '🔄 Actualizar el proyecto «{0}» (el avance se conserva)', "🔄 Aggiorna il progetto «{0}» (l'avanzamento resta)"),
+    ('⚖ Ανάλογα με τη διάρκεια (αυτόματα 1–10)', '', '⚖ By duration (automatic 1–10)', '⚖ După durată (automat 1–10)', '⚖ Nach Dauer (automatisch 1–10)', '⚖ Selon la durée (auto 1–10)', '⚖ Según la duración (automático 1–10)', '⚖ In base alla durata (automatico 1–10)'),
+    ('Ίδια για όλες (5)', '', 'Same for all (5)', 'La fel pentru toate (5)', 'Gleich für alle (5)', 'Identique pour toutes (5)', 'Igual para todas (5)', 'Uguale per tutte (5)'),
+    ('🧱 Από τις ομάδες του χρονοδιαγράμματος', '', "🧱 From the schedule's groups", '🧱 Din grupurile graficului', '🧱 Aus den Gruppen des Zeitplans', '🧱 Depuis les groupes du planning', '🧱 Desde los grupos del cronograma', '🧱 Dai gruppi del cronoprogramma'),
+    ('Όλες σε μία ζώνη', '', 'All in one zone', 'Toate într-o zonă', 'Alle in einer Zone', 'Toutes dans une zone', 'Todas en una zona', 'Tutte in una zona'),
+    ('Να περάσει και η % ολοκλήρωσης από το χρονοδιάγραμμα', '', 'Also take the % complete from the schedule', 'Preia și % de finalizare din grafic', 'Auch den Fertigstellungsgrad aus dem Zeitplan übernehmen', "Reprendre aussi le % d'achèvement du planning", 'Tomar también el % completado del cronograma', 'Prendi anche la % di completamento dal cronoprogramma'),
+    ('Βαρύτητα:', '', 'Weight:', 'Pondere:', 'Gewichtung:', 'Poids :', 'Peso:', 'Peso:'),
+    ('Θεμέλια / ζώνες:', '', 'Foundations / zones:', 'Fundații / zone:', 'Fundamente / Zonen:', 'Fondations / zones :', 'Cimientos / zonas:', 'Fondazioni / zone:'),
+    ('Ζώνη', '', 'Zone', 'Zonă', 'Zone', 'Zone', 'Zona', 'Zona'),
+    ('Αλλαγή στο έργο', '', 'Change in project', 'Modificare în proiect', 'Änderung im Projekt', 'Changement dans le projet', 'Cambio en el proyecto', 'Modifica nel progetto'),
+    ('✔ Εισαγωγή', '', '✔ Import', '✔ Import', '✔ Importieren', '✔ Importer', '✔ Importar', '✔ Importa'),
+    ('🆕 νέα εργασία', '', '🆕 new task', '🆕 lucrare nouă', '🆕 neue Arbeit', '🆕 nouvelle tâche', '🆕 nueva tarea', '🆕 nuova attività'),
+    ('✏️ όνομα: «{0}» → «{1}»', '', '✏️ name: "{0}" → "{1}"', '✏️ nume: „{0}” → „{1}”', '✏️ Name: „{0}“ → „{1}“', '✏️ nom : « {0} » → « {1} »', '✏️ nombre: «{0}» → «{1}»', '✏️ nome: «{0}» → «{1}»'),
+    ('= χωρίς αλλαγή', '', '= no change', '= fără modificare', '= keine Änderung', '= aucun changement', '= sin cambios', '= nessuna modifica'),
+    ('Διπλό κλικ για μετονομασία της ζώνης', '', 'Double-click to rename the zone', 'Dublu-clic pentru redenumirea zonei', 'Doppelklick zum Umbenennen der Zone', 'Double-clic pour renommer la zone', 'Doble clic para renombrar la zona', 'Doppio clic per rinominare la zona'),
+    (' · {0} δεν υπάρχουν πια στο χρονοδιάγραμμα (μένουν στο έργο)', '', ' · {0} are no longer in the schedule (they stay in the project)', ' · {0} nu mai sunt în grafic (rămân în proiect)', ' · {0} sind nicht mehr im Zeitplan (bleiben im Projekt)', ' · {0} ne sont plus dans le planning (restent dans le projet)', ' · {0} ya no están en el cronograma (quedan en el proyecto)', ' · {0} non sono più nel cronoprogramma (restano nel progetto)'),
+    ('Ιαν', '', 'Jan', 'Ian', 'Jan', 'janv', 'ene', 'gen'),
+    ('Φεβ', '', 'Feb', 'Feb', 'Feb', 'févr', 'feb', 'feb'),
+    ('Μαρ', '', 'Mar', 'Mar', 'Mär', 'mars', 'mar', 'mar'),
+    ('Απρ', '', 'Apr', 'Apr', 'Apr', 'avr', 'abr', 'apr'),
+    ('Μαΐ', '', 'May', 'Mai', 'Mai', 'mai', 'may', 'mag'),
+    ('Ιουν', '', 'Jun', 'Iun', 'Jun', 'juin', 'jun', 'giu'),
+    ('Ιουλ', '', 'Jul', 'Iul', 'Jul', 'juil', 'jul', 'lug'),
+    ('Αυγ', '', 'Aug', 'Aug', 'Aug', 'août', 'ago', 'ago'),
+    ('Σεπ', '', 'Sep', 'Sep', 'Sep', 'sept', 'sep', 'set'),
+    ('Οκτ', '', 'Oct', 'Oct', 'Okt', 'oct', 'oct', 'ott'),
+    ('Νοε', '', 'Nov', 'Noi', 'Nov', 'nov', 'nov', 'nov'),
+    ('Δεκ', '', 'Dec', 'Dec', 'Dez', 'déc', 'dic', 'dic'),
+    ('<b>{0} {1}</b><br>{2} → {3} · {4} ημ.', '', '<b>{0} {1}</b><br>{2} → {3} · {4} d', '<b>{0} {1}</b><br>{2} → {3} · {4} z', '<b>{0} {1}</b><br>{2} → {3} · {4} T', '<b>{0} {1}</b><br>{2} → {3} · {4} j', '<b>{0} {1}</b><br>{2} → {3} · {4} d', '<b>{0} {1}</b><br>{2} → {3} · {4} gg'),
+    ('<br>Ολοκλήρωση: {0}%', '', '<br>Complete: {0}%', '<br>Finalizat: {0}%', '<br>Fertig: {0}%', '<br>Achevé : {0}%', '<br>Completado: {0}%', '<br>Completato: {0}%'),
+    ('<br>Πόροι: {0}', '', '<br>Resources: {0}', '<br>Resurse: {0}', '<br>Ressourcen: {0}', '<br>Ressources : {0}', '<br>Recursos: {0}', '<br>Risorse: {0}'),
+    ("<br><span style='color:#e74c3c'>Κρίσιμη διαδρομή</span>", '', "<br><span style='color:#e74c3c'>Critical path</span>", "<br><span style='color:#e74c3c'>Drum critic</span>", "<br><span style='color:#e74c3c'>Kritischer Pfad</span>", "<br><span style='color:#e74c3c'>Chemin critique</span>", "<br><span style='color:#e74c3c'>Ruta crítica</span>", "<br><span style='color:#e74c3c'>Percorso critico</span>"),
+    ('<br>Βασικό: {0} → {1}', '', '<br>Baseline: {0} → {1}', '<br>Referință: {0} → {1}', '<br>Basisplan: {0} → {1}', '<br>Référence : {0} → {1}', '<br>Línea base: {0} → {1}', '<br>Baseline: {0} → {1}'),
+    ('📂 Άνοιγμα…', '', '📂 Open…', '📂 Deschide…', '📂 Öffnen…', '📂 Ouvrir…', '📂 Abrir…', '📂 Apri…'),
+    ('Άνοιγμα .mpp / .xml / .mpx / .xer (ή σύρετε το αρχείο εδώ)', '', 'Open .mpp / .xml / .mpx / .xer (or drag the file here)', 'Deschide .mpp / .xml / .mpx / .xer (sau trageți fișierul aici)', '.mpp / .xml / .mpx / .xer öffnen (oder Datei hierher ziehen)', 'Ouvrir .mpp / .xml / .mpx / .xer (ou glissez le fichier ici)', 'Abrir .mpp / .xml / .mpx / .xer (o arrastre el archivo aquí)', 'Apri .mpp / .xml / .mpx / .xer (o trascina il file qui)'),
+    ('Ξαναδιάβασμα του αρχείου', '', 'Re-read the file', 'Recitește fișierul', 'Datei neu einlesen', 'Relire le fichier', 'Volver a leer el archivo', 'Rileggi il file'),
+    ('📥 Στο έργο…', '', '📥 To project…', '📥 În proiect…', '📥 Ins Projekt…', '📥 Vers le projet…', '📥 Al proyecto…', '📥 Nel progetto…'),
+    ('Εισαγωγή / ενημέρωση του έργου από αυτό το χρονοδιάγραμμα', '', 'Import / update the project from this schedule', 'Import / actualizare proiect din acest grafic', 'Projekt aus diesem Zeitplan importieren / aktualisieren', 'Importer / mettre à jour le projet depuis ce planning', 'Importar / actualizar el proyecto desde este cronograma', 'Importa / aggiorna il progetto da questo cronoprogramma'),
+    ('🔍 Αναζήτηση εργασίας…', '', '🔍 Search task…', '🔍 Căutare lucrare…', '🔍 Arbeit suchen…', '🔍 Rechercher une tâche…', '🔍 Buscar tarea…', '🔍 Cerca attività…'),
+    ('Ανάπτυξη όλων', '', 'Expand all', 'Extinde tot', 'Alle aufklappen', 'Tout développer', 'Expandir todo', 'Espandi tutto'),
+    ('Σύμπτυξη σε ομάδες', '', 'Collapse to groups', 'Restrânge la grupuri', 'Auf Gruppen zuklappen', 'Réduire aux groupes', 'Contraer a grupos', 'Comprimi ai gruppi'),
+    ('Εβδομάδες', '', 'Weeks', 'Săptămâni', 'Wochen', 'Semaines', 'Semanas', 'Settimane'),
+    ('Μήνες', '', 'Months', 'Luni', 'Monate', 'Mois', 'Meses', 'Mesi'),
+    ('Όλο το έργο', '', 'Whole project', 'Tot proiectul', 'Ganzes Projekt', 'Tout le projet', 'Todo el proyecto', 'Tutto il progetto'),
+    ('Κλίμακα (ή Ctrl + ροδέλα πάνω στο Gantt)', '', 'Scale (or Ctrl + wheel over the Gantt)', 'Scară (sau Ctrl + rotiță pe Gantt)', 'Maßstab (oder Strg + Mausrad im Gantt)', 'Échelle (ou Ctrl + molette sur le Gantt)', 'Escala (o Ctrl + rueda sobre el Gantt)', 'Scala (o Ctrl + rotella sul Gantt)'),
+    ('🎯 Σήμερα', '', '🎯 Today', '🎯 Azi', '🎯 Heute', "🎯 Aujourd'hui", '🎯 Hoy', '🎯 Oggi'),
+    ('Κρίσιμη', '', 'Critical', 'Critic', 'Kritisch', 'Critique', 'Crítica', 'Critico'),
+    ('Κόκκινες οι εργασίες της κρίσιμης διαδρομής', '', 'Critical-path tasks in red', 'Lucrările de pe drumul critic cu roșu', 'Arbeiten des kritischen Pfads in Rot', 'Tâches du chemin critique en rouge', 'Tareas de la ruta crítica en rojo', 'Attività del percorso critico in rosso'),
+    ('Βασικό', '', 'Baseline', 'Referință', 'Basisplan', 'Référence', 'Línea base', 'Baseline'),
+    ('Gantt σε PDF (A3 οριζόντιο) – ό,τι φαίνεται στο δέντρο', '', 'Gantt to PDF (A3 landscape) – whatever is shown in the tree', 'Gantt în PDF (A3 orizontal) – ce se vede în arbore', 'Gantt als PDF (A3 quer) – was im Baum sichtbar ist', "Gantt en PDF (A3 paysage) – ce qui est affiché dans l'arbre", 'Gantt a PDF (A3 horizontal) – lo que se ve en el árbol', "Gantt in PDF (A3 orizzontale) – ciò che è visibile nell'albero"),
+    ('📂  Άνοιγμα χρονοδιαγράμματος', '', '📂  Open schedule', '📂  Deschide grafic', '📂  Zeitplan öffnen', '📂  Ouvrir un planning', '📂  Abrir cronograma', '📂  Apri cronoprogramma'),
+    ('📅 Άνοιγμα χρονοδιαγράμματος', '', '📅 Open schedule', '📅 Deschide grafic', '📅 Zeitplan öffnen', '📅 Ouvrir un planning', '📅 Abrir cronograma', '📅 Apri cronoprogramma'),
+    ('⏳ Άνοιγμα {0}…', '', '⏳ Opening {0}…', '⏳ Se deschide {0}…', '⏳ Öffne {0}…', '⏳ Ouverture de {0}…', '⏳ Abriendo {0}…', '⏳ Apertura di {0}…'),
+    ('Διάρκεια', '', 'Duration', 'Durată', 'Dauer', 'Durée', 'Duración', 'Durata'),
+    ('Προκάτοχοι', '', 'Predecessors', 'Predecesori', 'Vorgänger', 'Prédécesseurs', 'Predecesoras', 'Predecessori'),
+    ('Πόροι', '', 'Resources', 'Resurse', 'Ressourcen', 'Ressources', 'Recursos', 'Risorse'),
+    ('  ·  {0} εργασίες', '', '  ·  {0} tasks', '  ·  {0} lucrări', '  ·  {0} Arbeiten', '  ·  {0} tâches', '  ·  {0} tareas', '  ·  {0} attività'),
+    (' ({0} κρίσιμες)', '', ' ({0} critical)', ' ({0} critice)', ' ({0} kritisch)', ' ({0} critiques)', ' ({0} críticas)', ' ({0} critiche)'),
+    ('  ·  κατάσταση {0}', '', '  ·  status {0}', '  ·  stare {0}', '  ·  Stand {0}', '  ·  état {0}', '  ·  estado {0}', '  ·  stato {0}'),
+    ('  ·  🔗 συνδεδεμένο με το έργο', '', '  ·  🔗 linked to the project', '  ·  🔗 legat de proiect', '  ·  🔗 mit dem Projekt verknüpft', '  ·  🔗 lié au projet', '  ·  🔗 vinculado al proyecto', '  ·  🔗 collegato al progetto'),
+    ('Gantt σε PDF', '', 'Gantt to PDF', 'Gantt în PDF', 'Gantt als PDF', 'Gantt en PDF', 'Gantt a PDF', 'Gantt in PDF'),
+    ('Το αρχείο είναι ανοιχτό. Κλείστε το και ξαναδοκιμάστε.', '', 'The file is open. Close it and try again.', 'Fișierul este deschis. Închideți-l și reîncercați.', 'Die Datei ist geöffnet. Schließen und erneut versuchen.', 'Le fichier est ouvert. Fermez-le et réessayez.', 'El archivo está abierto. Ciérrelo y vuelva a intentarlo.', 'Il file è aperto. Chiudilo e riprova.'),
+    ('Έργο', '', 'Project', 'Proiect', 'Projekt', 'Projet', 'Proyecto', 'Progetto'),
+    ('Θεμέλια', '', 'Foundations', 'Fundații', 'Fundamente', 'Fondations', 'Cimientos', 'Fondazioni'),
+    ('Εργασίες', '', 'Tasks', 'Lucrări', 'Arbeiten', 'Tâches', 'Tareas', 'Attività'),
+    ('Έτοιμο', '', 'Ready', 'Gata', 'Fertig', 'Prêt', 'Listo', 'Pronto'),
+    ('🧙 Οδηγός νέου έργου', '', '🧙 New project wizard', '🧙 Asistent proiect nou', '🧙 Assistent neues Projekt', '🧙 Assistant nouveau projet', '🧙 Asistente de nuevo proyecto', '🧙 Procedura guidata nuovo progetto'),
+    ('<h2>1. Πώς λέγεται το έργο;</h2>', '', '<h2>1. What is the project called?</h2>', '<h2>1. Cum se numește proiectul?</h2>', '<h2>1. Wie heißt das Projekt?</h2>', "<h2>1. Comment s'appelle le projet ?</h2>", '<h2>1. ¿Cómo se llama el proyecto?</h2>', '<h2>1. Come si chiama il progetto?</h2>'),
+    ('π.χ. BESS Αμύνταιο II – Θεμέλια', '', 'e.g. BESS Amyntaio II – Foundations', 'ex. BESS Amyntaio II – Fundații', 'z. B. BESS Amyntaio II – Fundamente', 'p. ex. BESS Amyntaio II – Fondations', 'p. ej. BESS Amyntaio II – Cimientos', 'es. BESS Amyntaio II – Fondazioni'),
+    ('Τοποθεσία:', '', 'Location:', 'Locație:', 'Ort:', 'Lieu :', 'Ubicación:', 'Località:'),
+    ('Κύριος έργου:', '', 'Owner:', 'Beneficiar:', 'Bauherr:', "Maître d'ouvrage :", 'Promotor:', 'Committente:'),
+    ('Ανάδοχος:', '', 'Contractor:', 'Antreprenor:', 'Auftragnehmer:', 'Entrepreneur :', 'Contratista:', 'Appaltatore:'),
+    ('Πόσα:', '', 'How many:', 'Câte:', 'Wie viele:', 'Combien :', 'Cuántos:', 'Quanti:'),
+    ('Όνομα (πρόθεμα):', '', 'Name (prefix):', 'Nume (prefix):', 'Name (Präfix):', 'Nom (préfixe) :', 'Nombre (prefijo):', 'Nome (prefisso):'),
+    ('Αρίθμηση από:', '', 'Numbering from:', 'Numerotare de la:', 'Nummerierung ab:', 'Numérotation à partir de :', 'Numeración desde:', 'Numerazione da:'),
+    ('Θα γίνουν:', '', 'Will be:', 'Vor fi:', 'Werden:', 'Seront :', 'Serán:', 'Saranno:'),
+    ('{0}   ·  βαρ. {1}  ·  {2} ημ.', '', '{0}   ·  wt. {1}  ·  {2} d', '{0}   ·  pond. {1}  ·  {2} z', '{0}   ·  Gew. {1}  ·  {2} T', '{0}   ·  poids {1}  ·  {2} j', '{0}   ·  peso {1}  ·  {2} d', '{0}   ·  peso {1}  ·  {2} gg'),
+    ('Ποιες ημέρες δουλεύετε:', '', 'Which days do you work:', 'În ce zile lucrați:', 'An welchen Tagen arbeiten Sie:', 'Quels jours travaillez-vous :', 'Qué días trabajan:', 'In quali giorni lavorate:'),
+    ('◀ Πίσω', '', '◀ Back', '◀ Înapoi', '◀ Zurück', '◀ Retour', '◀ Atrás', '◀ Indietro'),
+    ('Επόμενο ▶', '', 'Next ▶', 'Următor ▶', 'Weiter ▶', 'Suivant ▶', 'Siguiente ▶', 'Avanti ▶'),
+    ('Οδηγός', '', 'Wizard', 'Asistent', 'Assistent', 'Assistant', 'Asistente', 'Procedura guidata'),
+    ('Γράψτε ένα όνομα για το έργο.', '', 'Enter a name for the project.', 'Introduceți un nume pentru proiect.', 'Namen für das Projekt eingeben.', 'Saisissez un nom pour le projet.', 'Escriba un nombre para el proyecto.', 'Inserisci un nome per il progetto.'),
+    ('Τσεκάρετε τουλάχιστον μία εργασία.', '', 'Tick at least one task.', 'Bifați cel puțin o lucrare.', 'Mindestens eine Arbeit ankreuzen.', 'Cochez au moins une tâche.', 'Marque al menos una tarea.', "Spunta almeno un'attività."),
+    ('✔ Δημιουργία έργου', '', '✔ Create project', '✔ Creare proiect', '✔ Projekt erstellen', '✔ Créer le projet', '✔ Crear proyecto', '✔ Crea progetto'),
+    ('παλιές εκδόσεις', '', 'old versions', 'versiuni vechi', 'alte Versionen', 'anciennes versions', 'versiones antiguas', 'versioni precedenti'),
+    ('📱 Σύνδεση κινητού', '', '📱 Connect phone', '📱 Conectare telefon', '📱 Handy verbinden', '📱 Connecter un téléphone', '📱 Conectar móvil', '📱 Collega telefono'),
+    ('1. Εφαρμογή Android', '', '1. Android app', '1. Aplicația Android', '1. Android-App', '1. Application Android', '1. Aplicación Android', '1. App Android'),
+    ('2. Σύνδεση με τον server', '', '2. Connect to the server', '2. Conectare la server', '2. Mit dem Server verbinden', '2. Connexion au serveur', '2. Conectar al servidor', '2. Connessione al server'),
+    ('(QR μη διαθέσιμο)', '', '(QR not available)', '(QR indisponibil)', '(QR nicht verfügbar)', '(QR indisponible)', '(QR no disponible)', '(QR non disponibile)'),
+    ('<b>Διευθύνσεις:</b><br>', '', '<b>Addresses:</b><br>', '<b>Adrese:</b><br>', '<b>Adressen:</b><br>', '<b>Adresses :</b><br>', '<b>Direcciones:</b><br>', '<b>Indirizzi:</b><br>'),
+    ('Βαρ.', '', 'Wt.', 'Pond.', 'Gew.', 'Poids', 'Peso', 'Peso'),
+    ('Ημέρες', '', 'Days', 'Zile', 'Tage', 'Jours', 'Días', 'Giorni'),
+    ('Προγρ.', '', 'Plan.', 'Plan.', 'Plan', 'Prévu', 'Prev.', 'Prev.'),
+    ('Πρόοδος', '', 'Progress', 'Progres', 'Fortschritt', 'Avancement', 'Avance', 'Avanzamento'),
+    ('Συμβολή', '', 'Contribution', 'Contribuție', 'Beitrag', 'Contribution', 'Contribución', 'Contributo'),
+    ('Κατάσταση', '', 'Status', 'Stare', 'Status', 'État', 'Estado', 'Stato'),
+    ('Πρόγραμμα', '', 'Schedule', 'Grafic', 'Plan', 'Planning', 'Programa', 'Programma'),
+    ('Πρόβλεψη', '', 'Forecast', 'Estimare', 'Prognose', 'Prévision', 'Previsión', 'Previsione'),
+    ('ρύθμιση χρήστη', '', 'user setting', 'setare utilizator', 'Benutzereinstellung', 'réglage utilisateur', 'ajuste de usuario', 'impostazione utente'),
+    ('ανοιχτό για επεξεργασία από {0}', '', 'open for editing by {0}', 'deschis pentru editare de {0}', 'zur Bearbeitung geöffnet von {0}', 'ouvert en modification par {0}', 'abierto para edición por {0}', 'aperto in modifica da {0}'),
+    ('{0} v{1} – Πρόοδος εργασιών εργοταξίου', '', '{0} v{1} – Site task progress', '{0} v{1} – Progresul lucrărilor de șantier', '{0} v{1} – Baufortschritt', '{0} v{1} – Avancement des travaux de chantier', '{0} v{1} – Avance de obra', '{0} v{1} – Avanzamento lavori di cantiere'),
+    ('   [ΜΟΝΟ ΑΝΑΓΝΩΣΗ]', '', '   [READ ONLY]', '   [DOAR CITIRE]', '   [NUR LESEN]', '   [LECTURE SEULE]', '   [SOLO LECTURA]', '   [SOLA LETTURA]'),
+    ('από', '', 'from', 'din', 'von', 'de', 'de', 'da'),
+    ('Κύρια', '', 'Main', 'Principal', 'Haupt', 'Principale', 'Principal', 'Principale'),
+    ('🧙 Νέο έργο', '', '🧙 New project', '🧙 Proiect nou', '🧙 Neues Projekt', '🧙 Nouveau projet', '🧙 Nuevo proyecto', '🧙 Nuovo progetto'),
+    ('📓 Γράψε τι έγινε', '', '📓 Log what happened', '📓 Notează ce s-a făcut', '📓 Erfassen, was passiert ist', '📓 Noter ce qui a été fait', '📓 Anotar lo que se hizo', '📓 Annota cosa è stato fatto'),
+    ('↷ Επανάληψη', '', '↷ Redo', '↷ Refacere', '↷ Wiederholen', '↷ Rétablir', '↷ Rehacer', '↷ Ripeti'),
+    ('Επανάληψη ό,τι αναιρέθηκε (Ctrl+Y)', '', 'Redo what was undone (Ctrl+Y)', 'Refă ce s-a anulat (Ctrl+Y)', 'Rückgängig Gemachtes wiederholen (Strg+Y)', 'Rétablir ce qui a été annulé (Ctrl+Y)', 'Rehacer lo deshecho (Ctrl+Y)', 'Ripeti ciò che è stato annullato (Ctrl+Y)'),
+    ('📤 Εξαγωγή ▾', '', '📤 Export ▾', '📤 Export ▾', '📤 Export ▾', '📤 Exporter ▾', '📤 Exportar ▾', '📤 Esporta ▾'),
+    ('📥 Εισαγωγή ▾', '', '📥 Import ▾', '📥 Import ▾', '📥 Import ▾', '📥 Importer ▾', '📥 Importar ▾', '📥 Importa ▾'),
+    ('📱 Κινητά', '', '📱 Phones', '📱 Telefoane', '📱 Handys', '📱 Téléphones', '📱 Móviles', '📱 Telefoni'),
+    ('🔄 Συγχρονισμός', '', '🔄 Sync', '🔄 Sincronizare', '🔄 Synchronisieren', '🔄 Synchroniser', '🔄 Sincronizar', '🔄 Sincronizza'),
+    ('❓ Βοήθεια', '', '❓ Help', '❓ Ajutor', '❓ Hilfe', '❓ Aide', '❓ Ayuda', '❓ Aiuto'),
+    ('🆕 Ενημέρωση', '', '🆕 Update', '🆕 Actualizare', '🆕 Update', '🆕 Mise à jour', '🆕 Actualización', '🆕 Aggiornamento'),
+    ('Αρχείο', '', 'File', 'Fișier', 'Datei', 'Fichier', 'Archivo', 'File'),
+    ('🧙 Νέο έργο (οδηγός)', '', '🧙 New project (wizard)', '🧙 Proiect nou (asistent)', '🧙 Neues Projekt (Assistent)', '🧙 Nouveau projet (assistant)', '🧙 Nuevo proyecto (asistente)', '🧙 Nuovo progetto (guidato)'),
+    ('Νέο κενό έργο (χωρίς οδηγό)', '', 'New blank project (no wizard)', 'Proiect nou gol (fără asistent)', 'Neues leeres Projekt (ohne Assistent)', 'Nouveau projet vide (sans assistant)', 'Nuevo proyecto vacío (sin asistente)', 'Nuovo progetto vuoto (senza procedura)'),
+    ('Στοιχεία έργου', '', 'Project details', 'Detalii proiect', 'Projektdaten', 'Détails du projet', 'Datos del proyecto', 'Dati del progetto'),
+    ('Διπλότυπο έργου', '', 'Duplicate project', 'Duplicare proiect', 'Projekt duplizieren', 'Dupliquer le projet', 'Duplicar proyecto', 'Duplica progetto'),
+    ('Διαγραφή έργου', '', 'Delete project', 'Ștergere proiect', 'Projekt löschen', 'Supprimer le projet', 'Eliminar proyecto', 'Elimina progetto'),
+    ('📂 Φάκελος με τις βάσεις των έργων', '', '📂 Folder with the project databases', '📂 Dosarul cu bazele de date ale proiectelor', '📂 Ordner mit den Projektdatenbanken', '📂 Dossier des bases de projets', '📂 Carpeta con las bases de los proyectos', '📂 Cartella con i database dei progetti'),
+    ('Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…', '', 'Settings (folder / read only)…', 'Setări (dosar / doar citire)…', 'Einstellungen (Ordner / nur lesen)…', 'Paramètres (dossier / lecture seule)…', 'Ajustes (carpeta / solo lectura)…', 'Impostazioni (cartella / sola lettura)…'),
+    ('Άνοιγμα φακέλου δεδομένων', '', 'Open data folder', 'Deschide dosarul de date', 'Datenordner öffnen', 'Ouvrir le dossier de données', 'Abrir carpeta de datos', 'Apri cartella dati'),
+    ('Έξοδος', '', 'Exit', 'Ieșire', 'Beenden', 'Quitter', 'Salir', 'Esci'),
+    ('Εξαγωγή', '', 'Export', 'Export', 'Export', 'Exporter', 'Exportar', 'Esporta'),
+    ('Προβολή', '', 'View', 'Vizualizare', 'Ansicht', 'Affichage', 'Ver', 'Visualizza'),
+    ('Επεξεργασία', '', 'Edit', 'Editare', 'Bearbeiten', 'Édition', 'Editar', 'Modifica'),
+    ('🕘 Ιστορικό αλλαγών (επιστροφή σε προηγούμενο σημείο)', '', '🕘 Change history (go back to an earlier point)', '🕘 Istoric modificări (revenire la un punct anterior)', '🕘 Änderungsverlauf (zu früherem Stand zurück)', '🕘 Historique des modifications (revenir à un point antérieur)', '🕘 Historial de cambios (volver a un punto anterior)', '🕘 Cronologia modifiche (torna a un punto precedente)'),
+    ('Βοήθεια', '', 'Help', 'Ajutor', 'Hilfe', 'Aide', 'Ayuda', 'Aiuto'),
+    ('Οδηγός χρήσης', '', 'User guide', 'Ghid de utilizare', 'Benutzerhandbuch', "Guide d'utilisation", 'Guía de uso', "Guida all'uso"),
+    ('🔄 Έλεγχος για ενημερώσεις', '', '🔄 Check for updates', '🔄 Verificare actualizări', '🔄 Nach Updates suchen', '🔄 Rechercher des mises à jour', '🔄 Buscar actualizaciones', '🔄 Controlla aggiornamenti'),
+    ('Σχετικά', '', 'About', 'Despre', 'Über', 'À propos', 'Acerca de', 'Informazioni'),
+    ('Έργο:', '', 'Project:', 'Proiect:', 'Projekt:', 'Projet :', 'Proyecto:', 'Progetto:'),
+    ('🏠 Σήμερα', '', '🏠 Today', '🏠 Azi', '🏠 Heute', "🏠 Aujourd'hui", '🏠 Hoy', '🏠 Oggi'),
+    ('➕ Προσθήκη εργασίας ▾', '', '➕ Add task ▾', '➕ Adăugare lucrare ▾', '➕ Arbeit hinzufügen ▾', '➕ Ajouter une tâche ▾', '➕ Añadir tarea ▾', '➕ Aggiungi attività ▾'),
+    ('✏️ Επεξεργασία', '', '✏️ Edit', '✏️ Editare', '✏️ Bearbeiten', '✏️ Modifier', '✏️ Editar', '✏️ Modifica'),
+    ('Ή διπλό κλικ στη γραμμή', '', 'Or double-click the row', 'Sau dublu-clic pe rând', 'Oder Doppelklick auf die Zeile', 'Ou double-clic sur la ligne', 'O doble clic en la fila', 'Oppure doppio clic sulla riga'),
+    ('▶ Έναρξη σήμερα', '', '▶ Start today', '▶ Începe azi', '▶ Heute starten', "▶ Commencer aujourd'hui", '▶ Iniciar hoy', '▶ Inizia oggi'),
+    ('✔ Ολοκλήρωση σήμερα', '', '✔ Finish today', '✔ Termină azi', '✔ Heute abschließen', "✔ Terminer aujourd'hui", '✔ Terminar hoy', '✔ Completa oggi'),
+    ('📓 Εγγραφή ημέρας', '', '📓 Day entry', '📓 Înregistrare zi', '📓 Tageseintrag', '📓 Saisie du jour', '📓 Registro del día', '📓 Registrazione giorno'),
+    ('Νέα εγγραφή ημερολογίου για την επιλεγμένη εργασία', '', 'New diary entry for the selected task', 'Înregistrare nouă în jurnal pentru lucrarea selectată', 'Neuer Tagebucheintrag für die gewählte Arbeit', 'Nouvelle entrée de journal pour la tâche choisie', 'Nueva entrada de diario para la tarea seleccionada', "Nuova voce di giornale per l'attività selezionata"),
+    ('📋 Αντιγραφή', '', '📋 Copy', '📋 Copiere', '📋 Kopieren', '📋 Copier', '📋 Copiar', '📋 Copia'),
+    ('↺ Επαναφορά', '', '↺ Reset', '↺ Resetare', '↺ Zurücksetzen', '↺ Réinitialiser', '↺ Restablecer', '↺ Ripristina'),
+    ('Σβήνει έναρξη/λήξη/πρόοδο', '', 'Clears start/finish/progress', 'Șterge început/sfârșit/progres', 'Löscht Start/Ende/Fortschritt', 'Efface début/fin/avancement', 'Borra inicio/fin/avance', 'Cancella inizio/fine/avanzamento'),
+    ('🔢 Σειρά', '', '🔢 Order', '🔢 Ordine', '🔢 Reihenfolge', '🔢 Ordre', '🔢 Orden', '🔢 Ordine'),
+    ('🗑 Διαγραφή', '', '🗑 Delete', '🗑 Ștergere', '🗑 Löschen', '🗑 Supprimer', '🗑 Eliminar', '🗑 Elimina'),
+    ('Άνοιγμα όλης της ανάλυσης (όλα τα επίπεδα)', '', 'Open the whole breakdown (all levels)', 'Deschide toată defalcarea (toate nivelurile)', 'Ganze Aufgliederung öffnen (alle Ebenen)', 'Ouvrir toute la décomposition (tous niveaux)', 'Abrir todo el desglose (todos los niveles)', 'Apri tutta la suddivisione (tutti i livelli)'),
+    ('Κλείσιμο της ανάλυσης', '', 'Close the breakdown', 'Închide defalcarea', 'Aufgliederung schließen', 'Fermer la décomposition', 'Cerrar el desglose', 'Chiudi la suddivisione'),
+    ('📋 Εργασίες', '', '📋 Tasks', '📋 Lucrări', '📋 Arbeiten', '📋 Tâches', '📋 Tareas', '📋 Attività'),
+    ('🧩 Ανάλυση έργου', '', '🧩 Project breakdown', '🧩 Defalcarea proiectului', '🧩 Projektaufgliederung', '🧩 Décomposition du projet', '🧩 Desglose del proyecto', '🧩 Suddivisione del progetto'),
+    ('🧱 Νέα θεμέλια (μαζικά)', '', '🧱 New foundations (bulk)', '🧱 Fundații noi (în masă)', '🧱 Neue Fundamente (mehrere)', '🧱 Nouvelles fondations (en lot)', '🧱 Nuevos cimientos (en bloque)', '🧱 Nuove fondazioni (in blocco)'),
+    ('➕ Εργασίες σε θεμέλια', '', '➕ Tasks on foundations', '➕ Lucrări pe fundații', '➕ Arbeiten an Fundamenten', '➕ Tâches sur fondations', '➕ Tareas en cimientos', '➕ Attività sulle fondazioni'),
+    ('✏️ Μετονομασία', '', '✏️ Rename', '✏️ Redenumire', '✏️ Umbenennen', '✏️ Renommer', '✏️ Renombrar', '✏️ Rinomina'),
+    ('📋 Αντιγραφή θεμελίου', '', '📋 Copy foundation', '📋 Copiere fundație', '📋 Fundament kopieren', '📋 Copier la fondation', '📋 Copiar cimiento', '📋 Copia fondazione'),
+    ('Νέο θεμέλιο με τις ίδιες εργασίες (χωρίς πρόοδο)', '', 'New foundation with the same tasks (no progress)', 'Fundație nouă cu aceleași lucrări (fără progres)', 'Neues Fundament mit denselben Arbeiten (ohne Fortschritt)', 'Nouvelle fondation avec les mêmes tâches (sans avancement)', 'Nuevo cimiento con las mismas tareas (sin avance)', 'Nuova fondazione con le stesse attività (senza avanzamento)'),
+    ('🗑 Διαγραφή θεμελίου', '', '🗑 Delete foundation', '🗑 Ștergere fundație', '🗑 Fundament löschen', '🗑 Supprimer la fondation', '🗑 Eliminar cimiento', '🗑 Elimina fondazione'),
+    ('🧱 Θεμέλια', '', '🧱 Foundations', '🧱 Fundații', '🧱 Fundamente', '🧱 Fondations', '🧱 Cimientos', '🧱 Fondazioni'),
+    ('📓 Νέα εγγραφή', '', '📓 New entry', '📓 Înregistrare nouă', '📓 Neuer Eintrag', '📓 Nouvelle entrée', '📓 Nueva entrada', '📓 Nuova voce'),
+    ('Όλες', '', 'All', 'Toate', 'Alle', 'Toutes', 'Todas', 'Tutte'),
+    ('⛔ Μη εργάσιμες ημέρες', '', '⛔ Non-working days', '⛔ Zile nelucrătoare', '⛔ Arbeitsfreie Tage', '⛔ Jours non travaillés', '⛔ Días no laborables', '⛔ Giorni non lavorativi'),
+    ('Ημερομηνία', '', 'Date', 'Dată', 'Datum', 'Date', 'Fecha', 'Data'),
+    ('Ανθρ.ώρες', '', 'Man-hours', 'Ore-om', 'Mannstd.', 'Heures-homme', 'Horas-hombre', 'Ore-uomo'),
+    ('Μηχανήματα', '', 'Machinery', 'Utilaje', 'Maschinen', 'Engins', 'Maquinaria', 'Macchinari'),
+    ('Καιρός', '', 'Weather', 'Vreme', 'Wetter', 'Météo', 'Tiempo', 'Meteo'),
+    ('Σημειώσεις', '', 'Notes', 'Note', 'Notizen', 'Notes', 'Notas', 'Note'),
+    ('📓 Ημερολόγιο', '', '📓 Diary', '📓 Jurnal', '📓 Bautagebuch', '📓 Journal', '📓 Diario', '📓 Giornale'),
+    ('👷 Εργολάβοι && ειδικότητες…', '', '👷 Subcontractors && trades…', '👷 Subcontractanți && specialități…', '👷 Subunternehmer && Gewerke…', '👷 Sous-traitants && corps de métier…', '👷 Subcontratistas && oficios…', '👷 Subappaltatori && mestieri…'),
+    ('Ομαδοποίηση:', '', 'Grouping:', 'Grupare:', 'Gruppierung:', 'Regroupement :', 'Agrupación:', 'Raggruppamento:'),
+    ('Εργολάβος ▸ Ειδικότητα', '', 'Subcontractor ▸ Trade', 'Subcontractant ▸ Specialitate', 'Subunternehmer ▸ Gewerk', 'Sous-traitant ▸ Métier', 'Subcontratista ▸ Oficio', 'Subappaltatore ▸ Mestiere'),
+    ('Ειδικότητα ▸ Εργολάβος', '', 'Trade ▸ Subcontractor', 'Specialitate ▸ Subcontractant', 'Gewerk ▸ Subunternehmer', 'Métier ▸ Sous-traitant', 'Oficio ▸ Subcontratista', 'Mestiere ▸ Subappaltatore'),
+    ('Ημέρα ▸ Εργολάβος', '', 'Day ▸ Subcontractor', 'Zi ▸ Subcontractant', 'Tag ▸ Subunternehmer', 'Jour ▸ Sous-traitant', 'Día ▸ Subcontratista', 'Giorno ▸ Subappaltatore'),
+    ('Εργασία ▸ Εργολάβος', '', 'Task ▸ Subcontractor', 'Lucrare ▸ Subcontractant', 'Arbeit ▸ Subunternehmer', 'Tâche ▸ Sous-traitant', 'Tarea ▸ Subcontratista', 'Attività ▸ Subappaltatore'),
+    ('Ανθρωποημέρες', '', 'Man-days', 'Zile-om', 'Manntage', 'Jours-homme', 'Jornadas', 'Giorni-uomo'),
+    ('Ανθρωποώρες', '', 'Man-hours', 'Ore-om', 'Mannstunden', 'Heures-homme', 'Horas-hombre', 'Ore-uomo'),
+    ('Μ.Ο. άτομα / ημέρα', '', 'Avg. workers / day', 'Medie persoane / zi', 'Ø Personen / Tag', 'Moy. personnes / jour', 'Media personas / día', 'Media persone / giorno'),
+    ('Από', '', 'From', 'De la', 'Von', 'Du', 'Desde', 'Da'),
+    ('Έως', '', 'To', 'Până la', 'Bis', 'Au', 'Hasta', 'A'),
+    ('👷 Προσωπικό', '', '👷 Personnel', '👷 Personal', '👷 Personal', '👷 Personnel', '👷 Personal', '👷 Personale'),
+    ('📊 Διαγράμματα', '', '📊 Charts', '📊 Grafice', '📊 Diagramme', '📊 Graphiques', '📊 Gráficos', '📊 Grafici'),
+    ('🌦 Ενημέρωση καιρού (όλο το έργο)', '', '🌦 Update weather (whole project)', '🌦 Actualizare vreme (tot proiectul)', '🌦 Wetter aktualisieren (ganzes Projekt)', '🌦 Mettre à jour la météo (tout le projet)', '🌦 Actualizar tiempo (todo el proyecto)', '🌦 Aggiorna meteo (tutto il progetto)'),
+    ('💡 Πρόταση ημερών διακοπής', '', '💡 Suggest stoppage days', '💡 Propune zile de oprire', '💡 Stillstandstage vorschlagen', "💡 Proposer des jours d'arrêt", '💡 Proponer días de parada', '💡 Proponi giorni di fermo'),
+    ('➕ Ημέρα διακοπής', '', '➕ Stoppage day', '➕ Zi de oprire', '➕ Stillstandstag', "➕ Jour d'arrêt", '➕ Día de parada', '➕ Giorno di fermo'),
+    ('🗑 Αφαίρεση διακοπής', '', '🗑 Remove stoppage', '🗑 Elimină oprirea', '🗑 Stillstand entfernen', "🗑 Retirer l'arrêt", '🗑 Quitar parada', '🗑 Rimuovi fermo'),
+    ('Ημέρα', '', 'Day', 'Zi', 'Tag', 'Jour', 'Día', 'Giorno'),
+    ('Βροχή mm', '', 'Rain mm', 'Ploaie mm', 'Regen mm', 'Pluie mm', 'Lluvia mm', 'Pioggia mm'),
+    ('🌦 Καιρός && Διακοπές', '', '🌦 Weather && Stoppages', '🌦 Vreme && Opriri', '🌦 Wetter && Stillstände', '🌦 Météo && Arrêts', '🌦 Tiempo && Paradas', '🌦 Meteo && Fermi'),
+    ('➕ Νέα εργασία μενού', '', '➕ New menu task', '➕ Lucrare nouă în meniu', '➕ Neue Menü-Arbeit', '➕ Nouvelle tâche du menu', '➕ Nueva tarea de menú', '➕ Nuova attività del menu'),
+    ('↺ Προεπιλογές', '', '↺ Defaults', '↺ Implicite', '↺ Standardwerte', '↺ Valeurs par défaut', '↺ Valores predeterminados', '↺ Predefiniti'),
+    ('Ποσ./θεμέλιο', '', 'Qty/foundation', 'Cant./fundație', 'Menge/Fundament', 'Qté/fondation', 'Cant./cimiento', 'Q.tà/fondazione'),
+    ('📋 Εφαρμογή σε θεμέλια…', '', '📋 Apply to foundations…', '📋 Aplică pe fundații…', '📋 Auf Fundamente anwenden…', '📋 Appliquer aux fondations…', '📋 Aplicar a cimientos…', '📋 Applica alle fondazioni…'),
+    ('➕ Νέο πρότυπο', '', '➕ New template', '➕ Șablon nou', '➕ Neue Vorlage', '➕ Nouveau modèle', '➕ Nueva plantilla', '➕ Nuovo modello'),
+    ('⧉ Αντίγραφο', '', '⧉ Duplicate', '⧉ Duplicat', '⧉ Duplikat', '⧉ Dupliquer', '⧉ Duplicar', '⧉ Duplica'),
+    ('📚 Βιβλιοθήκη εργασιών', '', '📚 Task library', '📚 Biblioteca de lucrări', '📚 Arbeitsbibliothek', '📚 Bibliothèque de tâches', '📚 Biblioteca de tareas', '📚 Libreria attività'),
+    ('📅 Χρονοδιάγραμμα', '', '📅 Schedule', '📅 Grafic', '📅 Zeitplan', '📅 Planning', '📅 Cronograma', '📅 Cronoprogramma'),
+    ('📴 Χωρίς server', '', '📴 No server', '📴 Fără server', '📴 Kein Server', '📴 Pas de serveur', '📴 Sin servidor', '📴 Nessun server'),
+    ('Συγχρονισμός με server / κινητά – πατήστε για ρυθμίσεις', '', 'Sync with server / phones – click for settings', 'Sincronizare cu server / telefoane – clic pentru setări', 'Sync mit Server / Handys – klicken für Einstellungen', 'Synchro avec serveur / téléphones – cliquez pour les réglages', 'Sincronización con servidor / móviles – clic para ajustes', 'Sincronizzazione con server / telefoni – clic per impostazioni'),
+    ('🔒 ΜΟΝΟ ΑΝΑΓΝΩΣΗ ({0})', '', '🔒 READ ONLY ({0})', '🔒 DOAR CITIRE ({0})', '🔒 NUR LESEN ({0})', '🔒 LECTURE SEULE ({0})', '🔒 SOLO LECTURA ({0})', '🔒 SOLA LETTURA ({0})'),
+    ('✏️ Επεξεργασία · {0} · {1}', '', '✏️ Editing · {0} · {1}', '✏️ Editare · {0} · {1}', '✏️ Bearbeitung · {0} · {1}', '✏️ Modification · {0} · {1}', '✏️ Edición · {0} · {1}', '✏️ Modifica · {0} · {1}'),
+    ('Μόνο ανάγνωση', '', 'Read only', 'Doar citire', 'Nur lesen', 'Lecture seule', 'Solo lectura', 'Sola lettura'),
+    ('Η εφαρμογή είναι σε λειτουργία μόνο ανάγνωσης.', '', 'The app is in read-only mode.', 'Aplicația este în modul doar citire.', 'Die App ist im Nur-Lesen-Modus.', "L'application est en lecture seule.", 'La aplicación está en modo solo lectura.', "L'app è in modalità sola lettura."),
+    ('🔄 Όλα συγχρονίστηκαν', '', '🔄 Everything synced', '🔄 Totul sincronizat', '🔄 Alles synchronisiert', '🔄 Tout est synchronisé', '🔄 Todo sincronizado', '🔄 Tutto sincronizzato'),
+    (' · φορτώθηκαν αλλαγές από άλλον υπολογιστή', '', ' · changes loaded from another computer', ' · s-au încărcat modificări de pe alt calculator', ' · Änderungen von anderem Computer geladen', " · modifications chargées d'un autre ordinateur", ' · cambios cargados desde otro equipo', ' · modifiche caricate da un altro computer'),
+    (' · γίνεται και αυτόματα κάθε 20″', '', ' · also done automatically every 20″', ' · se face și automat la fiecare 20″', ' · auch automatisch alle 20″', ' · fait aussi automatiquement toutes les 20″', ' · también automático cada 20″', ' · avviene anche automaticamente ogni 20″'),
+    (' · server/κινητά', '', ' · server/phones', ' · server/telefoane', ' · Server/Handys', ' · serveur/téléphones', ' · servidor/móviles', ' · server/telefoni'),
+    ('📅 Αυτόματα: ', '', '📅 Automatic: ', '📅 Automat: ', '📅 Automatisch: ', '📅 Automatique : ', '📅 Automático: ', '📅 Automatico:'),
+    ('🔁 {0} εργασ{1} από το ημερολόγιο', '', '🔁 {0} task(s) from the diary', '🔁 {0} lucrări din jurnal', '🔁 {0} Arbeit(en) aus dem Tagebuch', '🔁 {0} tâche(s) depuis le journal', '🔁 {0} tarea(s) desde el diario', '🔁 {0} attività dal giornale'),
+    ('{0} εργασ{1} μετακινήθηκ{2} (λόγω συνδέσεων)', '', '{0} task(s) moved (due to links)', '{0} lucrări mutate (din cauza legăturilor)', '{0} Arbeit(en) verschoben (wegen Verknüpfungen)', '{0} tâche(s) déplacée(s) (à cause des liens)', '{0} tarea(s) movida(s) (por vínculos)', '{0} attività spostate (per i collegamenti)'),
+    ('βαρύτητα σε {0}', '', 'weight on {0}', 'pondere la {0}', 'Gewicht bei {0}', 'poids sur {0}', 'peso en {0}', 'peso su {0}'),
+    ('έργο', '', 'project', 'proiect', 'Projekt', 'projet', 'proyecto', 'progetto'),
+    ('Αντίγραφο βάσης έργου', '', 'Project database copy', 'Copie bază de date proiect', 'Kopie der Projektdatenbank', 'Copie de la base du projet', 'Copia de la base del proyecto', 'Copia del database del progetto'),
+    ('Βάση έργου SiteLeader (*.sqlite)', '', 'SiteLeader project database (*.sqlite)', 'Bază de date proiect SiteLeader (*.sqlite)', 'SiteLeader-Projektdatenbank (*.sqlite)', 'Base de projet SiteLeader (*.sqlite)', 'Base de proyecto SiteLeader (*.sqlite)', 'Database progetto SiteLeader (*.sqlite)'),
+    ('Βάση έργου', '', 'Project database', 'Bază de date proiect', 'Projektdatenbank', 'Base du projet', 'Base del proyecto', 'Database del progetto'),
+    ('Άνοιγμα βάσης έργου', '', 'Open project database', 'Deschide baza de date a proiectului', 'Projektdatenbank öffnen', 'Ouvrir une base de projet', 'Abrir base del proyecto', 'Apri database del progetto'),
+    ('Το αρχείο δεν είναι βάση έργου SiteLeader.', '', 'The file is not a SiteLeader project database.', 'Fișierul nu este o bază de date SiteLeader.', 'Die Datei ist keine SiteLeader-Projektdatenbank.', "Le fichier n'est pas une base de projet SiteLeader.", 'El archivo no es una base de proyecto SiteLeader.', 'Il file non è un database di progetto SiteLeader.'),
+    ('📥 Άνοιξε η βάση «{0}»', '', '📥 Database "{0}" opened', '📥 S-a deschis baza „{0}”', '📥 Datenbank „{0}“ geöffnet', '📥 Base « {0} » ouverte', '📥 Base «{0}» abierta', '📥 Database «{0}» aperto'),
+    ('— Όλα —', '', '— All —', '— Toate —', '— Alle —', '— Toutes —', '— Todas —', '— Tutte —'),
+    ('↩ Σειρά εργασιών όπως στο εργοτάξιο', '', '↩ Task order as on site', '↩ Ordinea lucrărilor ca pe șantier', '↩ Reihenfolge wie auf der Baustelle', '↩ Ordre des tâches comme sur le chantier', '↩ Orden de tareas como en obra', '↩ Ordine delle attività come in cantiere'),
+    ('{0} «{1}» · 3ο κλικ: πίσω στη σειρά του εργοταξίου', '', '{0} "{1}" · 3rd click: back to site order', '{0} „{1}” · al 3-lea clic: înapoi la ordinea șantierului', '{0} „{1}“ · 3. Klick: zurück zur Baustellen-Reihenfolge', "{0} « {1} » · 3e clic : retour à l'ordre du chantier", '{0} «{1}» · 3.er clic: volver al orden de obra', "{0} «{1}» · 3° clic: torna all'ordine di cantiere"),
+    ('🔼 Α→Ω', '', '🔼 A→Z', '🔼 A→Z', '🔼 A→Z', '🔼 A→Z', '🔼 A→Z', '🔼 A→Z'),
+    ('🔽 Ω→Α', '', '🔽 Z→A', '🔽 Z→A', '🔽 Z→A', '🔽 Z→A', '🔽 Z→A', '🔽 Z→A'),
+    ('↩ Σειρά εργοταξίου', '', '↩ Site order', '↩ Ordinea șantierului', '↩ Baustellen-Reihenfolge', '↩ Ordre du chantier', '↩ Orden de obra', '↩ Ordine di cantiere'),
+    ('📅 {0}: ενημερώθηκε · {1}: ', '', '📅 {0}: updated · {1}: ', '📅 {0}: actualizat · {1}: ', '📅 {0}: aktualisiert · {1}: ', '📅 {0} : mis à jour · {1} : ', '📅 {0}: actualizado · {1}: ', '📅 {0}: aggiornato · {1}:'),
+    ('{0} – {1} ({2} ημ.)', '', '{0} – {1} ({2} d)', '{0} – {1} ({2} z)', '{0} – {1} ({2} T)', '{0} – {1} ({2} j)', '{0} – {1} ({2} d)', '{0} – {1} ({2} gg)'),
+    ('από {0} · {1}%', '', 'since {0} · {1}%', 'din {0} · {1}%', 'seit {0} · {1}%', 'depuis {0} · {1}%', 'desde {0} · {1}%', 'da {0} · {1}%'),
+    ('δεν ξεκίνησε', '', 'not started', 'neînceput', 'nicht begonnen', 'non commencé', 'sin iniciar', 'non iniziato'),
+    ('❌ Ο έλεγχος απέτυχε: {0}', '', '❌ The check failed: {0}', '❌ Controlul a eșuat: {0}', '❌ Prüfung nicht bestanden: {0}', '❌ Le contrôle a échoué : {0}', '❌ El control falló: {0}', '❌ Il controllo è fallito: {0}'),
+    ('Μετονομασία ομάδας', '', 'Rename group', 'Redenumire grup', 'Gruppe umbenennen', 'Renommer le groupe', 'Renombrar grupo', 'Rinomina gruppo'),
+    ('✏️ «{0}» → «{1}» ({2} θεμέλι{3})', '', '✏️ "{0}" → "{1}" ({2} foundation(s))', '✏️ „{0}” → „{1}” ({2} fundații)', '✏️ „{0}“ → „{1}“ ({2} Fundament(e))', '✏️ « {0} » → « {1} » ({2} fondation(s))', '✏️ «{0}» → «{1}» ({2} cimiento(s))', '✏️ «{0}» → «{1}» ({2} fondazioni)'),
+    ('Επιλέξτε πρώτα μια εργασία από τον πίνακα.', '', 'Select a task from the table first.', 'Selectați întâi o lucrare din tabel.', 'Zuerst eine Arbeit in der Tabelle wählen.', "Sélectionnez d'abord une tâche dans le tableau.", 'Seleccione primero una tarea de la tabla.', "Seleziona prima un'attività dalla tabella."),
+    ('Έναρξη: π.χ. 1/12 ή σήμερα · κενό = δεν ξεκίνησε', '', 'Start: e.g. 1/12 or today · empty = not started', 'Început: ex. 1/12 sau azi · gol = neînceput', 'Start: z. B. 1/12 oder heute · leer = nicht begonnen', "Début : p. ex. 1/12 ou aujourd'hui · vide = non commencé", 'Inicio: p. ej. 1/12 u hoy · vacío = sin iniciar', 'Inizio: es. 1/12 o oggi · vuoto = non iniziato'),
+    ('Λήξη: π.χ. 5/12 ή σήμερα · κενό = σε εξέλιξη', '', 'End: e.g. 5/12 or today · empty = in progress', 'Sfârșit: ex. 5/12 sau azi · gol = în curs', 'Ende: z. B. 5/12 oder heute · leer = in Arbeit', "Fin : p. ex. 5/12 ou aujourd'hui · vide = en cours", 'Fin: p. ej. 5/12 u hoy · vacío = en curso', 'Fine: es. 5/12 o oggi · vuoto = in corso'),
+    ('Πρόοδος 0–100 (100 = ολοκληρώθηκε σήμερα)', '', 'Progress 0–100 (100 = finished today)', 'Progres 0–100 (100 = terminat azi)', 'Fortschritt 0–100 (100 = heute fertig)', "Avancement 0–100 (100 = terminé aujourd'hui)", 'Avance 0–100 (100 = terminado hoy)', 'Avanzamento 0–100 (100 = finito oggi)'),
+    ('Συνολική ποσότητα της εργασίας', '', 'Total quantity of the task', 'Cantitatea totală a lucrării', 'Gesamtmenge der Arbeit', 'Quantité totale de la tâche', 'Cantidad total de la tarea', "Quantità totale dell'attività"),
+    ('  ·  Enter = αποθήκευση, Esc = ακύρωση', '', '  ·  Enter = save, Esc = cancel', '  ·  Enter = salvare, Esc = anulare', '  ·  Enter = speichern, Esc = abbrechen', '  ·  Entrée = enregistrer, Échap = annuler', '  ·  Enter = guardar, Esc = cancelar', '  ·  Invio = salva, Esc = annulla'),
+    ('Ανανεώθηκε αυτόματα {0}', '', 'Auto-refreshed {0}', 'Reîmprospătat automat {0}', 'Automatisch aktualisiert {0}', 'Actualisé automatiquement {0}', 'Actualizado automáticamente {0}', 'Aggiornato automaticamente {0}'),
+    ('  ·  {0} ημ. διακοπής', '', '  ·  {0} stoppage days', '  ·  {0} zile de oprire', '  ·  {0} Stillstandstage', "  ·  {0} jours d'arrêt", '  ·  {0} días de parada', '  ·  {0} giorni di fermo'),
+    ('  ·  📅 Χρονοδιάγραμμα {0} – {1}', '', '  ·  📅 Schedule {0} – {1}', '  ·  📅 Grafic {0} – {1}', '  ·  📅 Zeitplan {0} – {1}', '  ·  📅 Planning {0} – {1}', '  ·  📅 Cronograma {0} – {1}', '  ·  📅 Cronoprogramma {0} – {1}'),
+    (' (εκτίμηση {0})', '', ' (estimate {0})', ' (estimare {0})', ' (Prognose {0})', ' (estimation {0})', ' (estimación {0})', ' (stima {0})'),
+    ('Υπέρβαση κατά {0} ημέρες', '', 'Overrun by {0} days', 'Depășire cu {0} zile', 'Überschreitung um {0} Tage', 'Dépassement de {0} jours', 'Retraso de {0} días', 'Sforamento di {0} giorni'),
+    ('⏳ Περιμένει: ', '', '⏳ Waiting for: ', '⏳ Așteaptă: ', '⏳ Wartet auf: ', '⏳ Attend : ', '⏳ Espera: ', '⏳ Attende:'),
+    ('Ξεκίνησε πριν ολοκληρωθούν: ', '', 'Started before these finished: ', 'A început înainte de finalizarea: ', 'Begonnen, bevor fertig waren: ', 'Commencée avant la fin de : ', 'Empezó antes de terminar: ', 'Iniziata prima del completamento di:'),
+    (', {0} ημ.', '', ', {0} d', ', {0} z', ', {0} T', ', {0} j', ', {0} d', ', {0} gg'),
+    ('Χωρίς συνδέσεις', '', 'No links', 'Fără legături', 'Keine Verknüpfungen', 'Aucun lien', 'Sin vínculos', 'Nessun collegamento'),
+    ('{0}{1}   ({2} εργασ{3})', '', '{0}{1}   ({2} task(s))', '{0}{1}   ({2} lucrări)', '{0}{1}   ({2} Arbeit(en))', '{0}{1}   ({2} tâche(s))', '{0}{1}   ({2} tarea(s))', '{0}{1}   ({2} attività)'),
+    ('   ·   Περίοδος: {0} – {1} ({2} ημ.)', '', '   ·   Period: {0} – {1} ({2} d)', '   ·   Perioadă: {0} – {1} ({2} z)', '   ·   Zeitraum: {0} – {1} ({2} T)', '   ·   Période : {0} – {1} ({2} j)', '   ·   Periodo: {0} – {1} ({2} d)', '   ·   Periodo: {0} – {1} ({2} gg)'),
+    ('Πρόγραμμα σήμερα: {0}%   ·   SPI {1}   ·   ', '', 'Planned today: {0}%   ·   SPI {1}   ·   ', 'Planificat azi: {0}%   ·   SPI {1}   ·   ', 'Soll heute: {0}%   ·   SPI {1}   ·   ', "Prévu aujourd'hui : {0}%   ·   SPI {1}   ·   ", 'Previsto hoy: {0}%   ·   SPI {1}   ·   ', 'Previsto oggi: {0}%   ·   SPI {1}   ·'),
+    ('Πρόγραμμα σήμερα: {0}%   ·   ', '', 'Planned today: {0}%   ·   ', 'Planificat azi: {0}%   ·   ', 'Soll heute: {0}%   ·   ', "Prévu aujourd'hui : {0}%   ·   ", 'Previsto hoy: {0}%   ·   ', 'Previsto oggi: {0}%   ·'),
+    ('⚠ Καθυστέρηση {0} ημέρες', '', '⚠ Delay {0} days', '⚠ Întârziere {0} zile', '⚠ Verzug {0} Tage', '⚠ Retard de {0} jours', '⚠ Retraso de {0} días', '⚠ Ritardo di {0} giorni'),
+    ('✔ Εντός / μπροστά από το πρόγραμμα', '', '✔ On / ahead of schedule', '✔ În grafic / înaintea graficului', '✔ Im / vor dem Plan', '✔ Dans les délais / en avance', '✔ En plazo / adelantado', '✔ In linea / in anticipo'),
+    ('Θεμέλιο / ζώνη', '', 'Foundation / zone', 'Fundație / zonă', 'Fundament / Zone', 'Fondation / zone', 'Cimiento / zona', 'Fondazione / zona'),
+    ('Σύνολο', '', 'Total', 'Total', 'Summe', 'Total', 'Total', 'Totale'),
+    ('Επιλέξτε πρώτα ένα θεμέλιο (γραμμή) από τον πίνακα.', '', 'Select a foundation (row) from the table first.', 'Selectați întâi o fundație (rând) din tabel.', 'Zuerst ein Fundament (Zeile) in der Tabelle wählen.', "Sélectionnez d'abord une fondation (ligne) dans le tableau.", 'Seleccione primero un cimiento (fila) de la tabla.', 'Seleziona prima una fondazione (riga) dalla tabella.'),
+    ('Προστέθηκαν {0} εργασίες', '', '{0} tasks added', 'S-au adăugat {0} lucrări', '{0} Arbeiten hinzugefügt', '{0} tâches ajoutées', 'Se añadieron {0} tareas', 'Aggiunte {0} attività'),
+    ('Μετονομασία', '', 'Rename', 'Redenumire', 'Umbenennen', 'Renommer', 'Renombrar', 'Rinomina'),
+    ('Νέο όνομα:', '', 'New name:', 'Nume nou:', 'Neuer Name:', 'Nouveau nom :', 'Nuevo nombre:', 'Nuovo nome:'),
+    ('Αντιγραφή θεμελίου', '', 'Copy foundation', 'Copiere fundație', 'Fundament kopieren', 'Copier la fondation', 'Copiar cimiento', 'Copia fondazione'),
+    ('Όνομα νέου θεμελίου:', '', 'New foundation name:', 'Numele noii fundații:', 'Name des neuen Fundaments:', 'Nom de la nouvelle fondation :', 'Nombre del nuevo cimiento:', 'Nome della nuova fondazione:'),
+    ('Πρέπει να υπάρχει τουλάχιστον ένα θεμέλιο / ζώνη.', '', 'There must be at least one foundation / zone.', 'Trebuie să existe cel puțin o fundație / zonă.', 'Mindestens ein Fundament / eine Zone ist nötig.', 'Il faut au moins une fondation / zone.', 'Debe haber al menos un cimiento / zona.', 'Deve esserci almeno una fondazione / zona.'),
+    ('Χωρίς κατηγορία', '', 'Uncategorised', 'Fără categorie', 'Ohne Kategorie', 'Sans catégorie', 'Sin categoría', 'Senza categoria'),
+    ('{0}   (βαρ. {1})', '', '{0}   (wt. {1})', '{0}   (pond. {1})', '{0}   (Gew. {1})', '{0}   (poids {1})', '{0}   (peso {1})', '{0}   (peso {1})'),
+    ('➕ Όλες οι εργασίες της κατηγορίας ({0})…', '', '➕ All tasks of the category ({0})…', '➕ Toate lucrările categoriei ({0})…', '➕ Alle Arbeiten der Kategorie ({0})…', '➕ Toutes les tâches de la catégorie ({0})…', '➕ Todas las tareas de la categoría ({0})…', '➕ Tutte le attività della categoria ({0})…'),
+    ('🧱 Μαζική προσθήκη σε θεμέλια…', '', '🧱 Bulk add to foundations…', '🧱 Adăugare în masă pe fundații…', '🧱 Mehrfach zu Fundamenten hinzufügen…', '🧱 Ajout en lot aux fondations…', '🧱 Añadir en bloque a cimientos…', '🧱 Aggiunta in blocco alle fondazioni…'),
+    ('✏️ Νέα εργασία (εκτός λίστας)…', '', '✏️ New task (not in the list)…', '✏️ Lucrare nouă (în afara listei)…', '✏️ Neue Arbeit (nicht in der Liste)…', '✏️ Nouvelle tâche (hors liste)…', '✏️ Nueva tarea (fuera de la lista)…', '✏️ Nuova attività (fuori elenco)…'),
+    ('Να προστεθεί η «{0}» και στο μενού εργασιών;', '', 'Also add "{0}" to the task menu?', 'Adăugați „{0}” și în meniul de lucrări?', '„{0}“ auch ins Arbeitsmenü aufnehmen?', 'Ajouter aussi « {0} » au menu des tâches ?', '¿Añadir también «{0}» al menú de tareas?', 'Aggiungere «{0}» anche al menu attività?'),
+    ('Βιβλιοθήκη', '', 'Library', 'Bibliotecă', 'Bibliothek', 'Bibliothèque', 'Biblioteca', 'Libreria'),
+    ('Η εργασία είναι ήδη σε εξέλιξη', '', 'The task is already in progress', 'Lucrarea este deja în curs', 'Die Arbeit läuft bereits', 'La tâche est déjà en cours', 'La tarea ya está en curso', "L'attività è già in corso"),
+    ('Η εργασία είχε ολοκληρωθεί. Να ξαναξεκινήσει σήμερα;', '', 'The task had been completed. Restart it today?', 'Lucrarea fusese finalizată. O reporniți azi?', 'Die Arbeit war abgeschlossen. Heute neu starten?', "La tâche était terminée. La relancer aujourd'hui ?", 'La tarea estaba terminada. ¿Reiniciarla hoy?', "L'attività era completata. Riavviarla oggi?"),
+    ('Επαναφορά', '', 'Reset', 'Resetare', 'Zurücksetzen', 'Réinitialiser', 'Restablecer', 'Ripristina'),
+    ('📋 Αντιγραφή εργασίας', '', '📋 Copy task', '📋 Copiere lucrare', '📋 Arbeit kopieren', '📋 Copier la tâche', '📋 Copiar tarea', '📋 Copia attività'),
+    ('Θεμέλιο / τμήμα:', '', 'Foundation / section:', 'Fundație / tronson:', 'Fundament / Abschnitt:', 'Fondation / section :', 'Cimiento / tramo:', 'Fondazione / tratto:'),
+    ('Να αντιγραφεί και η πρόοδος (έναρξη, λήξη, %)', '', 'Also copy the progress (start, end, %)', 'Copiază și progresul (început, sfârșit, %)', 'Auch den Fortschritt kopieren (Start, Ende, %)', "Copier aussi l'avancement (début, fin, %)", 'Copiar también el avance (inicio, fin, %)', "Copia anche l'avanzamento (inizio, fine, %)"),
+    ('📋 Δημιουργήθηκε η «{0}»', '', '📋 "{0}" created', '📋 S-a creat „{0}”', '📋 „{0}“ erstellt', '📋 « {0} » créée', '📋 «{0}» creada', '📋 «{0}» creata'),
+    ('🔢 Νέα σειρά σε {0} θεμέλι{1}', '', '🔢 New order in {0} foundation(s)', '🔢 Ordine nouă în {0} fundații', '🔢 Neue Reihenfolge in {0} Fundament(en)', '🔢 Nouvel ordre dans {0} fondation(s)', '🔢 Nuevo orden en {0} cimiento(s)', '🔢 Nuovo ordine in {0} fondazioni'),
+    (' · συνδέθηκαν στη σειρά', '', ' · linked in sequence', ' · legate în ordine', ' · der Reihe nach verknüpft', ' · liées en séquence', ' · vinculadas en secuencia', ' · collegate in sequenza'),
+    ('↪ Η «{0}» μεταφέρθηκε στο «{1}»', '', '↪ "{0}" moved to "{1}"', '↪ „{0}” mutat în „{1}”', '↪ „{0}“ nach „{1}“ verschoben', '↪ « {0} » déplacée vers « {1} »', '↪ «{0}» movida a «{1}»', '↪ «{0}» spostata in «{1}»'),
+    ('Διαγραφή της εργασίας «{0}» ({1});', '', 'Delete task "{0}" ({1})?', 'Ștergeți lucrarea „{0}” ({1})?', 'Arbeit „{0}“ ({1}) löschen?', 'Supprimer la tâche « {0} » ({1}) ?', '¿Eliminar la tarea «{0}» ({1})?', "Eliminare l'attività «{0}» ({1})?"),
+    ('Διαγραφή', '', 'Delete', 'Ștergere', 'Löschen', 'Supprimer', 'Eliminar', 'Elimina'),
+    ('— χωρίς εργολάβο —', '', '— no subcontractor —', '— fără subcontractant —', '— ohne Subunternehmer —', '— sans sous-traitant —', '— sin subcontratista —', '— senza subappaltatore —'),
+    ('— χωρίς ειδικότητα —', '', '— no trade —', '— fără specialitate —', '— ohne Gewerk —', '— sans métier —', '— sin oficio —', '— senza mestiere —'),
+    ('  ·  Μ.Ο. {0} άτομα/ημέρα', '', '  ·  Avg. {0} workers/day', '  ·  Medie {0} persoane/zi', '  ·  Ø {0} Personen/Tag', '  ·  Moy. {0} personnes/jour', '  ·  Media {0} personas/día', '  ·  Media {0} persone/giorno'),
+    ('⛔ ΔΙΑΚΟΠΗ – δεν μετράει', '', '⛔ STOPPAGE – does not count', '⛔ OPRIRE – nu se socotește', '⛔ STILLSTAND – zählt nicht', '⛔ ARRÊT – ne compte pas', '⛔ PARADA – no cuenta', '⛔ FERMO – non conta'),
+    ('🎌 ΑΡΓΙΑ', '', '🎌 HOLIDAY', '🎌 SĂRBĂTOARE', '🎌 FEIERTAG', '🎌 JOUR FÉRIÉ', '🎌 FESTIVO', '🎌 FESTIVO'),
+    ('😴 Ρεπό', '', '😴 Day off', '😴 Zi liberă', '😴 Ruhetag', '😴 Repos', '😴 Descanso', '😴 Riposo'),
+    ('   (⚠ υπάρχουν εγγραφές εργασίας)', '', '   (⚠ there are work entries)', '   (⚠ există înregistrări de lucru)', '   (⚠ es gibt Arbeitseinträge)', '   (⚠ il y a des saisies de travail)', '   (⚠ hay registros de trabajo)', '   (⚠ ci sono registrazioni di lavoro)'),
+    ('Δεξί κλικ: αλλαγή αιτίας / αφαίρεση διακοπής', '', 'Right-click: change reason / remove stoppage', 'Clic dreapta: schimbă motivul / elimină oprirea', 'Rechtsklick: Grund ändern / Stillstand entfernen', "Clic droit : changer le motif / retirer l'arrêt", 'Clic derecho: cambiar motivo / quitar parada', 'Clic destro: cambia motivo / rimuovi fermo'),
+    ('Δεξί κλικ: δήλωση διακοπής ή νέα εγγραφή αυτή την ημέρα', '', 'Right-click: declare stoppage or new entry on this day', 'Clic dreapta: declarare oprire sau înregistrare nouă în această zi', 'Rechtsklick: Stillstand melden oder neuer Eintrag an diesem Tag', 'Clic droit : déclarer un arrêt ou nouvelle saisie ce jour', 'Clic derecho: declarar parada o nueva entrada este día', 'Clic destro: dichiara fermo o nuova voce in questo giorno'),
+    ('✏️ Διπλό κλικ ή απλώς πληκτρολογήστε για αλλαγή', '', '✏️ Double-click or just type to change', '✏️ Dublu-clic sau tastați direct pentru a modifica', '✏️ Doppelklick oder einfach tippen zum Ändern', '✏️ Double-clic ou tapez directement pour modifier', '✏️ Doble clic o escriba directamente para cambiar', '✏️ Doppio clic o digita per modificare'),
+    ('• {0} · {1}: {2} άτ. × {3} ώρ.', '', '• {0} · {1}: {2} wkr × {3} h', '• {0} · {1}: {2} pers. × {3} h', '• {0} · {1}: {2} Pers. × {3} Std.', '• {0} · {1} : {2} pers. × {3} h', '• {0} · {1}: {2} pers. × {3} h', '• {0} · {1}: {2} pers. × {3} h'),
+    ('  ·  ⛔ {0} διακοπές', '', '  ·  ⛔ {0} stoppages', '  ·  ⛔ {0} opriri', '  ·  ⛔ {0} Stillstände', '  ·  ⛔ {0} arrêts', '  ·  ⛔ {0} paradas', '  ·  ⛔ {0} fermi'),
+    ('  ·  🎌 {0} αργίες', '', '  ·  🎌 {0} holidays', '  ·  🎌 {0} sărbători', '  ·  🎌 {0} Feiertage', '  ·  🎌 {0} jours fériés', '  ·  🎌 {0} festivos', '  ·  🎌 {0} festività'),
+    ('Προσθέστε πρώτα εργασίες.', '', 'Add tasks first.', 'Adăugați întâi lucrări.', 'Zuerst Arbeiten hinzufügen.', "Ajoutez d'abord des tâches.", 'Añada tareas primero.', 'Aggiungi prima le attività.'),
+    ('Διαλέξτε πρώτα μια εγγραφή από τον πίνακα.', '', 'Select an entry from the table first.', 'Selectați întâi o înregistrare din tabel.', 'Zuerst einen Eintrag in der Tabelle wählen.', "Sélectionnez d'abord une saisie dans le tableau.", 'Seleccione primero una entrada de la tabla.', 'Seleziona prima una voce dalla tabella.'),
+    ('📋 Αντίγραφο εγγραφής – αλλάξτε ό,τι θέλετε', '', '📋 Entry copy – change whatever you like', '📋 Copie înregistrare – modificați ce doriți', '📋 Kopie des Eintrags – beliebig ändern', '📋 Copie de la saisie – modifiez ce que vous voulez', '📋 Copia de la entrada – cambie lo que quiera', '📋 Copia della voce – modifica ciò che vuoi'),
+    ('📋 Νέα εγγραφή από αντίγραφο: {0}', '', '📋 New entry from copy: {0}', '📋 Înregistrare nouă din copie: {0}', '📋 Neuer Eintrag aus Kopie: {0}', '📋 Nouvelle saisie depuis copie : {0}', '📋 Nueva entrada desde copia: {0}', '📋 Nuova voce da copia: {0}'),
+    ('✔ Αφαίρεση διακοπής αυτής της ημέρας', '', "✔ Remove this day's stoppage", '✔ Elimină oprirea din această zi', '✔ Stillstand dieses Tages entfernen', "✔ Retirer l'arrêt de ce jour", '✔ Quitar la parada de este día', '✔ Rimuovi il fermo di questo giorno'),
+    ('⛔ Δήλωση {0} ως μη εργάσιμης…', '', '⛔ Declare {0} as non-working…', '⛔ Declarați {0} ca nelucrătoare…', '⛔ {0} als arbeitsfrei melden…', '⛔ Déclarer {0} non travaillé…', '⛔ Declarar {0} como no laborable…', '⛔ Dichiara {0} non lavorativo…'),
+    ('📋 Αντιγραφή (Ctrl+D)', '', '📋 Copy (Ctrl+D)', '📋 Copiere (Ctrl+D)', '📋 Kopieren (Strg+D)', '📋 Copier (Ctrl+D)', '📋 Copiar (Ctrl+D)', '📋 Copia (Ctrl+D)'),
+    ('✏️ Αλλαγή αιτίας διακοπής…', '', '✏️ Change stoppage reason…', '✏️ Schimbă motivul opririi…', '✏️ Stillstandsgrund ändern…', "✏️ Changer le motif d'arrêt…", '✏️ Cambiar motivo de parada…', '✏️ Cambia motivo del fermo…'),
+    ('✔ Αφαίρεση διακοπής (η μέρα γίνεται εργάσιμη)', '', '✔ Remove stoppage (the day becomes working)', '✔ Elimină oprirea (ziua devine lucrătoare)', '✔ Stillstand entfernen (Tag wird Arbeitstag)', "✔ Retirer l'arrêt (le jour redevient travaillé)", '✔ Quitar parada (el día pasa a laborable)', '✔ Rimuovi fermo (il giorno torna lavorativo)'),
+    ('⛔ Δήλωση διακοπής αυτή την ημέρα…', '', '⛔ Declare stoppage on this day…', '⛔ Declarare oprire în această zi…', '⛔ Stillstand an diesem Tag melden…', '⛔ Déclarer un arrêt ce jour…', '⛔ Declarar parada este día…', '⛔ Dichiara fermo in questo giorno…'),
+    ('📓 Νέα εγγραφή αυτή την ημέρα…', '', '📓 New entry on this day…', '📓 Înregistrare nouă în această zi…', '📓 Neuer Eintrag an diesem Tag…', '📓 Nouvelle saisie ce jour…', '📓 Nueva entrada este día…', '📓 Nuova voce in questo giorno…'),
+    ('✔ {0}: η διακοπή αφαιρέθηκε – η ημέρα μετράει κανονικά', '', '✔ {0}: stoppage removed – the day counts normally', '✔ {0}: oprirea eliminată – ziua se socotește normal', '✔ {0}: Stillstand entfernt – der Tag zählt normal', '✔ {0} : arrêt retiré – le jour compte normalement', '✔ {0}: parada quitada – el día cuenta normalmente', '✔ {0}: fermo rimosso – il giorno conta normalmente'),
+    ('Αιτία για {0}:', '', 'Reason for {0}:', 'Motiv pentru {0}:', 'Grund für {0}:', 'Motif pour {0} :', 'Motivo para {0}:', 'Motivo per {0}:'),
+    ('⛔ Διακοπή', '', '⛔ Stoppage', '⛔ Oprire', '⛔ Stillstand', '⛔ Arrêt', '⛔ Parada', '⛔ Fermo'),
+    ('Δεν κατάλαβα την τιμή «{0}».', '', 'I did not understand the value "{0}".', 'Nu am înțeles valoarea „{0}”.', 'Den Wert „{0}“ nicht verstanden.', 'Valeur « {0} » non comprise.', 'No entendí el valor «{0}».', 'Valore «{0}» non compreso.'),
+    ('✏️ Το ημερολόγιο ενημερώθηκε', '', '✏️ The diary was updated', '✏️ Jurnalul a fost actualizat', '✏️ Das Tagebuch wurde aktualisiert', '✏️ Le journal a été mis à jour', '✏️ El diario se actualizó', '✏️ Il giornale è stato aggiornato'),
+    ('Αφαίρεση της διακοπής {0};', '', 'Remove the stoppage on {0}?', 'Eliminați oprirea din {0}?', 'Stillstand am {0} entfernen?', "Retirer l'arrêt du {0} ?", '¿Quitar la parada del {0}?', 'Rimuovere il fermo del {0}?'),
+    ('Διαγραφή της εγγραφής ημερολογίου;', '', 'Delete the diary entry?', 'Ștergeți înregistrarea din jurnal?', 'Tagebucheintrag löschen?', 'Supprimer la saisie du journal ?', '¿Eliminar la entrada del diario?', 'Eliminare la voce del giornale?'),
+    ('🌦 Ο καιρός είναι ήδη ενημερωμένος για όλο το έργο', '', '🌦 The weather is already up to date for the whole project', '🌦 Vremea este deja actualizată pentru tot proiectul', '🌦 Wetter ist für das ganze Projekt bereits aktuell', '🌦 La météo est déjà à jour pour tout le projet', '🌦 El tiempo ya está actualizado para todo el proyecto', '🌦 Il meteo è già aggiornato per tutto il progetto'),
+    ('🌦 Λήψη καιρού {0} – {1}…', '', '🌦 Downloading weather {0} – {1}…', '🌦 Descărcare vreme {0} – {1}…', '🌦 Wetter wird geladen {0} – {1}…', '🌦 Téléchargement météo {0} – {1}…', '🌦 Descargando tiempo {0} – {1}…', '🌦 Download meteo {0} – {1}…'),
+    ('🌦 Καιρός έργου: {0} ημέρες ({1} – {2})', '', '🌦 Project weather: {0} days ({1} – {2})', '🌦 Vremea proiectului: {0} zile ({1} – {2})', '🌦 Projektwetter: {0} Tage ({1} – {2})', '🌦 Météo du projet : {0} jours ({1} – {2})', '🌦 Tiempo del proyecto: {0} días ({1} – {2})', '🌦 Meteo del progetto: {0} giorni ({1} – {2})'),
+    (' · +{0} νέες', '', ' · +{0} new', ' · +{0} noi', ' · +{0} neu', ' · +{0} nouveaux', ' · +{0} nuevos', ' · +{0} nuovi'),
+    ('Πρόταση', '', 'Suggestion', 'Propunere', 'Vorschlag', 'Suggestion', 'Sugerencia', 'Proposta'),
+    ('Πατήστε πρώτα «🌦 Λήψη καιρού».', '', 'Press "🌦 Get weather" first.', 'Apăsați întâi „🌦 Descărcare vreme”.', 'Zuerst „🌦 Wetter laden“ drücken.', "Appuyez d'abord sur « 🌦 Récupérer la météo ».", 'Pulse primero «🌦 Obtener tiempo».', 'Premi prima «🌦 Scarica meteo».'),
+    ('Πρόταση ημερών διακοπής', '', 'Suggested stoppage days', 'Zile de oprire propuse', 'Vorgeschlagene Stillstandstage', "Jours d'arrêt proposés", 'Días de parada propuestos', 'Giorni di fermo proposti'),
+    ('Τσεκάρετε όσες ημέρες πράγματι ΔΕΝ δουλέψατε:', '', 'Tick the days you really did NOT work:', 'Bifați zilele în care chiar NU ați lucrat:', 'Tage ankreuzen, an denen wirklich NICHT gearbeitet wurde:', 'Cochez les jours réellement NON travaillés :', 'Marque los días en que realmente NO trabajaron:', 'Spunta i giorni in cui davvero NON avete lavorato:'),
+    ('Ημέρα διακοπής', '', 'Stoppage day', 'Zi de oprire', 'Stillstandstag', "Jour d'arrêt", 'Día de parada', 'Giorno di fermo'),
+    ('π.χ. Βροχή, αργία, απεργία…', '', 'e.g. Rain, holiday, strike…', 'ex. Ploaie, sărbătoare, grevă…', 'z. B. Regen, Feiertag, Streik…', 'p. ex. Pluie, jour férié, grève…', 'p. ej. Lluvia, festivo, huelga…', 'es. Pioggia, festività, sciopero…'),
+    ('Αιτία:', '', 'Reason:', 'Motiv:', 'Grund:', 'Motif :', 'Motivo:', 'Motivo:'),
+    ('✔ Το έργο «{0}» είναι έτοιμο: {1} θεμέλια, {2} εργασίες', '', '✔ Project "{0}" is ready: {1} foundations, {2} tasks', '✔ Proiectul „{0}” este gata: {1} fundații, {2} lucrări', '✔ Projekt „{0}“ ist bereit: {1} Fundamente, {2} Arbeiten', '✔ Le projet « {0} » est prêt : {1} fondations, {2} tâches', '✔ El proyecto «{0}» está listo: {1} cimientos, {2} tareas', '✔ Il progetto «{0}» è pronto: {1} fondazioni, {2} attività'),
+    (' (αντίγραφο)', '', ' (copy)', ' (copie)', ' (Kopie)', ' (copie)', ' (copia)', ' (copia)'),
+    ('Διπλότυπο', '', 'Duplicate', 'Duplicat', 'Duplikat', 'Dupliquer', 'Duplicar', 'Duplica'),
+    ('Υπάρχει μόνο ένα έργο – δημιουργήστε άλλο πρώτα.', '', 'There is only one project – create another first.', 'Există un singur proiect – creați altul întâi.', 'Es gibt nur ein Projekt – zuerst ein weiteres anlegen.', "Il n'y a qu'un projet – créez-en un autre d'abord.", 'Solo hay un proyecto – cree otro primero.', "C'è un solo progetto – creane prima un altro."),
+    ('Αποθήκευση PDF', '', 'Save PDF', 'Salvare PDF', 'PDF speichern', 'Enregistrer le PDF', 'Guardar PDF', 'Salva PDF'),
+    ('🧰 Κύρια γραμμή εργαλείων', '', '🧰 Main toolbar', '🧰 Bara principală de instrumente', '🧰 Hauptsymbolleiste', "🧰 Barre d'outils principale", '🧰 Barra de herramientas principal', '🧰 Barra strumenti principale'),
+    ('📊 Γραμμή κατάστασης (κάτω)', '', '📊 Status bar (bottom)', '📊 Bara de stare (jos)', '📊 Statusleiste (unten)', "📊 Barre d'état (bas)", '📊 Barra de estado (abajo)', '📊 Barra di stato (in basso)'),
+    ('🏗 Γραμμή έργου (έργο / θεμέλιο / πληροφορίες)', '', '🏗 Project bar (project / foundation / info)', '🏗 Bara proiectului (proiect / fundație / informații)', '🏗 Projektleiste (Projekt / Fundament / Infos)', '🏗 Barre du projet (projet / fondation / infos)', '🏗 Barra del proyecto (proyecto / cimiento / info)', '🏗 Barra del progetto (progetto / fondazione / info)'),
+    ('🗂 Καρτέλες', '', '🗂 Tabs', '🗂 File', '🗂 Tabs', '🗂 Onglets', '🗂 Pestañas', '🗂 Schede'),
+    ('👁 Εμφάνιση όλων', '', '👁 Show all', '👁 Afișează tot', '👁 Alle anzeigen', '👁 Tout afficher', '👁 Mostrar todo', '👁 Mostra tutto'),
+    ('📊 Gantt στις Εργασίες', '', '📊 Gantt in Tasks', '📊 Gantt în Lucrări', '📊 Gantt in Arbeiten', '📊 Gantt dans Tâches', '📊 Gantt en Tareas', '📊 Gantt in Attività'),
+    ('🧩 Πάνελ ανάλυσης δεξιά στις Εργασίες', '', '🧩 Breakdown panel on the right in Tasks', '🧩 Panoul defalcării în dreapta, în Lucrări', '🧩 Aufgliederungsfeld rechts in Arbeiten', '🧩 Panneau de décomposition à droite dans Tâches', '🧩 Panel de desglose a la derecha en Tareas', '🧩 Pannello suddivisione a destra in Attività'),
+    ('⛔ Μη εργάσιμες ημέρες στο ημερολόγιο', '', '⛔ Non-working days in the diary', '⛔ Zile nelucrătoare în jurnal', '⛔ Arbeitsfreie Tage im Tagebuch', '⛔ Jours non travaillés dans le journal', '⛔ Días no laborables en el diario', '⛔ Giorni non lavorativi nel giornale'),
+    ('⊞ Άνοιγμα όλης της ανάλυσης', '', '⊞ Open the whole breakdown', '⊞ Deschide toată defalcarea', '⊞ Ganze Aufgliederung öffnen', '⊞ Ouvrir toute la décomposition', '⊞ Abrir todo el desglose', '⊞ Apri tutta la suddivisione'),
+    ('⊟ Κλείσιμο της ανάλυσης', '', '⊟ Close the breakdown', '⊟ Închide defalcarea', '⊟ Aufgliederung schließen', '⊟ Fermer la décomposition', '⊟ Cerrar el desglose', '⊟ Chiudi la suddivisione'),
+    ('🔠 Μέγεθος γραμμάτων', '', '🔠 Font size', '🔠 Mărime font', '🔠 Schriftgröße', '🔠 Taille du texte', '🔠 Tamaño de letra', '🔠 Dimensione testo'),
+    ('Μικρά', '', 'Small', 'Mic', 'Klein', 'Petit', 'Pequeño', 'Piccolo'),
+    ('Κανονικά', '', 'Normal', 'Normal', 'Normal', 'Normal', 'Normal', 'Normale'),
+    ('Μεγάλα', '', 'Large', 'Mare', 'Groß', 'Grand', 'Grande', 'Grande'),
+    ('Πολύ μεγάλα', '', 'Very large', 'Foarte mare', 'Sehr groß', 'Très grand', 'Muy grande', 'Molto grande'),
+    ('🌓 Θέμα', '', '🌓 Theme', '🌓 Temă', '🌓 Design', '🌓 Thème', '🌓 Tema', '🌓 Tema'),
+    ('🖥 Πλήρης οθόνη', '', '🖥 Full screen', '🖥 Ecran complet', '🖥 Vollbild', '🖥 Plein écran', '🖥 Pantalla completa', '🖥 Schermo intero'),
+    ('🔠 Γράμματα {0} pt', '', '🔠 Font {0} pt', '🔠 Font {0} pt', '🔠 Schrift {0} pt', '🔠 Texte {0} pt', '🔠 Letra {0} pt', '🔠 Testo {0} pt'),
+    ('Θέμα', '', 'Theme', 'Temă', 'Design', 'Thème', 'Tema', 'Tema'),
+    ('📄 Πλήρης αναφορά έργου…', '', '📄 Full project report…', '📄 Raport complet al proiectului…', '📄 Vollständiger Projektbericht…', '📄 Rapport complet du projet…', '📄 Informe completo del proyecto…', '📄 Report completo del progetto…'),
+    ('📅 Εβδομαδιαία αναφορά…', '', '📅 Weekly report…', '📅 Raport săptămânal…', '📅 Wochenbericht…', '📅 Rapport hebdomadaire…', '📅 Informe semanal…', '📅 Report settimanale…'),
+    ('🗄 Βάση έργου (SQLite – πλήρες αντίγραφο)…', '', '🗄 Project database (SQLite – full copy)…', '🗄 Bază de date proiect (SQLite – copie completă)…', '🗄 Projektdatenbank (SQLite – vollständige Kopie)…', '🗄 Base du projet (SQLite – copie complète)…', '🗄 Base del proyecto (SQLite – copia completa)…', '🗄 Database del progetto (SQLite – copia completa)…'),
+    ('🧾 Έργο σε JSON (αντίγραφο / μεταφορά)…', '', '🧾 Project as JSON (copy / transfer)…', '🧾 Proiect în JSON (copie / transfer)…', '🧾 Projekt als JSON (Kopie / Übertragung)…', '🧾 Projet en JSON (copie / transfert)…', '🧾 Proyecto en JSON (copia / traslado)…', '🧾 Progetto in JSON (copia / trasferimento)…'),
+    ('📅 Χρονοδιάγραμμα MS Project / Primavera (.mpp .xml .xer)…', '', '📅 MS Project / Primavera schedule (.mpp .xml .xer)…', '📅 Grafic MS Project / Primavera (.mpp .xml .xer)…', '📅 Zeitplan MS Project / Primavera (.mpp .xml .xer)…', '📅 Planning MS Project / Primavera (.mpp .xml .xer)…', '📅 Cronograma MS Project / Primavera (.mpp .xml .xer)…', '📅 Cronoprogramma MS Project / Primavera (.mpp .xml .xer)…'),
+    ('📗 Εργασίες από Excel…', '', '📗 Tasks from Excel…', '📗 Lucrări din Excel…', '📗 Arbeiten aus Excel…', '📗 Tâches depuis Excel…', '📗 Tareas desde Excel…', '📗 Attività da Excel…'),
+    ('📋 Πρότυπο Excel για εισαγωγή (κενό αρχείο)…', '', '📋 Excel import template (blank file)…', '📋 Șablon Excel pentru import (fișier gol)…', '📋 Excel-Importvorlage (leere Datei)…', "📋 Modèle Excel d'import (fichier vide)…", '📋 Plantilla Excel de importación (archivo vacío)…', '📋 Modello Excel per importazione (file vuoto)…'),
+    ('🗄 Βάση έργου (SQLite) – άνοιγμα αντιγράφου…', '', '🗄 Project database (SQLite) – open a copy…', '🗄 Bază de date proiect (SQLite) – deschide o copie…', '🗄 Projektdatenbank (SQLite) – Kopie öffnen…', '🗄 Base du projet (SQLite) – ouvrir une copie…', '🗄 Base del proyecto (SQLite) – abrir una copia…', '🗄 Database del progetto (SQLite) – apri una copia…'),
+    ('🧾 Έργο από JSON…', '', '🧾 Project from JSON…', '🧾 Proiect din JSON…', '🧾 Projekt aus JSON…', '🧾 Projet depuis JSON…', '🧾 Proyecto desde JSON…', '🧾 Progetto da JSON…'),
+    ('Εξαγωγή Gantt (PDF)', '', 'Export Gantt (PDF)', 'Export Gantt (PDF)', 'Gantt exportieren (PDF)', 'Exporter le Gantt (PDF)', 'Exportar Gantt (PDF)', 'Esporta Gantt (PDF)'),
+    ('Εξαγωγή Excel', '', 'Export Excel', 'Export Excel', 'Excel exportieren', 'Exporter en Excel', 'Exportar Excel', 'Esporta Excel'),
+    ('📅 Χρονοδιάγραμμα (MS Project κ.ά.)', '', '📅 Schedule (MS Project etc.)', '📅 Grafic (MS Project etc.)', '📅 Zeitplan (MS Project usw.)', '📅 Planning (MS Project etc.)', '📅 Cronograma (MS Project etc.)', '📅 Cronoprogramma (MS Project ecc.)'),
+    ('Άνοιγμα χρονοδιαγράμματος…', '', 'Open schedule…', 'Deschide grafic…', 'Zeitplan öffnen…', 'Ouvrir un planning…', 'Abrir cronograma…', 'Apri cronoprogramma…'),
+    ('Το αρχείο δεν έχει εργασίες με ημερομηνίες.', '', 'The file has no tasks with dates.', 'Fișierul nu are lucrări cu date.', 'Die Datei enthält keine Arbeiten mit Daten.', "Le fichier n'a pas de tâches datées.", 'El archivo no tiene tareas con fechas.', 'Il file non contiene attività con date.'),
+    ('📅 Έναρξη {0}  →  Λήξη {1}', '', '📅 Start {0}  →  End {1}', '📅 Început {0}  →  Sfârșit {1}', '📅 Start {0}  →  Ende {1}', '📅 Début {0}  →  Fin {1}', '📅 Inicio {0}  →  Fin {1}', '📅 Inizio {0}  →  Fine {1}'),
+    ('🧱 {0} θεμέλια / ζώνες  ·  {1}', '', '🧱 {0} foundations / zones  ·  {1}', '🧱 {0} fundații / zone  ·  {1}', '🧱 {0} Fundamente / Zonen  ·  {1}', '🧱 {0} fondations / zones  ·  {1}', '🧱 {0} cimientos / zonas  ·  {1}', '🧱 {0} fondazioni / zone  ·  {1}'),
+    ('➕ {0} νέες εργασίες', '', '➕ {0} new tasks', '➕ {0} lucrări noi', '➕ {0} neue Arbeiten', '➕ {0} nouvelles tâches', '➕ {0} tareas nuevas', '➕ {0} nuove attività'),
+    ('🔄 {0} ενημερώθηκαν ({1} με νέες ημερομηνίες)', '', '🔄 {0} updated ({1} with new dates)', '🔄 {0} actualizate ({1} cu date noi)', '🔄 {0} aktualisiert ({1} mit neuen Daten)', '🔄 {0} mises à jour ({1} avec nouvelles dates)', '🔄 {0} actualizadas ({1} con fechas nuevas)', '🔄 {0} aggiornate ({1} con nuove date)'),
+    ('Εισαγωγή από Excel', '', 'Import from Excel', 'Import din Excel', 'Import aus Excel', 'Importer depuis Excel', 'Importar desde Excel', 'Importa da Excel'),
+    ('Εισαγωγή', '', 'Import', 'Import', 'Import', 'Importer', 'Importar', 'Importa'),
+    ('Εισήχθησαν {0} εργασίες.', '', '{0} tasks imported.', 'S-au importat {0} lucrări.', '{0} Arbeiten importiert.', '{0} tâches importées.', 'Se importaron {0} tareas.', 'Importate {0} attività.'),
+    ('Εξαγωγή CSV', '', 'Export CSV', 'Export CSV', 'CSV exportieren', 'Exporter en CSV', 'Exportar CSV', 'Esporta CSV'),
+    ('Εκτελ.', '', 'Done', 'Exec.', 'Ausgef.', 'Fait', 'Ejec.', 'Eseg.'),
+    ('Προγρ. ημέρες', '', 'Planned days', 'Zile plan.', 'Plantage', 'Jours prévus', 'Días prev.', 'Giorni prev.'),
+    ('Συμβολή %', '', 'Contribution %', 'Contribuție %', 'Beitrag %', 'Contribution %', 'Contribución %', 'Contributo %'),
+    ('Εξαγωγή έργου', '', 'Export project', 'Export proiect', 'Projekt exportieren', 'Exporter le projet', 'Exportar proyecto', 'Esporta progetto'),
+    ('Εξήχθη: {0}', '', 'Exported: {0}', 'Exportat: {0}', 'Exportiert: {0}', 'Exporté : {0}', 'Exportado: {0}', 'Esportato: {0}'),
+    ('Εισαγωγή έργου', '', 'Import project', 'Import proiect', 'Projekt importieren', 'Importer un projet', 'Importar proyecto', 'Importa progetto'),
+    ('Δεν είναι αρχείο έργου SiteLeader / SiteProgress', '', 'Not a SiteLeader / SiteProgress project file', 'Nu este un fișier de proiect SiteLeader / SiteProgress', 'Keine SiteLeader- / SiteProgress-Projektdatei', 'Pas un fichier de projet SiteLeader / SiteProgress', 'No es un archivo de proyecto SiteLeader / SiteProgress', 'Non è un file di progetto SiteLeader / SiteProgress'),
+    ('Κινητά', '', 'Phones', 'Telefoane', 'Handys', 'Téléphones', 'Móviles', 'Telefoni'),
+    ('Να εμφανιστεί το QR για σύνδεση κινητού;', '', 'Show the QR to connect a phone?', 'Afișați codul QR pentru conectarea telefonului?', 'QR-Code zum Verbinden eines Handys anzeigen?', 'Afficher le QR pour connecter un téléphone ?', '¿Mostrar el QR para conectar un móvil?', 'Mostrare il QR per collegare un telefono?'),
+    ('Η εφαρμογή θα επανεκκινήσει για να εφαρμοστούν οι αλλαγές.', '', 'The app will restart to apply the changes.', 'Aplicația va reporni pentru a aplica modificările.', 'Die App startet neu, um die Änderungen zu übernehmen.', "L'application va redémarrer pour appliquer les changements.", 'La aplicación se reiniciará para aplicar los cambios.', "L'app si riavvierà per applicare le modifiche."),
+    ('Πρότυπα', '', 'Templates', 'Șabloane', 'Vorlagen', 'Modèles', 'Plantillas', 'Modelli'),
+    ('{0} ημ.', '', '{0} d', '{0} z', '{0} T', '{0} j', '{0} d', '{0} gg'),
+    ('{0} σημεία', '', '{0} points', '{0} puncte', '{0} Punkte', '{0} points', '{0} puntos', '{0} punti'),
+    ('Προεπιλογές', '', 'Defaults', 'Implicite', 'Standardwerte', 'Valeurs par défaut', 'Predeterminados', 'Predefiniti'),
+    ('Επαναφορά του μενού εργασιών στις αρχικές;', '', 'Reset the task menu to the defaults?', 'Resetați meniul de lucrări la valorile implicite?', 'Arbeitsmenü auf Standard zurücksetzen?', 'Réinitialiser le menu des tâches ?', '¿Restablecer el menú de tareas a los valores iniciales?', 'Ripristinare il menu attività ai predefiniti?'),
+    ('<p><small>Δεδομένα: <code>{0}</code></small></p>', '', '<p><small>Data: <code>{0}</code></small></p>', '<p><small>Date: <code>{0}</code></small></p>', '<p><small>Daten: <code>{0}</code></small></p>', '<p><small>Données : <code>{0}</code></small></p>', '<p><small>Datos: <code>{0}</code></small></p>', '<p><small>Dati: <code>{0}</code></small></p>'),
+    ('Κατάλαβα', '', 'Got it', 'Am înțeles', 'Verstanden', 'Compris', 'Entendido', 'Ho capito'),
+    ('❌ Απέτυχε: {0} – οι επόμενες εργασίες περιμένουν νέο έλεγχο', '', '❌ Failed: {0} – the next tasks wait for a new check', '❌ Eșuat: {0} – lucrările următoare așteaptă un nou control', '❌ Nicht bestanden: {0} – Folgearbeiten warten auf neue Prüfung', '❌ Échec : {0} – les tâches suivantes attendent un nouveau contrôle', '❌ Fallido: {0} – las siguientes tareas esperan un nuevo control', '❌ Fallito: {0} – le attività successive attendono un nuovo controllo'),
+    ('🎉 Όλες οι εργασίες του θεμελίου έχουν ολοκληρωθεί', '', '🎉 All tasks of the foundation are complete', '🎉 Toate lucrările fundației sunt finalizate', '🎉 Alle Arbeiten des Fundaments sind abgeschlossen', '🎉 Toutes les tâches de la fondation sont terminées', '🎉 Todas las tareas del cimiento están terminadas', '🎉 Tutte le attività della fondazione sono completate'),
+    ('▶ Ξεκίνησαν {0} εργασίες', '', '▶ {0} tasks started', '▶ Au început {0} lucrări', '▶ {0} Arbeiten begonnen', '▶ {0} tâches commencées', '▶ {0} tareas iniciadas', '▶ {0} attività iniziate'),
+    ('✔ Ολοκληρώθηκαν {0} εργασίες', '', '✔ {0} tasks finished', '✔ Au fost finalizate {0} lucrări', '✔ {0} Arbeiten abgeschlossen', '✔ {0} tâches terminées', '✔ {0} tareas terminadas', '✔ {0} attività completate'),
+    ('⛔ {0}: {1} – η ημέρα δεν μετράει', '', '⛔ {0}: {1} – the day does not count', '⛔ {0}: {1} – ziua nu se socotește', '⛔ {0}: {1} – der Tag zählt nicht', '⛔ {0} : {1} – le jour ne compte pas', '⛔ {0}: {1} – el día no cuenta', '⛔ {0}: {1} – il giorno non conta'),
+    ('έργα', '', 'projects', 'proiecte', 'Projekte', 'projets', 'proyectos', 'progetti'),
+    ('+{0} εργασ{1}', '', '+{0} task(s)', '+{0} lucrări', '+{0} Arbeit(en)', '+{0} tâche(s)', '+{0} tarea(s)', '+{0} attività'),
+    ('−{0} εργασ{1}', '', '−{0} task(s)', '−{0} lucrări', '−{0} Arbeit(en)', '−{0} tâche(s)', '−{0} tarea(s)', '−{0} attività'),
+    ('σειρά', '', 'order', 'ordine', 'Reihenfolge', 'ordre', 'orden', 'ordine'),
+    ('ημερολόγιο', '', 'diary', 'jurnal', 'Tagebuch', 'journal', 'diario', 'giornale'),
+    ('θεμέλια', '', 'foundations', 'fundații', 'Fundamente', 'fondations', 'cimientos', 'fondazioni'),
+    ('διακοπές', '', 'stoppages', 'opriri', 'Stillstände', 'arrêts', 'paradas', 'fermi'),
+    ('στοιχεία έργου', '', 'project details', 'detalii proiect', 'Projektdaten', 'détails du projet', 'datos del proyecto', 'dati del progetto'),
+    ('βιβλιοθήκη', '', 'library', 'bibliotecă', 'Bibliothek', 'bibliothèque', 'biblioteca', 'libreria'),
+    ('πρότυπα', '', 'templates', 'șabloane', 'Vorlagen', 'modèles', 'plantillas', 'modelli'),
+    ('αλλαγή', '', 'change', 'modificare', 'Änderung', 'modification', 'cambio', 'modifica'),
+    ('Αναίρεση', '', 'Undo', 'Anulare', 'Rückgängig', 'Annuler', 'Deshacer', 'Annulla'),
+    ('Δεν υπάρχει κάτι για αναίρεση', '', 'Nothing to undo', 'Nimic de anulat', 'Nichts rückgängig zu machen', 'Rien à annuler', 'Nada que deshacer', 'Niente da annullare'),
+    ('↶ Αναίρεση{0}{1}   ·   ↷ Επανάληψη: Ctrl+Y', '', '↶ Undo{0}{1}   ·   ↷ Redo: Ctrl+Y', '↶ Anulare{0}{1}   ·   ↷ Refacere: Ctrl+Y', '↶ Rückgängig{0}{1}   ·   ↷ Wiederholen: Strg+Y', '↶ Annuler{0}{1}   ·   ↷ Rétablir : Ctrl+Y', '↶ Deshacer{0}{1}   ·   ↷ Rehacer: Ctrl+Y', '↶ Annulla{0}{1}   ·   ↷ Ripeti: Ctrl+Y'),
+    (' {0} βημάτων', '', ' {0} steps', ' {0} pași', ' {0} Schritte', ' {0} étapes', ' {0} pasos', ' {0} passi'),
+    ('Δεν υπάρχει κάτι για επανάληψη', '', 'Nothing to redo', 'Nimic de refăcut', 'Nichts zu wiederholen', 'Rien à rétablir', 'Nada que rehacer', 'Niente da ripetere'),
+    ('↷ Επανάληψη: {0}', '', '↷ Redo: {0}', '↷ Refacere: {0}', '↷ Wiederholen: {0}', '↷ Rétablir : {0}', '↷ Rehacer: {0}', '↷ Ripeti: {0}'),
+    ('{0} ({1}) · διαθέσιμα βήματα: {2}', '', '{0} ({1}) · available steps: {2}', '{0} ({1}) · pași disponibili: {2}', '{0} ({1}) · verfügbare Schritte: {2}', '{0} ({1}) · étapes disponibles : {2}', '{0} ({1}) · pasos disponibles: {2}', '{0} ({1}) · passi disponibili: {2}'),
+    ('(καμία αλλαγή ακόμα)', '', '(no changes yet)', '(încă nicio modificare)', '(noch keine Änderungen)', "(aucune modification pour l'instant)", '(aún sin cambios)', '(ancora nessuna modifica)'),
+    ('   ({0} βήματα πίσω)', '', '   ({0} steps back)', '   ({0} pași înapoi)', '   ({0} Schritte zurück)', '   ({0} étapes en arrière)', '   ({0} pasos atrás)', '   ({0} passi indietro)'),
+    ('Ενημερώσεις', '', 'Updates', 'Actualizări', 'Updates', 'Mises à jour', 'Actualizaciones', 'Aggiornamenti'),
+    ('🆕 Ενημέρωση v{0}', '', '🆕 Update v{0}', '🆕 Actualizare v{0}', '🆕 Update v{0}', '🆕 Mise à jour v{0}', '🆕 Actualización v{0}', '🆕 Aggiornamento v{0}'),
+    ('✔ Έχετε την τελευταία έκδοση (v{0}).', '', '✔ You have the latest version (v{0}).', '✔ Aveți ultima versiune (v{0}).', '✔ Sie haben die neueste Version (v{0}).', '✔ Vous avez la dernière version (v{0}).', '✔ Tiene la última versión (v{0}).', "✔ Hai l'ultima versione (v{0})."),
+    ('Νέα έκδοση', '', 'New version', 'Versiune nouă', 'Neue Version', 'Nouvelle version', 'Nueva versión', 'Nuova versione'),
+    ('Ενημέρωση', '', 'Update', 'Actualizare', 'Update', 'Mise à jour', 'Actualizar', 'Aggiorna'),
+    ('⬇ Λήψη v{0}…', '', '⬇ Downloading v{0}…', '⬇ Descărcare v{0}…', '⬇ Lade v{0}…', '⬇ Téléchargement v{0}…', '⬇ Descargando v{0}…', '⬇ Download v{0}…'),
+    ('🔄 Σύνδεση…', '', '🔄 Connecting…', '🔄 Conectare…', '🔄 Verbinde…', '🔄 Connexion…', '🔄 Conectando…', '🔄 Connessione…'),
+    ('🔴 Server: η θύρα είναι πιασμένη', '', '🔴 Server: the port is in use', '🔴 Server: portul este ocupat', '🔴 Server: Port belegt', '🔴 Serveur : le port est occupé', '🔴 Servidor: el puerto está ocupado', '🔴 Server: la porta è occupata'),
+    ('🔴 Λάθος PIN server', '', '🔴 Wrong server PIN', '🔴 PIN server greșit', '🔴 Falsche Server-PIN', '🔴 PIN serveur erroné', '🔴 PIN del servidor incorrecto', '🔴 PIN del server errato'),
+    ('🟠 Εκτός σύνδεσης – θα ξαναδοκιμάσει', '', '🟠 Offline – will retry', '🟠 Deconectat – se va reîncerca', '🟠 Offline – neuer Versuch folgt', '🟠 Hors ligne – nouvel essai', '🟠 Sin conexión – se reintentará', '🟠 Offline – nuovo tentativo'),
+    ('🟢 Συγχρονισμένο {0}', '', '🟢 Synced {0}', '🟢 Sincronizat {0}', '🟢 Synchronisiert {0}', '🟢 Synchronisé {0}', '🟢 Sincronizado {0}', '🟢 Sincronizzato {0}'),
+    ('Εκκίνηση…', '', 'Starting…', 'Pornire…', 'Start…', 'Démarrage…', 'Iniciando…', 'Avvio…'),
+    ('Φόρτωση Gantt και αναφορών…', '', 'Loading Gantt and reports…', 'Se încarcă Gantt și rapoartele…', 'Lade Gantt und Berichte…', 'Chargement du Gantt et des rapports…', 'Cargando Gantt e informes…', 'Caricamento Gantt e report…'),
+    ('Έλεγχος συγχρονισμού…', '', 'Checking sync…', 'Verificare sincronizare…', 'Prüfe Synchronisierung…', 'Vérification de la synchro…', 'Comprobando sincronización…', 'Verifica sincronizzazione…'),
+    ('Σχεδόν έτοιμο…', '', 'Almost ready…', 'Aproape gata…', 'Fast fertig…', 'Presque prêt…', 'Casi listo…', 'Quasi pronto…'),
+    ('✔ Έτοιμο – καλή δουλειά!', '', '✔ Ready – good work!', '✔ Gata – spor la treabă!', '✔ Fertig – gute Arbeit!', '✔ Prêt – bon travail !', '✔ Listo – ¡buen trabajo!', '✔ Pronto – buon lavoro!'),
+    ('✔ Η εγκατάσταση ολοκληρώθηκε – καλή δουλειά!', '', '✔ Installation complete – good work!', '✔ Instalare finalizată – spor la treabă!', '✔ Installation abgeschlossen – gute Arbeit!', '✔ Installation terminée – bon travail !', '✔ Instalación completada – ¡buen trabajo!', '✔ Installazione completata – buon lavoro!'),
+    ('Φόρτωση ρυθμίσεων και θέματος…', '', 'Loading settings and theme…', 'Se încarcă setările și tema…', 'Lade Einstellungen und Design…', 'Chargement des réglages et du thème…', 'Cargando ajustes y tema…', 'Caricamento impostazioni e tema…'),
+    ('Άνοιγμα έργων και βάσεων δεδομένων…', '', 'Opening projects and databases…', 'Se deschid proiectele și bazele de date…', 'Öffne Projekte und Datenbanken…', 'Ouverture des projets et des bases…', 'Abriendo proyectos y bases de datos…', 'Apertura progetti e database…'),
+    ('Προετοιμασία πινάκων, Gantt και αναφορών…', '', 'Preparing tables, Gantt and reports…', 'Se pregătesc tabelele, Gantt și rapoartele…', 'Bereite Tabellen, Gantt und Berichte vor…', 'Préparation des tableaux, du Gantt et des rapports…', 'Preparando tablas, Gantt e informes…', 'Preparazione tabelle, Gantt e report…'),
+    ('<p>Δεν υπάρχει ακόμα έργο. Φτιάξτε το από το πρόγραμμα του υπολογιστή (SiteLeader) ή το κινητό.</p>', '', '<p>No project yet. Create it from the desktop program (SiteLeader) or the phone.</p>'),
+    ('Το αρχείο έχει κωδικό. Ανοίξτε το στο MS Project και αποθηκεύστε το χωρίς κωδικό.', '', 'The file is password-protected. Open it in MS Project and save it without a password.'),
+    ('Σφάλμα ανάγνωσης:\n', 'f', 'Read error:\n'),
+    ('🖼 Σύρετε εδώ λογότυπο\n(οποιαδήποτε εικόνα)', '', '🖼 Drop a logo here\n(any image)'),
+    ('\nΒγαίνει αυτόματα από τη διάρκεια. Αν την αλλάξετε, μένει όπως τη βάλατε.', 'f', '\nCalculated automatically from the duration. If you change it, it stays as you set it.'),
+    ('Ποιοτικός έλεγχος = πύλη: οι επόμενες εργασίες δεν ξεκινούν αν δεν περάσει', '', 'Quality check = gate: the next tasks do not start unless it passes'),
+    ('<i>Με ποσότητα, η πρόοδος βγαίνει αυτόματα από τις εγγραφές του ημερολογίου.</i>', '', '<i>With a quantity, progress is calculated automatically from the diary entries.</i>'),
+    ('Τσεκάρετε τις εργασίες που πρέπει να ολοκληρωθούν ΠΡΙΝ ξεκινήσει αυτή:', '', 'Tick the tasks that must be finished BEFORE this one starts:'),
+    ('Τέλος → Έναρξη: ξεκινά όταν τελειώσει η άλλη (το συνηθισμένο)\nΈναρξη → Έναρξη: ξεκινά μαζί (ή λίγες ημέρες μετά) την έναρξη της άλλης\nΤέλος → Τέλος: τελειώνει μαζί με την άλλη\nΈναρξη → Τέλος: τελειώνει όταν ξεκινά η άλλη', '', 'Finish → Start: starts when the other finishes (the usual)\nStart → Start: starts together with (or a few days after) the start of the other\nFinish → Finish: finishes together with the other\nStart → Finish: finishes when the other starts'),
+    ('📅 Οι ημερομηνίες προγράμματος υπολογίζονται αυτόματα από τις συνδέσεις (μπορείτε να το κλείσετε από ⚙ Στοιχεία έργου).', '', '📅 Schedule dates are calculated automatically from the links (you can turn this off in ⚙ Project details).'),
+    ('Όλα τα σημεία πρέπει να είναι τσεκαρισμένα για να κλείσει η εργασία.', '', 'All points must be ticked for the task to close.'),
+    ('Η εικόνα δεν ανοίγει:\n{0}\n{1}', '', 'The image cannot be opened:\n{0}\n{1}'),
+    ('Η εργασία δεν μπορεί να κλείσει – εκκρεμούν σημεία ελέγχου:\n\n• ', 'f', 'The task cannot be closed – checkpoints are pending:\n\n• '),
+    ('\n\nΤσεκάρετέ τα στην καρτέλα «Λίστα ελέγχου».', 'f', '\n\nTick them in the "Checklist" tab.'),
+    ('Δεν έχουν ολοκληρωθεί οι προαπαιτούμενες εργασίες:\n\n• ', 'f', 'The prerequisite tasks are not finished:\n\n• '),
+    ("\n\nΣυνέχεια παρ' όλα αυτά;", 'f', '\n\nContinue anyway?'),
+    ('📅 Αυτόματες ημερομηνίες από τις συνδέσεις (όπως στο MS Project)', '', '📅 Automatic dates from the links (as in MS Project)'),
+    ("<small style='color:{0}'>PNG, JPG, SVG, WEBP, HEIC…<br>κόβονται αυτόματα τα κενά<br>και μικραίνει για το PDF</small>", '', "<small style='color:{0}'>PNG, JPG, SVG, WEBP, HEIC…<br>blank margins are trimmed automatically<br>and it is shrunk for the PDF</small>"),
+    ('Η εικόνα δεν ανοίγει:\n{0}', '', 'The image cannot be opened:\n{0}'),
+    ('Αλυσίδα εξαρτήσεων: κάθε εργασία περιμένει την προηγούμενη στο ίδιο θεμέλιο', '', 'Dependency chain: each task waits for the previous one on the same foundation'),
+    ('Ώρες εργασίας της ημέρας (από το ωράριο του έργου) – αλλάζει και σε όλες τις γραμμές', '', "Working hours of the day (from the project's schedule) – also changes all lines"),
+    ('Η εργασία δεν μπορεί να κλείσει – εκκρεμούν:\n\n• ', 'f', 'The task cannot be closed – pending:\n\n• '),
+    ('Η εργασία ξεκινά αλλά δεν έχουν ολοκληρωθεί:\n\n• ', 'f', 'The task starts but these are not finished:\n\n• '),
+    ('\n\nΣυνέχεια;', 'f', '\n\nContinue?'),
+    ('🔗 Σύνδεση σε server (πλακέτα Raspberry Pi / Luckfox, ή άλλος υπολογιστής) – προτείνεται', '', '🔗 Connect to a server (Raspberry Pi / Luckfox board, or another computer) – recommended'),
+    ('🖥 Αυτός ο υπολογιστής είναι ο server (τα κινητά συνδέονται όσο είναι ανοιχτός)', '', '🖥 This computer is the server (phones connect while it is on)'),
+    ('<i>Τα Windows θα ρωτήσουν για το τείχος προστασίας → «Να επιτρέπεται».</i>', '', '<i>Windows will ask about the firewall → "Allow".</i>'),
+    ('Λειτουργία μόνο ανάγνωσης σε αυτόν τον υπολογιστή (π.χ. επιβλέπων)', '', 'Read-only mode on this computer (e.g. supervisor)'),
+    ('✖ Δεν βρέθηκε server. Είναι η πλακέτα ανοιχτή και στο ίδιο WiFi;', '', '✖ No server found. Is the board on and on the same WiFi?'),
+    ('Γράψτε τη διεύθυνση του server ή πατήστε «🔍 Εύρεση αυτόματα».', '', 'Enter the server address or press "🔍 Find automatically".'),
+    ('<h3>✔ {0}{1}</h3>Τσεκάρετε ό,τι ελέγχθηκε. Η εργασία κλείνει όταν είναι <b>όλα</b> τσεκαρισμένα.', '', '<h3>✔ {0}{1}</h3>Tick what was checked. The task closes when <b>everything</b> is ticked.'),
+    ('Τσεκάρετε τις εργασίες που ξεκινούν. Πάνω-πάνω όσες είναι <b>έτοιμες</b> (έχει τελειώσει ό,τι προηγείται).', '', 'Tick the tasks that start. At the top are the <b>ready</b> ones (everything before them is finished).'),
+    ('Τσεκάρετε τις εργασίες που τελείωσαν. Αν έχουν λίστα ελέγχου, θα σας ζητηθεί.', '', 'Tick the tasks that finished. If they have a checklist, you will be asked.'),
+    ('<h2>⛔ Δεν δουλέψαμε</h2>Η ημέρα δεν θα μετράει στις ημέρες των εργασιών.', '', '<h2>⛔ We did not work</h2>The day will not count in the task days.'),
+    ("<b style='font-size:15px'>🧱 Θεμέλια / ζώνες</b>  <span style='color:{0}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>", '', "<b style='font-size:15px'>🧱 Foundations / zones</b>  <span style='color:{0}'>— click a tile for details, or the button for the next step</span>"),
+    ('🆕 <b>Νέα έκδοση v{0}</b> είναι διαθέσιμη. Η ενημέρωση γίνεται με ένα κλικ (τα δεδομένα σας μένουν ως έχουν).', '', '🆕 <b>New version v{0}</b> is available. Updating takes one click (your data stays as it is).'),
+    ('📅 Το χρονοδιάγραμμα <b>{0}</b> άλλαξε. Να περάσουν οι νέες ημερομηνίες; (η πρόοδος που έχετε γράψει μένει)', '', '📅 The schedule <b>{0}</b> has changed. Apply the new dates? (the progress you have entered is kept)'),
+    ('👋 <b>Καλωσήρθες!</b> Ο οδηγός σε βάζει σε λειτουργία σε 1 λεπτό: όνομα έργου → πόσα θεμέλια → ποιες εργασίες → πότε ξεκινάτε. Έχεις χρονοδιάγραμμα <b>MS Project</b>; Σύρε το .mpp μέσα στο παράθυρο.', '', '👋 <b>Welcome!</b> The wizard gets you going in 1 minute: project name → how many foundations → which tasks → when you start. Have an <b>MS Project</b> schedule? Drag the .mpp into the window.'),
+    ('<b>Βήμα 2:</b> Πρόσθεσε εργασίες στα θεμέλια (π.χ. όλη τη Θεμελίωση).', '', '<b>Step 2:</b> Add tasks to the foundations (e.g. all of Foundation works).'),
+    ('<b>Βήμα 3:</b> Όταν ξεκινήσει η πρώτη εργασία, πάτησε <b>▶</b> στο πλακίδιο του θεμελίου ή «▶ Ξεκινάει κάτι». Η εφαρμογή γράφει μόνη της το ημερολόγιο.', '', '<b>Step 3:</b> When the first task starts, press <b>▶</b> on the foundation tile or "▶ Something starts". The app writes the diary by itself.'),
+    ('📍 Γράψε την <b>τοποθεσία</b> του έργου (π.χ. «Πτολ» → διάλεξε): ο καιρός όλου του έργου βγαίνει αυτόματα.', '', '📍 Enter the project <b>location</b> (e.g. "Ptol" → choose): the weather for the whole project comes automatically.'),
+    ('📓 Σήμερα δεν έχει γραφτεί τίποτα ακόμα. Τι έγινε; (ή «⛔ Δεν δουλέψαμε»)', '', '📓 Nothing has been logged today yet. What happened? (or "⛔ We did not work")'),
+    ('⚠ <b>Καθυστέρηση {0} ημέρες</b> σε σχέση με το πρόγραμμα. Δες την καμπύλη S για το πού χάνεται χρόνος.', '', '⚠ <b>Delay of {0} days</b> compared to the schedule. See the S-curve for where time is lost.'),
+    ('📅 Τέλος εβδομάδας: βγάλε την <b>εβδομαδιαία αναφορά</b> για τον εργοδότη.', '', '📅 End of week: create the <b>weekly report</b> for the client.'),
+    ('📱 Θες να γράφουν και τα συνεργεία από το <b>κινητό</b>; Σύνδεσε server (Raspberry Pi / Luckfox, ή αυτός ο υπολογιστής).', '', '📱 Want the crews to log from their <b>phone</b> too? Connect a server (Raspberry Pi / Luckfox, or this computer).'),
+    ("<div style='font-size:16px;color:{0};padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>Πάτα <b>🧙 Ξεκίνα τον οδηγό</b> στην κίτρινη μπάρα – σε 1 λεπτό είναι όλα έτοιμα.</div>", '', "<div style='font-size:16px;color:{0};padding:40px'>🧱 There are no foundations with tasks yet.<br><br>Press <b>🧙 Start the wizard</b> in the yellow bar – everything is ready in 1 minute.</div>"),
+    ("<span style='color:{0}'>➡ <b>Επόμενο κουτί = ένα επίπεδο πιο μέσα</b> (π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3).<br>↔ <b>Δίπλα-δίπλα (ίδιο επίπεδο) = με κόμμα στο ίδιο κουτί</b>, π.χ. <b>ΠΥΛΗ 830</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b> = 3 θέσεις.</span>", '', "<span style='color:{0}'>➡ <b>Next box = one level deeper</b> (e.g. GATE 830 › BAY 3).<br>↔ <b>Side by side (same level) = with a comma in the same box</b>, e.g. <b>GATE 830</b> › <b>BAY 3</b> › <b>PHASE A, PHASE B, PHASE C</b> = 3 items.</span>"),
+    ("Η ανάλυση της <b>{0}</b> ({1} υπο-εργασίες) να μπει και σε:<br><span style='color:", 'f', "Also apply the breakdown of <b>{0}</b> ({1} sub-tasks) to:<br><span style='color:"),
+    ("'>(χωρίς πρόοδο · όσες υπάρχουν ήδη δεν διπλασιάζονται)</span>", 'f', "'>(no progress · existing ones are not duplicated)</span>"),
+    ('Κλικ: ταξινόμηση Α→Ω / Ω→Α / αρχική σειρά  ·  διπλό κλικ στο διαχωριστικό: αυτόματο πλάτος  ·  δεξί κλικ: μενού', '', 'Click: sort A→Z / Z→A / original order  ·  double-click the divider: auto width  ·  right-click: menu'),
+    ("<b style='font-size:15px'>1. Γράψτε την ανάλυση</b><br><span style='color:{0}'>➡ Επόμενο κουτί = ένα επίπεδο πιο μέσα · ↔ δίπλα-δίπλα = με <b>κόμμα</b> στο ίδιο κουτί, π.χ. <b>ΠΥΛΗ 830, ΠΥΛΗ 870</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b></span>", '', "<b style='font-size:15px'>1. Write the breakdown</b><br><span style='color:{0}'>➡ Next box = one level deeper · ↔ side by side = with a <b>comma</b> in the same box, e.g. <b>GATE 830, GATE 870</b> › <b>BAY 3</b> › <b>PHASE A, PHASE B, PHASE C</b></span>"),
+    ('Σπάστε την εργασία σε κομμάτια, π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α', '', 'Split the task into pieces, e.g. GATE 830 › BAY 3 › PHASE A'),
+    ("<span style='color:{0}'>🧩 <b>Ανάλυση εργασίας</b> · διαλέξτε μια εργασία από τον πίνακα</span>", '', "<span style='color:{0}'>🧩 <b>Task breakdown</b> · choose a task from the table</span>"),
+    ("<span style='color:{0}'>Χωρίς ανάλυση ακόμα.<br><br>Πατήστε <b>➕ Ανάλυση εργασίας</b>, π.χ.<br><b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b><br><br>ή <b>📋</b> για να πάρετε έτοιμη ανάλυση σε πολλές εργασίες από την καρτέλα <b>🧩 Ανάλυση έργου</b>.</span>", '', "<span style='color:{0}'>No breakdown yet.<br><br>Press <b>➕ Task breakdown</b>, e.g.<br><b>GATE 830 › BAY 3 › PHASE A</b><br><br>or <b>📋</b> to apply a ready breakdown to many tasks from the <b>🧩 Project breakdown</b> tab.</span>"),
+    ("<span style='color:{0};font-size:14px'>Δεν υπάρχουν εργασίες.</span>", '', "<span style='color:{0};font-size:14px'>There are no tasks.</span>"),
+    ("<span style='font-size:15px;color:{0}'>🧩 <b>Ανάλυση έργου</b></span>  <span style='color:{1}'>· {2} εργασίες · {3} υπο-εργασίες · ✔ {4}/{5} · <b style='color:{6}'>{7}%</b></span>", '', "<span style='font-size:15px;color:{0}'>🧩 <b>Project breakdown</b></span>  <span style='color:{1}'>· {2} tasks · {3} sub-tasks · ✔ {4}/{5} · <b style='color:{6}'>{7}%</b></span>"),
+    ('💡 Διαλέξτε γραμμές (Ctrl/Shift) και πατήστε ▶ / ✔ / ◐ – σε ομάδα εφαρμόζεται σε όλα από κάτω · σύρετε ένα επίπεδο για να το μετακινήσετε · δεξί κλικ για μενού · κλικ στους τίτλους = ταξινόμηση', '', '💡 Select rows (Ctrl/Shift) and press ▶ / ✔ / ◐ – on a group it applies to everything below · drag a level to move it · right-click for the menu · click the headers = sorting'),
+    ('Νέο όνομα για «{0}»\n(αλλάζει σε όλες τις υπο-εργασίες από κάτω):', '', 'New name for "{0}"\n(changes in all sub-tasks below):'),
+    ('Να διαγραφούν {0} υπο-εργασίες;\n(Οι εργασίες του χρονοδιαγράμματος μένουν.)', '', 'Delete {0} sub-tasks?\n(The schedule tasks remain.)'),
+    ('Βάλτε τις εργασίες με τη σειρά που γίνονται στο εργοτάξιο. Σύρετε με το ποντίκι ή χρησιμοποιήστε τα ▲ ▼.', '', 'Put the tasks in the order they are done on site. Drag with the mouse or use ▲ ▼.'),
+    ('🔗 Σύνδεση στη σειρά: η καθεμία ξεκινά όταν τελειώσει η προηγούμενη', '', '🔗 Link in sequence: each one starts when the previous one finishes'),
+    ('Οι ημερομηνίες προγράμματος ξαναϋπολογίζονται αυτόματα.\nΣυνδέσεις με εργασίες άλλων θεμελίων μένουν όπως είναι.', '', 'Schedule dates are recalculated automatically.\nLinks to tasks of other foundations stay as they are.'),
+    ('Ίδια σειρά και σε όλα τα άλλα θεμέλια που έχουν τις ίδιες εργασίες', '', 'Same order on all other foundations that have the same tasks'),
+    ('Για να τη βάζετε με ένα κλικ σε νέα θεμέλια (📋 Από πρότυπο σειράς)', '', 'To apply it with one click on new foundations (📋 From sequence template)'),
+    ('Αποθηκεύτηκε το πρότυπο «{0}» ({1} εργασίες).\nΤο βρίσκετε στο «➕ Προσθήκη εργασίας ▾ → 📋 Από πρότυπο σειράς».', '', 'Template "{0}" saved ({1} tasks).\nYou will find it in "➕ Add task ▾ → 📋 From sequence template".'),
+    ('Οι εργασίες γίνονται με αυτή τη σειρά. Κάθε μία συνδέεται με την προηγούμενη. Ένας <b>🧪 έλεγχος</b> λειτουργεί σαν πύλη: η επόμενη εργασία δεν ξεκινά αν δεν περάσει.', '', 'The tasks are done in this order. Each one is linked to the previous one. A <b>🧪 check</b> works like a gate: the next task does not start unless it passes.'),
+    ('Παράλειψη εργασιών που υπάρχουν ήδη στο θεμέλιο (μόνο σύνδεση)', '', 'Skip tasks that already exist on the foundation (link only)'),
+    ('Οι εργολάβοι εμφανίζονται στην εγγραφή ημερολογίου. Οι ειδικότητες (π.χ. Σιδεράδες, Καλουπατζήδες) γράφονται με κόμμα· η πρώτη προτείνεται αυτόματα. Όποιον γράψετε στο ημερολόγιο προστίθεται και εδώ μόνος του.', '', 'Subcontractors appear in the diary entry. Trades (e.g. Steel fixers, Formwork carpenters) are comma-separated; the first one is suggested automatically. Anyone you enter in the diary is added here automatically.'),
+    ("<br><span style='color:{0}'>Ισχύει για όλες τις {1} υπο-εργασίες από κάτω</span>", '', "<br><span style='color:{0}'>Applies to all {1} sub-tasks below</span>"),
+    ("<span style='color:{0}'>Η εργασία παίρνει αυτόματα από την πρώτη έναρξη έως την τελευταία λήξη των φάσεων· ολοκληρώνεται όταν κλείσουν όλες.</span>", '', "<span style='color:{0}'>The task automatically spans from the first start to the last end of its phases; it is complete when all of them are closed.</span>"),
+    ("<div style='font-size:17px;font-weight:bold;color:{0}'>📅 {1}</div><div style='font-size:14px;color:{2};margin-top:4px'>Έναρξη <b style='color:{3}'>{4}</b> → Λήξη <b style='color:{5}'>{6}</b>  ·  <b style='color:{7}'>{8}</b> εργασίες  ·  <b style='color:{9}'>{10}</b> ομάδες", '', "<div style='font-size:17px;font-weight:bold;color:{0}'>📅 {1}</div><div style='font-size:14px;color:{2};margin-top:4px'>Start <b style='color:{3}'>{4}</b> → End <b style='color:{5}'>{6}</b>  ·  <b style='color:{7}'>{8}</b> tasks  ·  <b style='color:{9}'>{10}</b> groups"),
+    ('Ενημέρωση του έργου «{0}»: αλλάζουν οι ημερομηνίες, η πρόοδος που έχετε γράψει μένει', '', 'Update project "{0}": the dates change, the progress you entered is kept'),
+    ("<span style='color:{0}'>Ξετσεκάρετε ό,τι δεν θέλετε · διπλό κλικ στη «Ζώνη» για μετονομασία (αλλάζει σε όλη την ομάδα)</span>", '', '<span style=\'color:{0}\'>Untick what you don\'t want · double-click the "Zone" to rename (changes the whole group)</span>'),
+    ('Δείξε μόνο ό,τι αλλάζει (νέες εργασίες / νέες ημερομηνίες / νέα ονόματα)', '', 'Show only what changes (new tasks / new dates / new names)'),
+    ('\n\nΞετσεκάρετε για να μείνει όπως είναι στο έργο.', 'f', '\n\nUntick to keep it as it is in the project.'),
+    ('<b>Ενημέρωση έργου:</b> 🆕 {0} νέες · 📅 {1} με νέες ημερομηνίες · ✏️ {2} νέα ονόματα · = {3} ίδιες', '', '<b>Project update:</b> 🆕 {0} new · 📅 {1} with new dates · ✏️ {2} new names · = {3} unchanged'),
+    ("<br><span style='color:{0}'>Πρόοδος, ημερολόγιο, ανάλυση, φωτογραφίες, δικά σου ονόματα, βαρύτητες, σειρά και δικές σου συνδέσεις <b>δεν αλλάζουν</b>. Ξετσεκάρετε ό,τι δεν θέλετε να ενημερωθεί.</span>", '', "<br><span style='color:{0}'>Progress, diary, breakdown, photos, your own names, weights, order and your own links <b>do not change</b>. Untick whatever you do not want updated.</span>"),
+    ('Γκρι γραμμή: το αρχικό (βασικό) χρονοδιάγραμμα, αν υπάρχει στο αρχείο', '', 'Grey bar: the original (baseline) schedule, if it is in the file'),
+    ("<div style='font-size:18px;color:{0}'>📅 Προβολή χρονοδιαγράμματος</div><div style='font-size:14px;color:{1};margin-top:8px'>Ανοίξτε ένα αρχείο MS Project (.mpp, .xml, .mpx) ή Primavera (.xer)<br>– ή απλώς σύρετέ το εδώ.</div>", '', "<div style='font-size:18px;color:{0}'>📅 Schedule view</div><div style='font-size:14px;color:{1};margin-top:8px'>Open an MS Project file (.mpp, .xml, .mpx) or Primavera (.xer)<br>– or simply drag it here.</div>"),
+    ('Σφάλμα:\n{0}', '', 'Error:\n{0}'),
+    ("📅  Έχω ήδη χρονοδιάγραμμα MS Project (.mpp / .xml) – φέρ' το έτοιμο", '', '📅  I already have an MS Project schedule (.mpp / .xml) – bring it in'),
+    ('Εργασίες, ομάδες/θεμέλια, ημερομηνίες έναρξης-λήξης και εξαρτήσεις περνούν αυτόματα', '', 'Tasks, groups/foundations, start-end dates and dependencies are imported automatically'),
+    ("<span style='color:{0}'>— ή φτιάξ' το από την αρχή σε 5 βήματα: —</span>", '', "<span style='color:{0}'>— or build it from scratch in 5 steps: —</span>"),
+    ('<h2>2. Πόσα θεμέλια / ζώνες έχει;</h2>Κάθε θεμέλιο θα έχει τις ίδιες εργασίες.', '', '<h2>2. How many foundations / zones are there?</h2>Each foundation will have the same tasks.'),
+    ('<h2>3. Ποιες εργασίες γίνονται σε κάθε θεμέλιο;</h2>Τσεκάρετε, και σύρετε για να αλλάξει η σειρά εκτέλεσης.', '', '<h2>3. Which tasks are done on each foundation?</h2>Tick them, and drag to change the execution order.'),
+    ('<i>Βαρύτητα, διάρκεια και λίστες ελέγχου αλλάζουν αργότερα στη «📚 Βιβλιοθήκη».</i>', '', '<i>Weight, duration and checklists can be changed later in the "📚 Library".</i>'),
+    ('<h2>4. Πότε ξεκινάτε;</h2>Με αυτά βγαίνει το πρόγραμμα και η καμπύλη S.', '', '<h2>4. When do you start?</h2>This produces the schedule and the S-curve.'),
+    ("<h2>5. Έτοιμο!</h2><p style='font-size:14px'>Θα δημιουργηθεί το έργο <b>{0}</b> με <b>{1}</b> θεμέλια × <b>{2}</b> εργασίες = <b>{3}</b> εργασίες, με αυτόματο πρόγραμμα από <b>{4}</b>.</p><p style='font-size:14px'>Μετά:<br>• πατάς <b>▶ / ✔</b> στα πλακίδια όταν ξεκινά ή τελειώνει κάτι,<br>• γράφεις <b>📓 τι έγινε</b> (ποσότητες, συνεργείο),<br>• βγάζεις <b>📄 PDF</b> με ένα κλικ.</p>", '', "<h2>5. Ready!</h2><p style='font-size:14px'>Project <b>{0}</b> will be created with <b>{1}</b> foundations × <b>{2}</b> tasks = <b>{3}</b> tasks, with an automatic schedule from <b>{4}</b>.</p><p style='font-size:14px'>Then:<br>• press <b>▶ / ✔</b> on the tiles when something starts or finishes,<br>• log <b>📓 what happened</b> (quantities, crew),<br>• create a <b>📄 PDF</b> with one click.</p>"),
+    ('Ο υπολογιστής έχει ανοιχτό παράθυρο – θα ξαναδοκιμάσει σε λίγο', '', 'The computer has a window open – it will retry shortly'),
+    ('<h2>📱 Σύνδεση κινητού</h2><b>1.</b> Κατεβάστε την εφαρμογή (QR αριστερά) · <b>2.</b> Στην εφαρμογή «📷 Σκανάρισμα QR» → σκανάρετε το QR δεξιά. Τέλος.', '', '<h2>📱 Connect phone</h2><b>1.</b> Download the app (QR on the left) · <b>2.</b> In the app "📷 Scan QR" → scan the QR on the right. Done.'),
+    ('\n<h2>{0} v{1} – Οδηγός χρήσης</h2>\n<h3>Η καθημερινή δουλειά (καρτέλα 🏠 Σήμερα)</h3>\n<ol style="line-height:160%">\n<li><b>Ξεκινάει κάτι;</b> Πάτα <b>▶</b> στο πλακίδιο του θεμελίου, ή «▶ Ξεκινάει κάτι» και τσέκαρε.</li>\n<li><b>Τελείωσε κάτι;</b> Πάτα <b>✔ Τέλος → επόμενο</b> στο πλακίδιο: κλείνει η εργασία και ξεκινά η επόμενη.\n    Αν έχει λίστα ελέγχου, σου τη δείχνει πρώτα.</li>\n<li><b>📓 Γράψε τι έγινε:</b> ποσότητα (m³, kg…), συνεργείο, άτομα, μηχανήματα. Τα προηγούμενα συνεργεία προτείνονται μόνα τους.</li>\n<li><b>⛔ Δεν δουλέψαμε:</b> βροχή, παγετός, αργία – η μέρα δεν μετράει.</li>\n<li><b>↶ Αναίρεση</b> (Ctrl+Z) / <b>↷ Επανάληψη</b> (Ctrl+Y): κάθε λάθος πάτημα διορθώνεται με ένα κλικ · Επεξεργασία → Ιστορικό αλλαγών για επιστροφή σε προηγούμενο σημείο.</li>\n</ol>\n<p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>\n<h3>Νέο έργο</h3>\n<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσα θεμέλια, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>\n<h3>🧩 Ανάλυση εργασίας (καθημερινή δουλειά)</h3>\n<p>Οι εργασίες του χρονοδιαγράμματος (π.χ. <b>ΕΚΣΚΑΦΗ</b>) σπάνε σε υπο-εργασίες με επίπεδα, π.χ.\n<b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.\nΠολλά μαζί με κόμμα: «ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ». Μετά ▶ / ✔ / % σε κάθε υπο-εργασία (ή σε ολόκληρη ομάδα).\nΗ πρόοδος της εργασίας βγαίνει αυτόματα από την ανάλυση · 📋 η ίδια ανάλυση περνάει με ένα κλικ και σε άλλες εργασίες.</p>\n<p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια\nανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,\nδιπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>\n<h3>🗄 Αποθήκευση</h3>\n<p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>\n<h3>📅 Χρονοδιάγραμμα MS Project</h3>\n<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θεμέλια/ζώνες,\nημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.\nΒαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει\n<b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.\n(την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>\n<p><b>📅 Καρτέλα «Χρονοδιάγραμμα»</b>: προβολή του .mpp σαν MS Project (δέντρο + Gantt, κρίσιμη διαδρομή, εξαρτήσεις,\nβασικό). Ctrl + ροδέλα = ζουμ · Shift + ροδέλα = οριζόντια κύλιση · 📄 PDF για εκτύπωση.</p>\n<h3>Κινητά & server</h3>\n<ul style="line-height:160%">\n<li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>\n<li>Ρυθμίσεις → <b>🔗 Σύνδεση σε server</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>\n<li>Χωρίς πλακέτα: <b>🖥 Αυτός ο υπολογιστής είναι ο server</b>.</li>\n<li><b>📱 Κινητά</b> → QR: κατεβάζεις την εφαρμογή και σκανάρεις τη σύνδεση.</li>\n</ul>\n<h3>Αναφορές</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Εβδομαδιαία</b> · <b>📊 Excel</b> – με ένα κλικ.</p>\n<h3>Τύπος προόδου</h3>\n<p>Συνολική πρόοδος = Σ(βαρύτητα × πρόοδος) ÷ Σ(βαρύτητα). SPI = πραγματική ÷ προγραμματισμένη (κάτω από 1 = καθυστέρηση).</p>\n<p>🔄 Οι ενημερώσεις έρχονται αυτόματα από το GitHub (Βοήθεια → Έλεγχος για ενημερώσεις).</p>\n<hr><p>{2}<br>{3}</p>\n', 'f', '\n<h2>{0} v{1} – User guide</h2>\n<h3>Daily work (🏠 Today tab)</h3>\n<ol style="line-height:160%">\n<li><b>Something starts?</b> Press <b>▶</b> on the foundation tile, or "▶ Something starts" and tick.</li>\n<li><b>Something finished?</b> Press <b>✔ Finish → next</b> on the tile: the task closes and the next one starts.\n    If it has a checklist, it is shown first.</li>\n<li><b>📓 Log what happened:</b> quantity (m³, kg…), crew, workers, machinery. Previous crews are suggested automatically.</li>\n<li><b>⛔ We did not work:</b> rain, frost, holiday – the day does not count.</li>\n<li><b>↶ Undo</b> (Ctrl+Z) / <b>↷ Redo</b> (Ctrl+Y): every wrong click is fixed with one click · Edit → Change history to go back to an earlier point.</li>\n</ol>\n<p>The yellow bar at the top always tells you <b>the next step</b>. Every start/finish is written to the diary <b>automatically</b>.</p>\n<h3>New project</h3>\n<p><b>🧙 New project</b> → 5 questions (name, how many foundations, which tasks, when you start) → everything ready with a schedule.</p>\n<h3>🧩 Task breakdown (daily work)</h3>\n<p>Schedule tasks (e.g. <b>EXCAVATION</b>) are split into sub-tasks with levels, e.g.\n<b>GATE 830 › BAY 3 › PHASE A</b>. In the <b>📋 Tasks</b> tab choose a task → on the right <b>➕ Breakdown</b>.\nSeveral at once with commas: "PHASE A, PHASE B, PHASE C". Then ▶ / ✔ / % on each sub-task (or on a whole group).\nTask progress is calculated automatically from the breakdown · 📋 the same breakdown can be applied to other tasks with one click.</p>\n<p><b>🧩 Project breakdown</b> (tab): the whole project in one tree · "➕ Breakdown in many tasks" to apply the same\nbreakdown everywhere · "Breakdown ▸ Task" view to see e.g. all of GATE 830 · click the headers = sorting,\ndouble-click the divider = auto width.</p>\n<h3>🗄 Saving</h3>\n<p>Every change is saved <b>immediately</b> (there is no "Save" button). Each project has its <b>own database</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). From "Export / Import → 🗄 Project database" you make a copy or open a database from elsewhere.</p>\n<h3>📅 MS Project schedule</h3>\n<p>Use <b>📥 Import → 📅 Schedule</b> or simply <b>drag the .mpp</b> into the window. Imported automatically: tasks, groups → foundations/zones,\nstart-end dates, dependencies, working days (e.g. Mon–Sat) and the <b>schedule end</b>.\nWeight is set automatically by duration. When the file changes (new revision), the yellow bar offers\n<b>🔄 Update</b>: only the dates change, progress stays. Accepts .mpp, .xml, .mpx, Primavera .xer etc.\n(the first time, whatever is needed is downloaded automatically).</p>\n<p><b>📅 "Schedule" tab</b>: view of the .mpp like MS Project (tree + Gantt, critical path, dependencies,\nbaseline). Ctrl + wheel = zoom · Shift + wheel = horizontal scroll · 📄 PDF for printing.</p>\n<h3>Phones & server</h3>\n<ul style="line-height:160%">\n<li><b>Board</b> (Raspberry Pi Zero 2 W / Luckfox Pico): one install command – see the README on GitHub. It stays on 24/7.</li>\n<li>Settings → <b>🔗 Connect to a server</b> → "🔍 Find automatically". Sync happens by itself every 30″.</li>\n<li>Without a board: <b>🖥 This computer is the server</b>.</li>\n<li><b>📱 Phones</b> → QR: download the app and scan the connection.</li>\n</ul>\n<h3>Reports</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Weekly</b> · <b>📊 Excel</b> – with one click (reports are in Greek).</p>\n<h3>Progress formula</h3>\n<p>Overall progress = Σ(weight × progress) ÷ Σ(weight). SPI = actual ÷ planned (below 1 = delay).</p>\n<p>🔄 Updates come automatically from GitHub (Help → Check for updates).</p>\n<hr><p>{2}<br>{3}</p>\n'),
+    ('Σφάλμα διαγράμματος:\n{0}', '', 'Chart error:\n{0}'),
+    ('Τα δεδομένα είναι {0}.\n\nΑνοίξατε σε λειτουργία ΜΟΝΟ ΑΝΑΓΝΩΣΗΣ – η οθόνη ανανεώνεται αυτόματα με τις αλλαγές.', '', 'The data is {0}.\n\nYou opened in READ-ONLY mode – the screen refreshes automatically with the changes.'),
+    ('Γίνεται και μόνο του (κάθε 20″, όταν γυρίζεις στο παράθυρο και σε κάθε αλλαγή):\nαποθήκευση · server/κινητά · αλλαγές από άλλο PC · καιρός · ημερολόγιο → εργασίες · χρονοδιάγραμμα', '', 'It also happens by itself (every 20″, when you return to the window and on every change):\nsave · server/phones · changes from another PC · weather · diary → tasks · schedule'),
+    ('Αντίγραφο ολόκληρης της εργασίας (με ανάλυση & checklist) με νέο όνομα', '', 'Copy of the whole task (with breakdown & checklist) under a new name'),
+    ('Σειρά εργασιών του θεμελίου (π.χ. Τοπογράφος → Εκσκαφή → Εξυγίανση…) με σύνδεση στη σειρά. Ή σύρετε μια εργασία με το ποντίκι μέσα στον πίνακα.', '', 'Task order of the foundation (e.g. Surveyor → Excavation → Soil improvement…) linked in sequence. Or drag a task with the mouse inside the table.'),
+    ('Διάγραμμα Gantt δίπλα στις εργασίες: σύρετε μια μπάρα για νέα έναρξη, την άκρη της για νέα διάρκεια · Ctrl+ροδέλα: ζουμ', '', 'Gantt chart next to the tasks: drag a bar for a new start, its edge for a new duration · Ctrl+wheel: zoom'),
+    ('Διπλό κλικ στο διαχωριστικό: αυτόματο πλάτος · δεξί κλικ: εμφάνιση/απόκρυψη στηλών', '', 'Double-click the divider: auto width · right-click: show/hide columns'),
+    ('Συνολική\nπρόοδος', '', 'Overall\nprogress'),
+    ('Κάθε κελί = μία εργασία ενός θεμελίου (% προόδου). Διπλό κλικ για επεξεργασία. 🟩 ολοκληρώθηκε · 🟧 σε εξέλιξη · ⬜ δεν ξεκίνησε', '', 'Each cell = one task of a foundation (% progress). Double-click to edit. 🟩 complete · 🟧 in progress · ⬜ not started'),
+    ('Αντίγραφο της επιλεγμένης εγγραφής (ίδια εργασία, προσωπικό, μηχανήματα) – αλλάζετε ό,τι θέλετε και αποθηκεύετε (Ctrl+D)', '', 'Copy of the selected entry (same task, personnel, machinery) – change whatever you like and save (Ctrl+D)'),
+    ('Δείχνει μέσα στο ημερολόγιο τις διακοπές («Δεν δουλέψαμε»), τις αργίες του χρονοδιαγράμματος και τα ρεπό (Κυριακές) – πάντα ενημερωμένα αυτόματα.\nΔεξί κλικ σε μια μέρα: δήλωση / αλλαγή / αφαίρεση διακοπής.', '', 'Shows stoppages ("We did not work"), schedule holidays and days off (Sundays) inside the diary – always updated automatically.\nRight-click on a day: declare / change / remove a stoppage.'),
+    ('Αναδρομικά από την πρώτη ημέρα του έργου έως σήμερα – γίνεται και αυτόματα', '', 'Retroactively from the first day of the project until today – also done automatically'),
+    ('🌦 Ο καιρός κατεβαίνει <b>αυτόματα</b> για όλη την περίοδο του έργου (και αναδρομικά). Τσεκάρετε «Διακοπή» για ημέρες που ΔΕΝ δουλέψατε – δεν μετράνε στις ημέρες εργασιών.', '', '🌦 The weather is downloaded <b>automatically</b> for the whole project period (retroactively too). Tick "Stoppage" for days you did NOT work – they do not count in the task days.'),
+    ('Αυτές οι εργασίες εμφανίζονται στο μενού «➕ Προσθήκη εργασίας». Διπλό κλικ για αλλαγή (βαρύτητα, μονάδα, ποσότητα ανά θεμέλιο, διάρκεια, λίστα ελέγχου).', '', 'These tasks appear in the "➕ Add task" menu. Double-click to change (weight, unit, quantity per foundation, duration, checklist).'),
+    ('📋 Πρότυπα σειράς εργασιών (ολόκληρη η σειρά ενός θεμελίου με συνδέσεις και 🧪 ελέγχους)', '', '📋 Task sequence templates (the whole sequence of a foundation with links and 🧪 checks)'),
+    ('Σφάλμα αποθήκευσης:\n{0}', '', 'Save error:\n{0}'),
+    ('Αποθηκεύτηκε αυτόματα {0} ({1} αλλαγές)\nΒάση του έργου: {2} ({3} KB)', '', 'Saved automatically {0} ({1} changes)\nProject database: {2} ({3} KB)'),
+    ('✔ Αντίγραφο της βάσης:\n{0}\n\nΑνοίγει σε άλλον υπολογιστή από «Αρχείο → Βάση έργου → Άνοιγμα βάσης έργου». (Οι φωτογραφίες δεν περιλαμβάνονται.)', '', '✔ Database copy:\n{0}\n\nOpen it on another computer from "Import → 🗄 Project database". (Photos are not included.)'),
+    ('Δεν διαβάζεται:\n{0}', '', 'Cannot be read:\n{0}'),
+    ('Το έργο «{0}» υπάρχει ήδη.\n\nΝαι = αντικατάσταση με αυτό το αρχείο\nΌχι = να μπει ως νέο αντίγραφο', '', 'Project "{0}" already exists.\n\nYes = replace with this file\nNo = add as a new copy'),
+    ('Δεν κατάλαβα την ημερομηνία «{0}».\nΓράψτε π.χ. 1/12, 01/12/2026 ή σήμερα.', '', 'I did not understand the date "{0}".\nWrite e.g. 1/12, 01/12/2026 or today.'),
+    ('Εκκρεμούν σημεία της λίστας ελέγχου:\n\n• ', 'f', 'Checklist points are pending:\n\n• '),
+    ("\n\nΝα κλείσει παρ' όλα αυτά;", 'f', '\n\nClose it anyway?'),
+    ('Νέο όνομα για «{0}»\n(αλλάζει σε όλα τα θεμέλια που ανήκουν εδώ):', '', 'New name for "{0}"\n(changes in all foundations belonging here):'),
+    ('Η εργασία έχει φάσεις: έναρξη, λήξη και πρόοδος βγαίνουν από τις φάσεις (διπλό κλικ σε κάθε φάση)', '', 'The task has phases: start, end and progress come from the phases (double-click each phase)'),
+    ('Οι αλλαγές στην ανάλυση γίνονται από το πάνελ «🧩 Ανάλυση» δεξιά', '', 'Breakdown changes are made in the "🧩 Breakdown" panel on the right'),
+    ('\nΜέτρηση: {0}', 'f', '\nMeasurement: {0}'),
+    ('\nΌριο: {0}', 'f', '\nLimit: {0}'),
+    ('\n(διπλό κλικ: αποτέλεσμα ελέγχου)', 'f', '\n(double-click: check result)'),
+    ('Μετά από:\n', 'f', 'After:\n'),
+    ('Με βάση την πρόοδο και τις συνδέσεις τελειώνει {0} εργάσιμες αργότερα από το πρόγραμμα ({1})', '', 'Based on progress and links it finishes {0} working days later than scheduled ({1})'),
+    ('Εργασίες: {0}   ·   ✔ {1}   ·   ◐ {2}   ·   ○ {3}   ·   Σύνολο βαρύτητας: {4}{5}', '', 'Tasks: {0}   ·   ✔ {1}   ·   ◐ {2}   ·   ○ {3}   ·   Total weight: {4}{5}'),
+    ('Χωρίς πρόγραμμα – ορίστε προγρ. ημερομηνίες για σύγκριση (καμπύλη S)', '', 'No schedule – set planned dates for comparison (S-curve)'),
+    ('Δημιουργήθηκαν {0} θεμέλια.\n\nΝα προστεθούν τώρα εργασίες σε αυτά;', '', '{0} foundations created.\n\nAdd tasks to them now?'),
+    ('Διαγραφή του «{0}» και των {1} εργασιών του;\nΔεν αναιρείται.', '', 'Delete "{0}" and its {1} tasks?\nThis cannot be undone.'),
+    ('📋 Από πρότυπο σειράς (π.χ. θεμέλιο: τοπογράφος → … → σκυροδέτηση)…', '', '📋 From sequence template (e.g. foundation: surveyor → … → concreting)…'),
+    ('Να σβηστούν έναρξη, λήξη και πρόοδος της εργασίας;\n(Οι εγγραφές ημερολογίου μένουν.)', '', 'Clear start, end and progress of the task?\n(Diary entries remain.)'),
+    ('Αντίγραφο της «{0}» ({1}) με όλα τα στοιχεία της: ανάλυση, checklist, ποσότητες, βάρος, προγραμματισμό, εξαρτήσεις.', '', 'Copy of "{0}" ({1}) with all its data: breakdown, checklist, quantities, weight, scheduling, dependencies.'),
+    ('Αφήστε την εργασία πάνω σε έναν ζυγό / θεμέλιο ή σε μια εργασία', '', 'Drop the task on a bay / foundation or on a task'),
+    ('\nΘα διαγραφούν και {0} εγγραφές ημερολογίου.', 'f', '\n{0} diary entries will also be deleted.'),
+    ('{0} ημέρες με προσωπικό  ·  {1} εργολάβοι  ·  {2} ανθρωποημέρες  ·  {3} ανθρωποώρες', '', '{0} days with personnel  ·  {1} subcontractors  ·  {2} man-days  ·  {3} man-hours'),
+    ('{0} εγγραφές  ·  σύνολο ανθρωποημερών: {1}  ·  ανθρωποώρες: {2}  ·  {3}', '', '{0} entries  ·  total man-days: {1}  ·  man-hours: {2}  ·  {3}'),
+    ('Η {0} είναι δηλωμένη ως διακοπή («{1}»).\n\nΔουλέψατε τελικά; Να αφαιρεθεί η διακοπή ώστε η μέρα να μετράει;', '', '{0} is declared as a stoppage ("{1}").\n\nDid you work after all? Remove the stoppage so the day counts?'),
+    ('Δεν έχει οριστεί τοποθεσία για το έργο.\nΆνοιγμα «Στοιχεία έργου» τώρα;', '', 'No location has been set for the project.\nOpen "Project details" now?'),
+    ('Αποτυχία λήψης καιρού (χρειάζεται internet):\n{0}', '', 'Weather download failed (internet needed):\n{0}'),
+    ('Ο καιρός ενημερώθηκε για όλη την περίοδο του έργου.\n\nΝα προταθούν ημέρες διακοπής (βροχή / παγετός);', '', 'The weather was updated for the whole project period.\n\nSuggest stoppage days (rain / frost)?'),
+    ('Δεν βρέθηκαν ημέρες με βροχή/παγετό πάνω από τα όρια του έργου.\n(Όρια: Στοιχεία έργου → «Πρόταση διακοπής»)', '', 'No days with rain/frost above the project limits were found.\n(Limits: Project details → "Stoppage suggestion")'),
+    ('Να μηδενιστούν πρόοδος, ημερομηνίες, ημερολόγιο και φωτογραφίες στο αντίγραφο;', '', 'Reset progress, dates, diary and photos in the copy?'),
+    ('Οριστική διαγραφή του έργου «{0}» με {1} εργασίες;\nΔεν αναιρείται.', '', 'Permanently delete project "{0}" with {1} tasks?\nThis cannot be undone.'),
+    ('Το αρχείο είναι ανοιχτό σε άλλο πρόγραμμα. Κλείστε το και ξαναδοκιμάστε.', '', 'The file is open in another program. Close it and try again.'),
+    ('Σφάλμα δημιουργίας PDF:\n{0}', '', 'PDF creation error:\n{0}'),
+    ('Το νέο θέμα εφαρμόζεται πλήρως με επανεκκίνηση.\nΝα γίνει επανεκκίνηση τώρα;', '', 'The new theme is fully applied after a restart.\nRestart now?'),
+    ('Το αρχείο είναι ανοιχτό στο Excel. Κλείστε το και ξαναδοκιμάστε.', '', 'The file is open in Excel. Close it and try again.'),
+    ('Δεν βρέθηκε το αρχείο:\n{0}', '', 'File not found:\n{0}'),
+    ('Δεν ήταν δυνατή η ανάγνωση του αρχείου:\n\n{0}\n\nΣυμβουλή: στο MS Project «Αρχείο → Αποθήκευση ως → XML» και ξαναδοκιμάστε με το .xml.', '', 'The file could not be read:\n\n{0}\n\nTip: in MS Project use "File → Save as → XML" and try again with the .xml.'),
+    ('⚠ {0} εργασίες δεν υπάρχουν πια στο χρονοδιάγραμμα (δεν σβήστηκαν – δείτε τις)', '', '⚠ {0} tasks are no longer in the schedule (they were not deleted – check them)'),
+    ('Τώρα πατάτε ▶ / ✔ στα πλακίδια όπως πάντα: η καμπύλη S, η καθυστέρηση και η εκτίμηση λήξης βγαίνουν αυτόματα από το χρονοδιάγραμμα.', '', 'Now press ▶ / ✔ on the tiles as always: the S-curve, the delay and the end estimate come automatically from the schedule.'),
+    ('Να μπουν εξαρτήσεις με τη σειρά των γραμμών, ανά θεμέλιο;\n(Κάθε εργασία περιμένει την προηγούμενη του ίδιου θεμελίου)', '', 'Add dependencies in row order, per foundation?\n(Each task waits for the previous one of the same foundation)'),
+    ('Ο φάκελος έχει ήδη δεδομένα SiteLeader – θα χρησιμοποιηθούν αυτά.', '', 'The folder already has SiteLeader data – that will be used.'),
+    ('Ο νέος φάκελος είναι κενός.\nΝα αντιγραφούν εκεί τα τρέχοντα δεδομένα και οι φωτογραφίες;', '', 'The new folder is empty.\nCopy the current data and photos there?'),
+    ('Αποτυχία αντιγραφής:\n{0}', '', 'Copy failed:\n{0}'),
+    ('Διαγραφή του προτύπου «{0}»;\n(Δεν επηρεάζει τα έργα.)', '', 'Delete template "{0}"?\n(It does not affect the projects.)'),
+    ('Δεν υπάρχουν πρότυπα – φτιάξτε ένα από τη «📚 Βιβλιοθήκη εργασιών».', '', 'There are no templates – create one from the "📚 Task library".'),
+    ('📋 Δημιουργήθηκαν {0} εργασίες σε {1} θεμέλι{2} – συνδεδεμένες στη σειρά, με ημερομηνίες', '', '📋 {0} tasks created in {1} foundation(s) – linked in sequence, with dates'),
+    ('Διαγραφή της «{0}» από το μενού;\n(Δεν επηρεάζει τα έργα.)', '', 'Delete "{0}" from the menu?\n(It does not affect the projects.)'),
+    ('<h3>{0} v{1}</h3><p>Παρακολούθηση προόδου εργασιών εργοταξίου: θεμέλια, ποσότητες, ημερολόγιο, καμπύλη S, καιρός, φωτογραφίες, PDF & Excel.</p><p>{2}<br>{3}</p>', '', '<h3>{0} v{1}</h3><p>Site task progress tracking: foundations, quantities, diary, S-curve, weather, photos, PDF & Excel.</p><p>{2}<br>{3}</p>'),
+    ('Δεν έχει περάσει ο έλεγχος:\n\n• ', 'f', 'The check has not passed:\n\n• '),
+    ("\n\nΚανονικά η εργασία ξεκινά μόνο αφού περάσει.\nΝα ξεκινήσει παρ' όλα αυτά;", 'f', '\n\nNormally the task starts only after it passes.\nStart it anyway?'),
+    ('Πρώτα πρέπει να τελειώσουν:\n\n• ', 'f', 'These must finish first:\n\n• '),
+    ("\n\nΝα ξεκινήσει παρ' όλα αυτά;", 'f', '\n\nStart it anyway?'),
+    ('Η «{0}» έχει {1} ανοιχτές υπο-εργασίες.\n\nΝα κλείσουν όλες μαζί με την εργασία;', '', '"{0}" has {1} open sub-tasks.\n\nClose them all together with the task?'),
+    ('Κάποιες εργασίες περιμένουν άλλες να τελειώσουν:\n\n• ', 'f', 'Some tasks are waiting for others to finish:\n\n• '),
+    ("\n\nΝα ξεκινήσουν παρ' όλα αυτά;", 'f', '\n\nStart them anyway?'),
+    ('Το GitHub δεν απαντά (internet;)\n{0}', '', 'GitHub does not respond (internet?)\n{0}'),
+    ('Νέα έκδοση {0} v{1} (τώρα v{2}).\n\n{3}\n\nΕνημέρωση τώρα; Η εφαρμογή θα ξανανοίξει μόνη της – τα δεδομένα σας μένουν ως έχουν.', '', 'New version {0} v{1} (now v{2}).\n\n{3}\n\nUpdate now? The app will reopen by itself – your data stays as it is.'),
+    ('Η λήψη απέτυχε – τίποτα δεν άλλαξε.\n{0}', '', 'The download failed – nothing changed.\n{0}'),
+    ('Δεν ξεκίνησε ο server στη θύρα {0}:\n{1}', '', 'The server did not start on port {0}:\n{1}'),
+    ('Για να συνδεθούν κινητά χρειάζεται server:\n\n• μια πλακέτα Raspberry Pi / Luckfox (ανοιχτή 24/7), ή\n• αυτός ο υπολογιστής (όσο είναι ανοιχτός).\n\nΆνοιγμα ρυθμίσεων τώρα;', '', 'Phones need a server to connect:\n\n• a Raspberry Pi / Luckfox board (on 24/7), or\n• this computer (while it is on).\n\nOpen settings now?'),
+]
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(QIcon(logo_pixmap(256)))
     cfg = load_config()
+    if LANG != "el":
+        try:
+            from PyQt6.QtCore import QTranslator, QLibraryInfo, QLocale
+            _qt = QTranslator(app)
+            if _qt.load("qtbase_" + LANG, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+                app.installTranslator(_qt)
+            app._qt_tr = _qt
+            QLocale.setDefault(QLocale({"en": "en_GB", "ro": "ro_RO", "de": "de_DE", "fr": "fr_FR",
+                                        "es": "es_ES", "it": "it_IT"}.get(LANG, "en_GB")))
+        except Exception:
+            pass
     sp = None
     if cfg.get("splash", True) and not any(a in sys.argv for a in ("--no-splash",)):
         sp = Splash("✔ Η εγκατάσταση ολοκληρώθηκε – καλή δουλειά!" if "--after-install" in sys.argv else "")
