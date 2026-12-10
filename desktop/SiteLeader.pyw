@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.16.0"
+APP_VERSION = "1.16.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -10939,6 +10939,8 @@ class MainWindow(QMainWindow):
         self._btn(hb, "📓 Νέα εγγραφή", self.log_add,
                   style="QPushButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;border-radius:7px;} QPushButton:hover{background:#1b6fc2;} QPushButton:disabled{background:#7f8c8d;}")
         self._btn(hb, "✏️ Επεξεργασία", self.log_edit)
+        b_ = self._btn(hb, "📋 Αντιγραφή", self.log_copy, "Αντίγραφο της επιλεγμένης εγγραφής (ίδια εργασία, προσωπικό, "
+                       "μηχανήματα) – αλλάζετε ό,τι θέλετε και αποθηκεύετε (Ctrl+D)")
         self._btn(hb, "🗑 Διαγραφή", self.log_delete)
         hb.addSpacing(20)
         hb.addWidget(QLabel("Από:")); self.log_d1 = make_date_edit(dt.date.today() - dt.timedelta(days=30))
@@ -10960,6 +10962,10 @@ class MainWindow(QMainWindow):
         self.log_tbl.setAlternatingRowColors(True)
         table_excel(self.log_tbl, rebuild=lambda: self.refresh_log(), stretch=True)
         self.log_tbl.doubleClicked.connect(self._log_dbl)
+        from PyQt6.QtGui import QShortcut
+        QShortcut(QKeySequence("Ctrl+D"), self.log_tbl, activated=self.log_copy)
+        self.log_tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.log_tbl.customContextMenuRequested.connect(self._log_menu)
         self.log_tbl.itemChanged.connect(self._log_cell_edited)
         l3.addWidget(self.log_tbl, 1)
         self.lbl_log = QLabel(); l3.addWidget(self.lbl_log)
@@ -12543,6 +12549,39 @@ class MainWindow(QMainWindow):
             self._apply_log(e, done)
             self._save()
             self.refresh()
+
+    def log_copy(self):
+        """📋 Αντίγραφο εγγραφής: ανοίγει γεμάτη (ίδια εργασία, φάση, προσωπικό, μηχανήματα, σημειώσεις) για αλλαγές."""
+        if self._ro():
+            return
+        r = orig_row(self.log_tbl, self.log_tbl.currentRow())
+        if not (0 <= r < len(getattr(self, "log_rows", []))):
+            QMessageBox.information(self, "Ημερολόγιο", "Διαλέξτε πρώτα μια εγγραφή από τον πίνακα.")
+            return
+        src = self.log_rows[r]
+        c = copy.deepcopy(src)
+        c["id"] = new_id()
+        for k in ("auto", "by", "_u"):
+            c.pop(k, None)
+        d = LogDialog(self, self.project, entry=c)
+        d.setWindowTitle("📋 Αντίγραφο εγγραφής – αλλάξτε ό,τι θέλετε")
+        if d.exec():
+            e, done = d.result(c)
+            self.project["log"].append(e)
+            self._apply_log(e, done)
+            self._save()
+            self.refresh()
+            self.statusBar().showMessage(f"📋 Νέα εγγραφή από αντίγραφο: {fmt_date(e['date'])}", 6000)
+
+    def _log_menu(self, pos):
+        if self.log_tbl.itemAt(pos) is None:
+            return
+        m = QMenu(self)
+        m.addAction("✏️ Επεξεργασία", self.log_edit)
+        m.addAction("📋 Αντιγραφή (Ctrl+D)", self.log_copy)
+        m.addSeparator()
+        m.addAction("🗑 Διαγραφή", self.log_delete)
+        m.exec(self.log_tbl.viewport().mapToGlobal(pos))
 
     def log_add_selected(self):
         t = self.selected_task()
