@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.8.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -5633,9 +5633,10 @@ class PartDialog(QDialog):
         lay.addWidget(QLabel(f"<b style='font-size:15px'>{_h(t['name'])}</b>"))
         if not part:
             lay.addWidget(QLabel(
-                f"<span style='color:{T['muted']}'>Κάθε κουτί είναι ένα επίπεδο, π.χ. <b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. "
-                "Το επόμενο κουτί εμφανίζεται μόνο του.<br>💡 Πολλά μαζί με <b>κόμμα</b>: "
-                "<b>ΠΥΛΗ 830, ΠΥΛΗ 870</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b> = 6 υπο-εργασίες.</span>"))
+                f"<span style='color:{T['muted']}'>➡ <b>Επόμενο κουτί = ένα επίπεδο πιο μέσα</b> "
+                "(π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3).<br>"
+                "↔ <b>Δίπλα-δίπλα (ίδιο επίπεδο) = με κόμμα στο ίδιο κουτί</b>, π.χ. "
+                "<b>ΠΥΛΗ 830</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b> = 3 θέσεις.</span>"))
         all_parts = [x for tt in win.project["tasks"] for x in parts_of(tt)]
         start = task_path(part) if part else list(prefix)
         self.pe = PathEdit(all_parts, start)
@@ -5651,6 +5652,11 @@ class PartDialog(QDialog):
         self.lbl = QLabel()
         self.lbl.setStyleSheet(f"color:{C_GREEN};font-weight:bold;")
         lay.addWidget(self.lbl)
+        self.prev = QLabel()
+        self.prev.setStyleSheet(f"color:{T['text']};background:{T['surface2']};border:1px solid {T['border']};"
+                                "border-radius:8px;padding:6px 10px;")
+        self.prev.setVisible(not part)
+        lay.addWidget(self.prev)
         for cb in self.pe.boxes:
             cb.editTextChanged.connect(self._count)
         self.pe.changed_hook = self._hook
@@ -5681,6 +5687,18 @@ class PartDialog(QDialog):
         dup = sum(1 for pth in self.paths() if tuple(pth) in have)
         self.lbl.setText((f"➕ Θα δημιουργηθ{'εί' if n == 1 else 'ούν'} {n - dup} υπο-εργασί{'α' if n - dup == 1 else 'ες'}"
                           if n else "") + (f"  (οι {dup} υπάρχουν ήδη)" if dup else ""))
+        # προεπισκόπηση σαν δέντρο: έτσι φαίνεται αμέσως αν μπήκαν «μέσα» ή «δίπλα»
+        lines, seen = [], set()
+        for pth in self.paths()[:40]:
+            for i in range(len(pth)):
+                k = tuple(pth[:i + 1])
+                if k not in seen:
+                    seen.add(k)
+                    lines.append("&nbsp;" * 6 * i + ("▸ " if i < len(pth) - 1 else "• ") + _h(pth[i]))
+        self.prev.setText("<b>Προεπισκόπηση:</b><br>" + "<br>".join(lines[:24]) + ("<br>…" if len(lines) > 24 else "")
+                          if lines else "")
+        self.prev.setVisible(bool(lines) and not self.part)
+        QTimer.singleShot(0, lambda: self.resize(max(self.width(), 820), self.sizeHint().height()))
 
     def _ok(self):
         if not self.paths():
@@ -5921,8 +5939,8 @@ class BulkPartsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
             f"<b style='font-size:15px'>1. Γράψτε την ανάλυση</b><br><span style='color:{T['muted']}'>"
-            "Κάθε κουτί ένα επίπεδο · πολλά μαζί με <b>κόμμα</b>, π.χ. <b>ΠΥΛΗ 830, ΠΥΛΗ 870</b> › <b>ΖΥΓΟΣ 3</b> › "
-            "<b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b></span>"))
+            "➡ Επόμενο κουτί = ένα επίπεδο πιο μέσα · ↔ δίπλα-δίπλα = με <b>κόμμα</b> στο ίδιο κουτί, π.χ. "
+            "<b>ΠΥΛΗ 830, ΠΥΛΗ 870</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b></span>"))
         all_parts = [x for t in win.project["tasks"] for x in parts_of(t)]
         self.pe = PathEdit(all_parts, [])
         self.pe.changed_hook = lambda cb: cb.editTextChanged.connect(self._count)
@@ -6020,6 +6038,46 @@ class BulkPartsDialog(QDialog):
         self.accept()
 
 
+class BDTree(QTreeWidget):
+    """Δέντρο ανάλυσης με drag & drop: σύρε ένα επίπεδο πάνω σε άλλο (μέσα) ή ανάμεσα (πριν/μετά)."""
+
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+
+    def _movable(self):
+        its = self.selectedItems()
+        return bool(its) and all((it.data(0, Qt.ItemDataRole.UserRole) or {}).get("kind") in ("part", "path")
+                                 for it in its) and not self.view.win.readonly
+
+    def startDrag(self, actions):
+        if self._movable():
+            super().startDrag(actions)
+
+    def dragMoveEvent(self, e):
+        super().dragMoveEvent(e)
+        it = self.itemAt(e.position().toPoint())
+        kind = (it.data(0, Qt.ItemDataRole.UserRole) or {}).get("kind") if it else None
+        if kind in ("unit", "none") or not self._movable():
+            e.ignore()
+
+    def dropEvent(self, e):
+        it = self.itemAt(e.position().toPoint())
+        pos = self.dropIndicatorPosition()
+        e.setDropAction(Qt.DropAction.IgnoreAction)
+        e.accept()
+        info = (it.data(0, Qt.ItemDataRole.UserRole) or {}) if it else None
+        P = QAbstractItemView.DropIndicatorPosition
+        where = {P.OnItem: "on", P.AboveItem: "above", P.BelowItem: "below"}.get(pos, "root")
+        srcs = [x.data(0, Qt.ItemDataRole.UserRole) or {} for x in self.selectedItems()]
+        QTimer.singleShot(0, lambda: self.view.drop_move(srcs, info, where))
+
+
 class BreakdownView(QWidget):
     """🧩 Δέντρο ανάλυσης.
     compact=True : πάνελ δίπλα στον πίνακα εργασιών (μόνο η επιλεγμένη εργασία).
@@ -6096,8 +6154,7 @@ class BreakdownView(QWidget):
                 row2.addWidget(bb)
             row2.addStretch()
             v.addLayout(row2)
-        from PyQt6.QtWidgets import QTreeWidget
-        self.tree = QTreeWidget()
+        self.tree = BDTree(self)
         heads = ["Ανάλυση" if compact else "Εργασία / ανάλυση", "Πρόοδος", "Έναρξη", "Τέλος"] + ([] if compact else ["Υπο-εργ."])
         self.tree.setHeaderLabels(heads)
         self.tree.setIndentation(16)
@@ -6134,6 +6191,8 @@ class BreakdownView(QWidget):
                 ("◐ %", "Ποσοστό προόδου", self.set_pct),
                 ("📓 Ημέρα", "Εγγραφή ημερολογίου", self.log),
                 ("✏ Διόρθωση", "Μετονομασία / βάρος (ή διπλό κλικ)", self.edit),
+                ("⬆ Ένα επίπεδο πάνω", "Ανεβαίνει ένα επίπεδο (π.χ. η ΦΑΣΗ Γ από μέσα στη ΦΑΣΗ Β πάει δίπλα της) – "
+                                       "ή σύρετε με το ποντίκι", self.promote),
                 ("↺ Επαναφορά", "Σβήνει έναρξη / τέλος / πρόοδο", lambda: self.mark("reset")),
                 ("🗑 Διαγραφή", "Διαγραφή υπο-εργασιών (οι εργασίες μένουν)", self.delete)] + (
             [("📋 Αντιγραφή", "Η ίδια ανάλυση και σε άλλες εργασίες", self.copy_to)] if self.compact else [])
@@ -6283,8 +6342,8 @@ class BreakdownView(QWidget):
             self.title.setText(f"<span style='font-size:15px;color:{T['text']}'>🧩 <b>Ανάλυση έργου</b></span>  "
                                f"<span style='color:{T['muted']}'>· {nt} εργασίες · {np_} υπο-εργασίες · "
                                f"✔ {dn}/{n} · <b style='color:{T['text']}'>{pc:.1f}%</b></span>")
-            self.summary.setText("💡 Διαλέξτε μία ή πολλές γραμμές (Ctrl/Shift) και πατήστε ▶ / ✔ / ◐ – σε ομάδα εφαρμόζεται "
-                                 "σε όλα από κάτω · δεξί κλικ για μενού · κλικ στους τίτλους για ταξινόμηση")
+            self.summary.setText("💡 Διαλέξτε γραμμές (Ctrl/Shift) και πατήστε ▶ / ✔ / ◐ – σε ομάδα εφαρμόζεται σε όλα από κάτω · "
+                                 "σύρετε ένα επίπεδο για να το μετακινήσετε · δεξί κλικ για μενού · κλικ στους τίτλους = ταξινόμηση")
             self._filter(self.ed_find.text())
 
     def _build_paths(self, parent, entries, keybase, leaf_tasks=False):
@@ -6458,6 +6517,97 @@ class BreakdownView(QWidget):
                     tasks.append(t)
             self._commit(tasks, f"✏ «{key[-1]}» → «{new}»")
 
+    # ── μετακίνηση επιπέδων (drag & drop / ⬆)
+    def promote(self):
+        if self.win._ro():
+            return
+        srcs = [i for i in self._sel_infos() if i.get("kind") in ("part", "path")]
+        if not srcs:
+            QMessageBox.information(self, "Ανάλυση", "Διαλέξτε ένα επίπεδο της ανάλυσης (όχι εργασία).")
+            return
+        self._touched = []
+        for inf in srcs:
+            if len(inf.get("path", [])) < 2:
+                continue
+            self._move([inf], tuple(inf["path"][:-2]))
+        self._commit(self._touched, "⬆ Ανέβηκε ένα επίπεδο")
+
+    def drop_move(self, srcs, target, where):
+        if self.win._ro():
+            return
+        srcs = [i for i in srcs if i.get("kind") in ("part", "path")]
+        if not srcs:
+            return
+        if target is None or where == "root":
+            parent, anchor = (), None
+        elif target.get("kind") in ("part", "path"):
+            tp = tuple(target.get("path", []))
+            parent, anchor = (tp, None) if where == "on" else (tp[:-1], (target, where))
+        elif target.get("kind") == "task":
+            parent, anchor = (), None
+            if not all(tid == target.get("tid") for i in srcs for tid, _ in i.get("targets", [])):
+                self.win.statusBar().showMessage("Η ανάλυση μετακινείται μόνο μέσα στην ίδια εργασία", 6000)
+                return
+        else:
+            return
+        self._touched = []
+        self._move(srcs, parent, anchor)
+        self._commit(self._touched, "↕ Μετακινήθηκε")
+
+    def _move(self, srcs, parent, anchor=None):
+        """Κάθε επιλεγμένο επίπεδο (με ό,τι έχει από κάτω) πάει κάτω από το parent.
+        Όσα επίπεδα αδειάζουν μένουν ως θέσεις (δεν χάνονται)."""
+        by = {t["id"]: t for t in self.win.project["tasks"]}
+        if not hasattr(self, "_touched"):
+            self._touched = []
+        for inf in srcs:
+            P = tuple(inf.get("path", []))
+            if not P or tuple(parent[:len(P)]) == P:
+                continue                       # όχι μέσα στον εαυτό του
+            tasks = {}
+            for tid, pid in inf.get("targets", []):
+                t = by.get(tid)
+                if t is None:
+                    continue
+                x = next((y for y in parts_of(t) if y["id"] == pid), None)
+                if x is not None and tuple(task_path(x)[:len(P)]) == P:
+                    tasks.setdefault(tid, (t, []))[1].append(x)
+            for tid, (t, moved) in tasks.items():
+                mids = {x["id"] for x in moved}
+                ps = parts_of(t)
+                first = min(i for i, y in enumerate(ps) if y["id"] in mids)
+                for x in moved:
+                    x["path"] = list(parent) + task_path(x)[len(P) - 1:]
+                # τα επίπεδα που άδειασαν μένουν ως θέσεις (π.χ. ΦΑΣΗ Β όταν φύγει από μέσα της η ΦΑΣΗ Γ)
+                keep = []
+                for k in range(1, len(P)):
+                    A = P[:k]
+                    if not any(tuple(task_path(y)[:k]) == A for y in ps):
+                        keep.append({"id": new_id(), "path": list(A), "weight": 1, "start": "", "end": "", "progress": 0})
+                ps = ps[:first] + keep + ps[first:]
+                rest = [y for y in ps if y["id"] not in mids]
+
+                def last_under(prefix):
+                    n = len(prefix)
+                    idx = [i for i, y in enumerate(rest) if tuple(task_path(y)[:n]) == tuple(prefix)]
+                    return idx[-1] + 1 if idx else None
+                at = None
+                if anchor is not None:
+                    a_inf, where = anchor
+                    a_ids = {pid for atid, pid in a_inf.get("targets", []) if atid == tid}
+                    idx = [i for i, y in enumerate(rest) if y["id"] in a_ids]
+                    if idx:
+                        at = idx[0] if where == "above" else idx[-1] + 1
+                if at is None and len(P) > len(parent) + 1 and tuple(P[:len(parent)]) == tuple(parent):
+                    at = last_under(P[:len(parent) + 1])     # ακριβώς μετά από εκεί που ήταν (π.χ. Α, Β, Γ)
+                if at is None and parent:
+                    at = last_under(parent)
+                if at is None:
+                    at = len(rest)
+                t["parts"] = rest[:at] + moved + rest[at:]
+                if not any(x is t for x in self._touched):
+                    self._touched.append(t)
+
     def mark(self, what):
         w = self.win
         if w._ro():
@@ -6599,6 +6749,7 @@ class BreakdownView(QWidget):
             a.setEnabled(not self.win.readonly)
         m.addSeparator()
         m.addAction("➕ Ανάλυση εδώ…", self.add).setEnabled(not self.win.readonly)
+        m.addAction("💡 Σύρετε ένα επίπεδο με το ποντίκι για να το βάλετε αλλού").setEnabled(False)
         m.addSeparator()
         m.addAction("⊞ Ανάπτυξη όλων", self.tree.expandAll)
         m.addAction("⊟ Σύμπτυξη όλων", self.tree.collapseAll)
