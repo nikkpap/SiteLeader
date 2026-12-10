@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.9.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -136,27 +136,27 @@ def _lib(name, cat, w, uom, qty, days, checklist=()):
 
 
 DEFAULT_LIBRARY = [
-    _lib("ΕΞΥΓΙΑΝΣΗ ΑΔΡΑΝΗ", "Θεμελίωση", 6, "m³", 0, 2,
+    _lib("Εξυγίανση αδρανή", "Θεμελίωση", 6, "m³", 0, 2,
          ["Εκσκαφή στο σωστό βάθος", "Διάστρωση σε στρώσεις ≤30 cm",
           "Συμπύκνωση – δοκιμή πλάκας / Proctor OK", "Τοπογραφικός έλεγχος στάθμης"]),
-    _lib("ΤΟΠΟΘΕΤΗΣΗ ΞΥΛΟΤΥΠΟΥ", "Θεμελίωση", 5, "m²", 0, 1,
+    _lib("Τοποθέτηση ξυλοτύπου", "Θεμελίωση", 5, "m²", 0, 1,
          ["Διαστάσεις σύμφωνα με τα σχέδια", "Κατακορυφότητα / ευστάθεια", "Καθαρισμός & λάδωμα"]),
-    _lib("ΤΟΠΟΘΕΤΗΣΗ ΟΠΛΙΣΜΟΥ", "Θεμελίωση", 7, "kg", 0, 2,
+    _lib("Τοποθέτηση οπλισμού", "Θεμελίωση", 7, "kg", 0, 2,
          ["Διάμετροι & αποστάσεις σύμφωνα με τα σχέδια", "Επικαλύψεις – αποστατήρες",
           "Μήκη υπερκάλυψης", "Παραλαβή από επίβλεψη"]),
-    _lib("ΤΟΠΟΘΕΤΗΣΗ ΑΓΚΥΡΙΩΝ & ΓΕΙΩΣΕΩΝ", "Θεμελίωση", 6, "τεμ.", 0, 1,
+    _lib("Τοποθέτηση αγκυρίων & γειώσεων", "Θεμελίωση", 6, "τεμ.", 0, 1,
          ["Θέσεις αγκυρίων – τοπογραφικός έλεγχος", "Υψόμετρα αγκυρίων",
           "Template / οδηγός στερεωμένος", "Συνέχεια γείωσης & αναμονές"]),
-    _lib("ΣΚΥΡΟΔΕΤΗΣΗ", "Θεμελίωση", 9, "m³", 0, 1,
+    _lib("Σκυροδέτηση", "Θεμελίωση", 9, "m³", 0, 1,
          ["Δελτία αποστολής – κατηγορία σκυροδέματος", "Δόνηση", "Λήψη δοκιμίων",
           "Τελείωμα επιφάνειας", "Έναρξη συντήρησης (curing)"]),
-    _lib("ΤΟΠΟΓΡΑΦΙΚΗ ΧΑΡΑΞΗ", "Προετοιμασία", 3, "", 0, 1),
-    _lib("ΕΚΣΚΑΦΗ", "Χωματουργικά", 6, "m³", 0, 2),
-    _lib("ΕΠΙΧΩΣΗ & ΣΥΜΠΥΚΝΩΣΗ", "Χωματουργικά", 5, "m³", 0, 2),
-    _lib("ΣΚΥΡΟΔΕΤΗΣΗ ΚΑΘΑΡΙΟΤΗΤΑΣ", "Θεμελίωση", 3, "m³", 0, 1),
-    _lib("ΑΦΑΙΡΕΣΗ ΞΥΛΟΤΥΠΟΥ", "Θεμελίωση", 2, "m²", 0, 1),
-    _lib("ΣΥΝΤΗΡΗΣΗ ΣΚΥΡΟΔΕΜΑΤΟΣ", "Θεμελίωση", 2, "", 0, 7),
-    _lib("ΚΑΝΑΛΙΑ ΚΑΛΩΔΙΩΝ / ΣΩΛΗΝΩΣΕΙΣ", "Η/Μ", 5, "m", 0, 3),
+    _lib("Τοπογραφική χάραξη", "Προετοιμασία", 3, "", 0, 1),
+    _lib("Εκσκαφή", "Χωματουργικά", 6, "m³", 0, 2),
+    _lib("Επίχωση & συμπύκνωση", "Χωματουργικά", 5, "m³", 0, 2),
+    _lib("Σκυροδέτηση καθαριότητας", "Θεμελίωση", 3, "m³", 0, 1),
+    _lib("Αφαίρεση ξυλοτύπου", "Θεμελίωση", 2, "m²", 0, 1),
+    _lib("Συντήρηση σκυροδέματος", "Θεμελίωση", 2, "", 0, 7),
+    _lib("Κανάλια καλωδίων / σωληνώσεις", "Η/Μ", 5, "m", 0, 3),
 ]
 
 DAY_MODES = ["Ημερολογιακές ημέρες", "Χωρίς Κυριακές (Δευ–Σαβ)", "Μόνο εργάσιμες (Δευ–Παρ)"]
@@ -290,9 +290,9 @@ def migrate_project(p):
 
 
 def migrate_library(lib):
-    defaults = {x["name"]: x for x in DEFAULT_LIBRARY}
+    defaults = {_noacc(x["name"]).upper(): x for x in DEFAULT_LIBRARY}
     for x in lib:
-        d = defaults.get(x.get("name"), {})
+        d = defaults.get(_noacc(x.get("name", "")).upper(), {})
         x.setdefault("category", d.get("category", ""))
         x.setdefault("weight", d.get("weight", 5))
         x.setdefault("uom", d.get("uom", ""))
@@ -300,6 +300,106 @@ def migrate_library(lib):
         x.setdefault("days", d.get("days", 1))
         x.setdefault("checklist", list(d.get("checklist", [])))
     return lib
+
+
+# ── Ονόματα εργασιών σε πεζά με τόνους («ΕΚΣΚΑΦΗ» → «Εκσκαφή»)
+#    Τα κεφαλαία ελληνικά δεν έχουν τόνους, οπότε οι συνηθισμένες λέξεις εργοταξίου παίρνουν τον τόνο από λεξικό.
+_ACC_WORDS = """
+εκσκαφή εκσκαφής εκσκαφές εξυγίανση εξυγίανσης αδρανή αδρανών αδρανές τοποθέτηση τοποθέτησης ξυλότυπος ξυλοτύπου ξυλότυποι
+ξυλοτύπων οπλισμός οπλισμού οπλισμοί αγκύρια αγκυρίων αγκύριο γειώσεις γειώσεων γείωση γείωσης σκυροδέτηση σκυροδέτησης
+σκυρόδεμα σκυροδέματος σκυροδέματα τοπογραφική τοπογραφικός τοπογραφικές χάραξη χάραξης επίχωση επίχωσης συμπύκνωση
+συμπύκνωσης καθαριότητας καθαριότητα αφαίρεση αφαίρεσης συντήρηση συντήρησης κανάλια καναλιών κανάλι καναλιού καλώδια καλωδίων
+καλώδιο καλωδίου σωληνώσεις σωληνώσεων σωλήνωση σωλήνας σωλήνων σωλήνες θεμελίωση θεμελίωσης θεμέλια θεμελίων θεμέλιο
+βάση βάσης βάσεις βάσεων νέα νέων νέο νέες νέος διάνοιξη διάνοιξης οπή οπής οπές οπών σύνδεση σύνδεσης αναμονή αναμονές
+αναμονών υφιστάμενο υφιστάμενου υφιστάμενα πλέγμα πλέγματος προπαρασκευαστικές προπαρασκευαστικά εργασίες εργασία εργασιών
+προστασία προστασίας πλάκα πλάκας πλάκες πλακών μόνωση μόνωσης στεγάνωση στεγάνωσης επιχωμάτωση επιχωμάτωσης κατασκευή
+κατασκευής κατασκευές αποξήλωση αποξήλωσης καθαρισμός καθαρισμού μεταφορά μεταφοράς φόρτωση εκφόρτωση κοπή διάστρωση
+διάστρωσης ισοπέδωση ισοπέδωσης εγκατάσταση εγκατάστασης ηλεκτρολογικά ηλεκτρολογικός ηλεκτρολογικές πίνακας πίνακα πίνακες
+πινάκων κυβώτιο κυβωτίου κυβώτια κυβωτίων φρεάτιο φρεατίου φρεάτια φρεατίων τάφρος τάφρου τάφροι τάφρων περίφραξη
+περίφραξης πύλη πύλης πύλες ζυγός ζυγού ζυγοί φάση φάσης φάσεις ασφαλτόστρωση οδοποιία οδοποιίας βαφή βαφής έλεγχος ελέγχου
+δοκιμή δοκιμές δοκιμών παραλαβή παραλαβής αποστράγγιση αποστράγγισης αποχέτευση αποχέτευσης αγωγός αγωγού αγωγοί αγωγών
+στύλος στύλου στύλοι στύλων ικρίωμα ικριώματα ικριωμάτων καλούπι καλούπια λάδωμα άντληση άντλησης υδάτων νερού γεώτρηση
+γεωτρήσεις πασσάλων πάσσαλοι πάσσαλος κεφαλόδεσμος κεφαλόδεσμου πέδιλο πέδιλα πεδίλων συνδετήριες δοκοί δοκών δοκός
+τοιχίο τοιχίου τοιχία τοιχίων τοίχος τοίχου πλαίσιο πλαισίου πλαίσια μεταλλικό μεταλλικά μεταλλικών κοχλίωση κοχλιώσεις
+συγκόλληση συγκολλήσεις μετασχηματιστής μετασχηματιστή μετασχηματιστών αποζεύκτης αποζεύκτη αποζευκτών διακόπτης διακόπτη
+διακοπτών εξοπλισμός εξοπλισμού εξοπλισμών έδραση έδρασης διαμόρφωση διαμόρφωσης εδάφους έδαφος χωματουργικά υπόβαση
+υπόβασης θραυστό θραυστά αμμοχάλικο σκάψιμο ρίψη άμμου άμμος σκυροδέτησης περιμετρική περιμετρικά εσωτερική εξωτερική
+προκατασκευασμένα προκατασκευή τελείωμα επιφάνειας επιφάνεια επιστρώσεις επίστρωση ρείθρο κράσπεδα κρασπέδων πεζοδρόμιο
+σήμανση σήμανσης φωτισμός φωτισμού κάμερες κάμερα ασφάλεια ασφαλείας πυρόσβεση πυρασφάλεια σωληνωτά οχετός οχετού
+υψηλής μέσης χαμηλής τάσης τάση ζεύξη μεταφορέας γερανός γερανού ανύψωση ανύψωσης συναρμολόγηση συναρμολόγησης ρύθμιση
+ευθυγράμμιση ευθυγράμμισης ηλεκτρικές μηχανολογικές μηχανολογικά δοκιμαστική λειτουργία λειτουργίας ενεργοποίηση
+υποσταθμός υποσταθμού υποσταθμών κτίριο κτιρίου κτίρια ελέγχου προσωρινή οριστική αποκατάσταση αποκατάστασης
+""".split()
+_ACC = {}
+
+
+def _noacc(s):
+    return "".join(c for c in unicodedata.normalize("NFD", str(s).lower()) if unicodedata.category(c) != "Mn")
+
+
+def _acc_init():
+    if not _ACC:
+        for w in _ACC_WORDS:
+            _ACC[_noacc(w)] = w
+
+
+def nice_name(s):
+    """Μόνο για ονόματα γραμμένα ΟΛΑ ΚΕΦΑΛΑΙΑ: πρώτο γράμμα κεφαλαίο, τα υπόλοιπα πεζά με τόνους.
+    Συντομογραφίες (ΧΤ, Η/Μ, ΜΣ, 400kV…) μένουν όπως είναι. Ό,τι έχει ήδη πεζά δεν αλλάζει."""
+    s = " ".join(str(s or "").split())
+
+    def greek(ch):
+        return "\u0370" <= ch <= "\u03ff" or "\u1f00" <= ch <= "\u1fff"
+    # κρίνεται μόνο από τις ελληνικές λέξεις (κωδικοί όπως 400kV, PVC, UE ROD-LAK δεν μετράνε)
+    letters = [ch for w in s.split() if not any(c.isdigit() for c in w) for ch in w if greek(ch) and ch.isalpha()]
+    if not letters or not all(ch.isupper() for ch in letters):
+        return s
+    _acc_init()
+    import re
+    out = []
+    for i, tok in enumerate(re.split(r"(\s+)", s)):
+        if not tok or tok.isspace():
+            out.append(tok)
+            continue
+        core = tok.strip("()«»\"',.;:!·")
+        pre, post = tok[:tok.find(core)] if core else "", tok[tok.find(core) + len(core):] if core else ""
+        vowels = set("ΑΕΗΙΟΥΩΆΈΉΊΌΎΏAEIOUY")
+        keep = (not core or "/" in core or any(ch.isdigit() for ch in core) or
+                any("a" <= ch.lower() <= "z" for ch in core) or
+                (len(core) <= 4 and not any(ch in vowels for ch in core.upper())) or
+                (len(core) <= 2 and len(s.split()) > 1 and core not in ("ΚΑΙ", "ΜΕ", "ΣΕ", "ΤΟ", "ΤΑ", "Η", "Ο", "ΟΙ")))
+        if keep:
+            out.append(tok)
+            continue
+        low = core.lower()
+        if low.endswith("σ"):
+            low = low[:-1] + "ς"
+        low = _ACC.get(_noacc(low), low)
+        out.append(pre + low + post)
+    res = "".join(out)
+    for k, ch in enumerate(res):
+        if ch.isalpha():
+            return res[:k] + ch.upper() + res[k + 1:]
+    return res
+
+
+def migrate_names(data):
+    """Μία φορά: βιβλιοθήκη και εργασίες όλων των έργων από ΚΕΦΑΛΑΙΑ σε κανονικά γράμματα."""
+    if data.get("names_v2"):
+        return False
+    ren = {}
+    for x in data.get("library", []):
+        n = nice_name(x.get("name", ""))
+        if n != x.get("name"):
+            ren[x["name"]] = n
+            x["name"] = n
+    for p in data.get("projects", []):
+        for t in p.get("tasks", []):
+            n = nice_name(t.get("name", ""))
+            if n != t.get("name"):
+                t["name"] = n
+    data["names_v2"] = True
+    return True
 
 
 PROJ_DIR = "projects"            # μία βάση SQLite για κάθε έργο: projects/<id>.sqlite
@@ -494,6 +594,8 @@ class Store:
             self.snapshot = copy.deepcopy(self.data)
             if legacy:
                 self.save(stamp_changes=False)
+            if migrate_names(self.data):          # v1.9.2: ΕΚΣΚΑΦΗ → Εκσκαφή (συγχρονίζεται κανονικά)
+                self.save()
             self.sig = self._disk_sig()
 
     def save(self, stamp_changes=True):
@@ -3156,7 +3258,7 @@ def excel_import(path, p, chain=True):
             u = {"id": new_id(), "name": un}
             p["units"].append(u)
             units[un] = u["id"]
-        t = {"id": new_id(), "unit": units[un], "name": name.upper() if name.islower() else name,
+        t = {"id": new_id(), "unit": units[un], "name": nice_name(name),
              "category": str(d.get("category") or ""), "uom": str(d.get("uom") or "")}
         try:
             t["weight"] = max(1, min(10, int(float(d.get("weight") or 5))))
@@ -4458,7 +4560,7 @@ class TaskDialog(QDialog):
     def result_task(self):
         t = dict(self.task or {"id": new_id()})
         t["unit"] = self.cb_unit.currentData()
-        t["name"] = self.cb_name.currentText().strip()
+        t["name"] = nice_name(self.cb_name.currentText().strip())
         t["category"] = self.ed_cat.text().strip()
         t["weight"] = self.sp_w.value()
         t["start"] = self.de_s.date().toString(Qt.DateFormat.ISODate) if self.chk_s.isChecked() else ""
@@ -4933,7 +5035,7 @@ class LibraryItemDialog(QDialog):
         self.accept()
 
     def result(self):
-        return {"name": self.ed_n.text().strip(), "category": self.cb_c.currentText().strip(),
+        return {"name": nice_name(self.ed_n.text().strip()), "category": self.cb_c.currentText().strip(),
                 "weight": self.sp_w.value(), "uom": self.cb_u.currentText().strip(), "qty": self.sp_q.value(),
                 "days": self.sp_d.value(),
                 "checklist": [l.strip() for l in self.ed_chk.toPlainText().splitlines() if l.strip()]}
@@ -8459,6 +8561,7 @@ class MainWindow(QMainWindow):
         self._btn(hb, "▶ Έναρξη σήμερα", self.start_today)
         self._btn(hb, "✔ Ολοκλήρωση σήμερα", self.finish_today)
         self._btn(hb, "📓 Εγγραφή ημέρας", self.log_add_selected, "Νέα εγγραφή ημερολογίου για την επιλεγμένη εργασία")
+        self._btn(hb, "📋 Αντιγραφή", self.copy_task, "Αντίγραφο ολόκληρης της εργασίας (με ανάλυση & checklist) με νέο όνομα")
         self._btn(hb, "↺ Επαναφορά", self.reset_task, "Σβήνει έναρξη/λήξη/πρόοδο")
         self._btn(hb, "▲", lambda: self.move_task(-1))
         self._btn(hb, "▼", lambda: self.move_task(1))
@@ -9264,6 +9367,68 @@ class MainWindow(QMainWindow):
             self._save()
             self.refresh(t)
 
+    def copy_task(self):
+        if self._ro():
+            return
+        t = self.selected_task()
+        if not t:
+            return
+        d = QDialog(self); d.setWindowTitle("📋 Αντιγραφή εργασίας")
+        v = QVBoxLayout(d)
+        v.addWidget(WrapLabel(f"Αντίγραφο της «{t['name']}» ({self.calc.unit_of(t)}) με όλα τα στοιχεία της: "
+                              "ανάλυση, checklist, ποσότητες, βάρος, προγραμματισμό, εξαρτήσεις."))
+        f = QFormLayout()
+        ed = QLineEdit(t["name"] + " (2)"); ed.selectAll(); ed.setMinimumWidth(320)
+        f.addRow("Νέο όνομα:", ed)
+        cb_u = QComboBox()
+        for u in self.project["units"]:
+            cb_u.addItem(u["name"], u["id"])
+        cb_u.setCurrentIndex(max(0, cb_u.findData(t.get("unit"))))
+        f.addRow("Θεμέλιο / τμήμα:", cb_u)
+        v.addLayout(f)
+        chk = QCheckBox("Να αντιγραφεί και η πρόοδος (έναρξη, λήξη, %)")
+        v.addWidget(chk)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        ed.setFocus()
+        if not d.exec():
+            return
+        name = nice_name(ed.text().strip()) or t["name"]
+
+        def clean(o):
+            if isinstance(o, dict):
+                o.pop("_u", None)
+                for k in list(o):
+                    if k.endswith("_u"):
+                        o.pop(k, None)
+                if "id" in o:
+                    o["id"] = new_id()
+                for x in o.values():
+                    clean(x)
+            elif isinstance(o, list):
+                for x in o:
+                    clean(x)
+        n = copy.deepcopy(t)
+        clean(n)
+        n["id"] = new_id()
+        n["name"] = name
+        n["unit"] = cb_u.currentData() or t.get("unit")
+        n["deps"] = list(t.get("deps", []))
+        if not chk.isChecked():
+            n["start"] = n["end"] = ""
+            n["progress"] = 0
+            for x in n.get("parts", []):
+                x["start"] = x["end"] = ""
+                x["progress"] = 0
+            for x in n.get("checklist", []):
+                x["done"] = False
+        T = self.project["tasks"]
+        T.insert(T.index(t) + 1, n)
+        self._save()
+        self._fill_units(self.cur_unit())
+        self.refresh(n)
+        self.statusBar().showMessage(f"📋 Δημιουργήθηκε η «{name}»", 6000)
+
     def move_task(self, d):
         if self._ro():
             return
@@ -9995,7 +10160,7 @@ class MainWindow(QMainWindow):
         d = LibraryItemDialog(self, None, self._cats())
         if d.exec():
             x = d.result()
-            x["name"] = x["name"].upper()
+            x["name"] = nice_name(x["name"])
             self.store.library.append(x)
             self._save(); self._fill_library(len(self.store.library) - 1); self._build_add_menu()
 
