@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.12.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -6548,6 +6548,163 @@ def tree_excel(tree, rebuild=None, stretch=True):
     tree._sorter = _TreeSorter(tree, rebuild)
 
 
+# ── Πίνακες (QTableWidget) σαν Excel: ίδια συμπεριφορά παντού (Ημερολόγιο, Θεμέλια, Καιρός, εισαγωγή…)
+ORIG_ROLE = Qt.ItemDataRole.UserRole + 9
+_QTWI = QTableWidgetItem
+
+
+def _cell_key(it):
+    import re
+    v = it.data(SORT_ROLE)
+    if v is not None:
+        return (0, 1, v) if isinstance(v, (int, float)) else (0, 2, str(v))
+    t = (it.text() or "").strip()
+    if not t or t in ("—", "-"):
+        if it.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+            return (0, 1, 1 if it.checkState() == Qt.CheckState.Checked else 0)
+        return (9,)
+    m = re.search(r"(?:^|\s)(\d{1,2})/(\d{1,2})/(\d{2,4})\b", t)
+    if m and len(t) <= 16:
+        y = int(m.group(3))
+        return (0, 0, (y + 2000 if y < 100 else y, int(m.group(2)), int(m.group(1))))
+    m = re.match(r"^[+-]?\d+(?:[.,]\d+)?", t)
+    if m and not re.match(r"^\d+\s*[A-Za-zΑ-Ωα-ω]{3,}", t):
+        return (0, 1, float(m.group(0).replace(",", ".")))
+    return (1, _nat_key(t))
+
+
+class QTableWidgetItem(_QTWI):
+    """Κελί πίνακα που ταξινομείται σωστά: ημερομηνίες, αριθμοί, ποσοστά, κείμενο χωρίς τόνους."""
+
+    def __lt__(self, other):
+        a, b = _cell_key(self), _cell_key(other)
+        try:
+            return a < b
+        except TypeError:
+            return str(a) < str(b)
+
+
+def table_excel(tbl, rebuild=None, stretch=True):
+    """Πίνακας σαν Excel: κλικ στον τίτλο = Α→Ω → Ω→Α → αρχική σειρά · διπλό κλικ στο διαχωριστικό = αυτόματο
+    πλάτος · δεξί κλικ στους τίτλους = μενού. Οι γραμμές θυμούνται τη θέση τους (orig_row)."""
+    tbl.setSortingEnabled(False)
+    hh = tbl.horizontalHeader()
+    hh.setSectionsClickable(True)
+    hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+    hh.setStretchLastSection(stretch)
+    hh.setSortIndicatorShown(True)
+    hh.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+    hh.setMinimumSectionSize(34)
+    hh.setToolTip("Κλικ: ταξινόμηση Α→Ω / Ω→Α / αρχική σειρά  ·  διπλό κλικ στο διαχωριστικό: αυτόματο πλάτος  ·  "
+                  "δεξί κλικ: μενού")
+    tbl._sort = None
+    tbl._sorter = _TableSorter(tbl, rebuild)
+
+
+def _stamp_rows(tbl):
+    for r in range(tbl.rowCount()):
+        it = tbl.item(r, 0)
+        if it is None:
+            it = QTableWidgetItem("")
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            tbl.setItem(r, 0, it)
+        if it.data(ORIG_ROLE) is None:
+            it.setData(ORIG_ROLE, r)
+
+
+def orig_row(tbl, r):
+    """Γραμμή του πίνακα → θέση στα αρχικά δεδομένα (ίδια αν δεν έχει γίνει ταξινόμηση)."""
+    if r is None or r < 0:
+        return -1
+    it = tbl.item(r, 0)
+    v = it.data(ORIG_ROLE) if it is not None else None
+    return v if isinstance(v, int) else r
+
+
+def table_resort(tbl):
+    s = getattr(tbl, "_sort", None)
+    if s:
+        bs = tbl.signalsBlocked()
+        tbl.blockSignals(True)
+        _stamp_rows(tbl)
+        tbl.sortItems(s[0], s[1])
+        tbl.blockSignals(bs)
+
+
+def table_autosize_once(tbl):
+    if not getattr(tbl, "_sized", False) and tbl.rowCount():
+        tbl._sized = True
+        tbl.resizeColumnsToContents()
+        for k in range(tbl.columnCount()):
+            if tbl.columnWidth(k) > 420:
+                tbl.setColumnWidth(k, 420)
+
+
+class _TableSorter(QObject):
+    def __init__(self, tbl, rebuild=None):
+        super().__init__(tbl)
+        self.tbl, self.rebuild = tbl, rebuild
+        hh = tbl.horizontalHeader()
+        hh.sectionClicked.connect(self.clicked)
+        hh.sectionHandleDoubleClicked.connect(self.autosize)
+        hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self.menu)
+
+    def apply(self, col, order=None):
+        tbl, hh = self.tbl, self.tbl.horizontalHeader()
+        if col is None or col < 0:
+            tbl._sort = None
+            hh.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+            if self.rebuild:
+                self.rebuild()
+            else:
+                _stamp_rows(tbl)
+                bs = tbl.signalsBlocked()
+                tbl.blockSignals(True)
+                rows = sorted(range(tbl.rowCount()), key=lambda r: orig_row(tbl, r))
+                data = [[tbl.takeItem(r, c) for c in range(tbl.columnCount())] for r in rows]
+                for r, line in enumerate(data):
+                    for c, it in enumerate(line):
+                        if it is not None:
+                            tbl.setItem(r, c, it)
+                tbl.blockSignals(bs)
+            return
+        tbl._sort = (col, order)
+        hh.setSortIndicator(col, order)
+        table_resort(tbl)
+
+    def clicked(self, col):
+        QTimer.singleShot(0, lambda: self._cycle(col))
+
+    def _cycle(self, col):
+        cur = getattr(self.tbl, "_sort", None)
+        if not cur or cur[0] != col:
+            self.apply(col, Qt.SortOrder.AscendingOrder)
+        elif cur[1] == Qt.SortOrder.AscendingOrder:
+            self.apply(col, Qt.SortOrder.DescendingOrder)
+        else:
+            self.apply(-1)
+
+    def autosize(self, col):
+        self.tbl.resizeColumnToContents(col)
+
+    def menu(self, pos):
+        tbl, hh = self.tbl, self.tbl.horizontalHeader()
+        col = hh.logicalIndexAt(pos)
+        m = QMenu(tbl)
+        if col >= 0:
+            hi = tbl.horizontalHeaderItem(col)
+            name = hi.text() if hi else str(col + 1)
+            m.addAction(f"🔼 Α → Ω  ({name})", lambda: self.apply(col, Qt.SortOrder.AscendingOrder))
+            m.addAction(f"🔽 Ω → Α  ({name})", lambda: self.apply(col, Qt.SortOrder.DescendingOrder))
+        m.addAction("↩ Αρχική σειρά", lambda: self.apply(-1))
+        m.addSeparator()
+        if col >= 0:
+            m.addAction("↔ Αυτόματο πλάτος στήλης", lambda: tbl.resizeColumnToContents(col))
+        m.addAction("↔ Αυτόματο πλάτος σε όλες", tbl.resizeColumnsToContents)
+        m.exec(hh.mapToGlobal(pos))
+
+
 def tree_resort(tree):
     """Μετά από ξαναγέμισμα: κρατά την ταξινόμηση που διάλεξε ο χρήστης."""
     s = getattr(tree, "_sort", None)
@@ -7645,6 +7802,8 @@ class MspImportDialog(QDialog):
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
         for i, w in ((0, 34), (1, 80), (3, 260), (4, 92), (5, 92), (6, 50)):
             self.tbl.setColumnWidth(i, w)
+        table_excel(self.tbl, rebuild=self._fill, stretch=False)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         lay.addWidget(self.tbl, 1)
         self._fill()
         self.tbl.itemChanged.connect(self._edited)
@@ -7688,12 +7847,13 @@ class MspImportDialog(QDialog):
                 if c == 2:
                     it.setToolTip(L["name"])
                 self.tbl.setItem(r, c, it)
+        table_resort(self.tbl)
         self.tbl.blockSignals(False)
 
     def _edited(self, it):
         if it.column() != 3:
             return
-        L = self.leaves[it.row()]
+        L = self.leaves[orig_row(self.tbl, it.row())]
         txt = " ".join(it.text().split())
         if not txt:
             self._fill()
@@ -7702,7 +7862,7 @@ class MspImportDialog(QDialog):
         self._fill()
 
     def skip(self):
-        return {self.leaves[r]["uid"] for r in range(self.tbl.rowCount())
+        return {self.leaves[orig_row(self.tbl, r)]["uid"] for r in range(self.tbl.rowCount())
                 if self.tbl.item(r, 0) and self.tbl.item(r, 0).checkState() != Qt.CheckState.Checked}
 
     def opts(self):
@@ -9092,6 +9252,7 @@ class MainWindow(QMainWindow):
         self.mtx.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.mtx.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.mtx.cellDoubleClicked.connect(self._mtx_dbl)
+        table_excel(self.mtx, rebuild=lambda: self.refresh_matrix(), stretch=False)
         l2.addWidget(self.mtx, 1)
         self.tab_units = w2
         self.tabs.addTab(w2, "🧱 Θεμέλια")
@@ -9119,8 +9280,7 @@ class MainWindow(QMainWindow):
         self.log_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.log_tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.log_tbl.setAlternatingRowColors(True)
-        self.log_tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.log_tbl.horizontalHeader().setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)
+        table_excel(self.log_tbl, rebuild=lambda: self.refresh_log(), stretch=True)
         self.log_tbl.doubleClicked.connect(lambda *_: self.log_edit())
         l3.addWidget(self.log_tbl, 1)
         self.lbl_log = QLabel(); l3.addWidget(self.lbl_log)
@@ -9161,8 +9321,7 @@ class MainWindow(QMainWindow):
         self.w_tbl.setHorizontalHeaderLabels(["Ημερομηνία", "Ημέρα", "Καιρός", "Max °C", "Min °C", "Βροχή mm",
                                               "Διακοπή", "Αιτία"])
         self.w_tbl.verticalHeader().setVisible(False)
-        self.w_tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.w_tbl.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        table_excel(self.w_tbl, rebuild=lambda: self.refresh_weather(), stretch=True)
         self.w_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.w_tbl.itemChanged.connect(self._w_changed)
         l5.addWidget(self.w_tbl, 1)
@@ -9939,20 +10098,25 @@ class MainWindow(QMainWindow):
         lookup = {(t.get("unit"), t["name"]): t for t in p["tasks"]}
         self.mtx.clear()
         self.mtx.setRowCount(len(units))
-        self.mtx.setColumnCount(len(names) + 2)
-        self.mtx.setHorizontalHeaderLabels(["Σύνολο", "Εργασίες"] + [_short(n, 18) for n in names])
-        self.mtx.setVerticalHeaderLabels([u["name"] for u in units])
+        self.mtx.setColumnCount(len(names) + 3)
+        self.mtx.setHorizontalHeaderLabels(["Θεμέλιο / ζώνη", "Σύνολο", "Εργασίες"] + [_short(n, 18) for n in names])
+        self.mtx.verticalHeader().setVisible(False)
         for j, n in enumerate(names):
-            self.mtx.horizontalHeaderItem(j + 2).setToolTip(n)
+            self.mtx.horizontalHeaderItem(j + 3).setToolTip(n)
         for i, u in enumerate(units):
             ts = [t for t in p["tasks"] if t.get("unit") == u["id"]]
             pct = c.overall(ts)
+            it = QTableWidgetItem(u["name"])
+            fo = it.font(); fo.setBold(True); it.setFont(fo)
+            it.setToolTip(u["name"])
+            self.mtx.setItem(i, 0, it)
             it = QTableWidgetItem(f"{pct:.0f}%" if ts else "—")
             it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            it.setData(SORT_ROLE, pct if ts else -1.0)
             fo = it.font(); fo.setBold(True); it.setFont(fo)
-            self.mtx.setItem(i, 0, it)
-            it = QTableWidgetItem(str(len(ts))); it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.mtx.setItem(i, 1, it)
+            it = QTableWidgetItem(str(len(ts))); it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.mtx.setItem(i, 2, it)
             for j, n in enumerate(names):
                 t = lookup.get((u["id"], n))
                 it = QTableWidgetItem("" if not t else f"{c.progress(t)}%")
@@ -9969,8 +10133,11 @@ class MainWindow(QMainWindow):
                     it.setToolTip(f"{u['name']} · {n}\n{STATUS_LABEL[task_status(t)]}\n"
                                   f"{fmt_date(t.get('start'))} – {fmt_date(t.get('end'))}")
                     it.setData(Qt.ItemDataRole.UserRole, t["id"])
-                self.mtx.setItem(i, j + 2, it)
+                self.mtx.setItem(i, j + 3, it)
         self.mtx.resizeColumnsToContents()
+        if self.mtx.columnWidth(0) > 340:
+            self.mtx.setColumnWidth(0, 340)
+        table_resort(self.mtx)
 
     def _mtx_dbl(self, r, col):
         it = self.mtx.item(r, col)
@@ -9979,7 +10146,7 @@ class MainWindow(QMainWindow):
             self._edit(self.calc.by_id[tid])
 
     def _sel_unit(self):
-        r = self.mtx.currentRow()
+        r = orig_row(self.mtx, self.mtx.currentRow())
         if r < 0 or r >= len(self.project["units"]):
             QMessageBox.information(self, "Θεμέλια", "Επιλέξτε πρώτα ένα θεμέλιο (γραμμή) από τον πίνακα.")
             return None
@@ -10350,6 +10517,8 @@ class MainWindow(QMainWindow):
                 if col in (3, 4, 6):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.log_tbl.setItem(r, col, it)
+        table_resort(self.log_tbl)
+        table_autosize_once(self.log_tbl)
         self.lbl_log.setText(f"{len(rows)} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}")
 
     def _apply_log(self, e, done):
@@ -10400,7 +10569,7 @@ class MainWindow(QMainWindow):
             self.log_add(t["id"])
 
     def log_edit(self):
-        r = self.log_tbl.currentRow()
+        r = orig_row(self.log_tbl, self.log_tbl.currentRow())
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
             return
         e = self.log_rows[r]
@@ -10417,7 +10586,7 @@ class MainWindow(QMainWindow):
     def log_delete(self):
         if self._ro():
             return
-        r = self.log_tbl.currentRow()
+        r = orig_row(self.log_tbl, self.log_tbl.currentRow())
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
             return
         if ask(self, "Διαγραφή", "Διαγραφή της εγγραφής ημερολογίου;"):
@@ -10466,12 +10635,14 @@ class MainWindow(QMainWindow):
             if d not in stops or self.readonly:
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.w_tbl.setItem(r, 7, it)
+        table_resort(self.w_tbl)
+        table_autosize_once(self.w_tbl)
         self.w_tbl.blockSignals(False)
 
     def _w_changed(self, item):
         if self.readonly:
             return
-        r, col = item.row(), item.column()
+        r, col = orig_row(self.w_tbl, item.row()), item.column()
         if r >= len(self.w_dates):
             return
         d = self.w_dates[r]
@@ -10620,7 +10791,7 @@ class MainWindow(QMainWindow):
     def stop_remove(self):
         if self._ro():
             return
-        r = self.w_tbl.currentRow()
+        r = orig_row(self.w_tbl, self.w_tbl.currentRow())
         if r < 0 or r >= len(self.w_dates):
             return
         d = self.w_dates[r]
