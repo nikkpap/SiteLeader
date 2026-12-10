@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.13.1"
+APP_VERSION = "1.14.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -9763,7 +9763,7 @@ HELP_HTML = f"""
     Αν έχει λίστα ελέγχου, σου τη δείχνει πρώτα.</li>
 <li><b>📓 Γράψε τι έγινε:</b> ποσότητα (m³, kg…), συνεργείο, άτομα, μηχανήματα. Τα προηγούμενα συνεργεία προτείνονται μόνα τους.</li>
 <li><b>⛔ Δεν δουλέψαμε:</b> βροχή, παγετός, αργία – η μέρα δεν μετράει.</li>
-<li><b>↶ Αναίρεση</b> (Ctrl+Z): κάθε λάθος πάτημα διορθώνεται με ένα κλικ.</li>
+<li><b>↶ Αναίρεση</b> (Ctrl+Z) / <b>↷ Επανάληψη</b> (Ctrl+Y): κάθε λάθος πάτημα διορθώνεται με ένα κλικ · Επεξεργασία → Ιστορικό αλλαγών για επιστροφή σε προηγούμενο σημείο.</li>
 </ol>
 <p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>
 <h3>Νέο έργο</h3>
@@ -9860,9 +9860,11 @@ class MainWindow(QMainWindow):
         self.edit_widgets = []
         self.calc = None
         self.row_tasks = []
-        self.undo_stack = []
+        self.undo_stack = []                 # [(κατάσταση json, ώρα)] – ↶ αναίρεση
+        self.redo_stack = []                 # ↷ επανάληψη
         self.update_info = None
         self.cur_pid = None
+        store_templates(self.store)
         self._last_state = json.dumps(self.store.data, sort_keys=True, default=str)
         cleanup_old_versions()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} – Πρόοδος εργασιών εργοταξίου" +
@@ -9925,9 +9927,12 @@ class MainWindow(QMainWindow):
         a.setToolTip("Εισαγωγή / ενημέρωση χρονοδιαγράμματος από MS Project (.mpp, .xml) – ή σύρετε το αρχείο στο παράθυρο")
         tb.addSeparator()
         self._act(tb, "📓 Γράψε τι έγινε", lambda: self.log_add(), True)
-        a = self._act(tb, "↶ Αναίρεση", self.undo, True)
-        a.setShortcut(QKeySequence.StandardKey.Undo)
+        a = self.a_undo = self._act(tb, "↶ Αναίρεση", lambda: self.undo(), True)
+        a.setShortcuts([QKeySequence.StandardKey.Undo])
         a.setToolTip("Ακύρωση της τελευταίας ενέργειας (Ctrl+Z)")
+        a = self.a_redo = self._act(tb, "↷ Επανάληψη", self.redo, True)
+        a.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        a.setToolTip("Επανάληψη ό,τι αναιρέθηκε (Ctrl+Y)")
         tb.addSeparator()
         self._act(tb, "📄 PDF Report", self.export_pdf)
         self._act(tb, "📅 Εβδομαδιαία αναφορά", self.export_weekly)
@@ -9969,6 +9974,14 @@ class MainWindow(QMainWindow):
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)
+        me = mb.addMenu("Επεξεργασία")
+        self.m_undo = QAction("↶ Αναίρεση\tCtrl+Z", self); self.m_undo.triggered.connect(lambda: self.undo())
+        self.m_redo = QAction("↷ Επανάληψη\tCtrl+Y", self); self.m_redo.triggered.connect(self.redo)
+        me.addAction(self.m_undo); me.addAction(self.m_redo)
+        self.edit_widgets += [self.m_undo, self.m_redo]
+        me.addSeparator()
+        self.m_hist = me.addMenu("🕘 Ιστορικό αλλαγών (επιστροφή σε προηγούμενο σημείο)")
+        self.m_hist.aboutToShow.connect(self._fill_history)
         mh = mb.addMenu("Βοήθεια")
         self._act(mh, "Οδηγός χρήσης", self.show_help)
         self._act(mh, "🔄 Έλεγχος για ενημερώσεις", lambda: self.check_updates(True))
@@ -10265,6 +10278,7 @@ class MainWindow(QMainWindow):
         for w in self.edit_widgets:
             w.setEnabled(not self.readonly)
         self.w_tbl.setEnabled(True)
+        self._undo_ui()
         if self.readonly:
             self.lbl_mode.setText(f"🔒 ΜΟΝΟ ΑΝΑΓΝΩΣΗ ({self.ro_reason})")
             self.lbl_mode.setStyleSheet("color:#c0392b;font-weight:bold;")
@@ -10322,9 +10336,11 @@ class MainWindow(QMainWindow):
             return
         cur = json.dumps(self.store.data, sort_keys=True, default=str)
         if cur != prev:
-            self.undo_stack.append(prev)
-            del self.undo_stack[:-40]
+            self.undo_stack.append((prev, dt.datetime.now()))
+            del self.undo_stack[:-100]
+            self.redo_stack.clear()
         self._last_state = cur
+        self._undo_ui()
         self._show_saved()
         self.sync_soon()
 
@@ -12412,24 +12428,124 @@ class MainWindow(QMainWindow):
             stops.append({"date": date, "reason": d.reason})
         self._after_action(f"⛔ {fmt_date(date)}: {d.reason} – η ημέρα δεν μετράει")
 
-    def undo(self):
-        if self._ro():
-            return
-        if not self.undo_stack:
-            self.statusBar().showMessage("Δεν υπάρχει κάτι για αναίρεση", 4000)
-            return
-        state = self.undo_stack.pop()
+    # ── ↶ αναίρεση / ↷ επανάληψη για ΟΛΗ την εφαρμογή (εργασίες, ανάλυση, ημερολόγιο, θεμέλια, καιρός,
+    #    βιβλιοθήκη, πρότυπα, χρονοδιάγραμμα…): κάθε αποθήκευση είναι ένα βήμα
+    def _diff_label(self, a_js, b_js):
+        """Σύντομη περιγραφή της διαφοράς δύο καταστάσεων (για το ιστορικό)."""
+        try:
+            a, b = json.loads(a_js), json.loads(b_js)
+        except Exception:
+            return "αλλαγή"
+        pa = {p["id"]: p for p in a.get("projects", [])}
+        pb = {p["id"]: p for p in b.get("projects", [])}
+        bits = []
+        if set(pa) != set(pb):
+            bits.append("έργα")
+        for pid in set(pa) & set(pb):
+            x, y = pa[pid], pb[pid]
+            ta, tb_ = {t["id"]: t for t in x.get("tasks", [])}, {t["id"]: t for t in y.get("tasks", [])}
+            add, rem = len(set(tb_) - set(ta)), len(set(ta) - set(tb_))
+            if add:
+                bits.append(f"+{add} εργασ{'ία' if add == 1 else 'ίες'}")
+            if rem:
+                bits.append(f"−{rem} εργασ{'ία' if rem == 1 else 'ίες'}")
+            ch = [tb_[i]["name"] for i in set(ta) & set(tb_)
+                  if {k: v for k, v in ta[i].items() if k != "_u"} != {k: v for k, v in tb_[i].items() if k != "_u"}]
+            if ch:
+                bits.append(f"«{ch[0][:28]}»" + (f" +{len(ch) - 1}" if len(ch) > 1 else ""))
+            if [t["id"] for t in x.get("tasks", [])] != [t["id"] for t in y.get("tasks", [])] and not add and not rem:
+                bits.append("σειρά")
+            if len(x.get("log", [])) != len(y.get("log", [])):
+                bits.append("ημερολόγιο")
+            if x.get("units") != y.get("units"):
+                bits.append("θεμέλια")
+            if x.get("stop_days") != y.get("stop_days"):
+                bits.append("διακοπές")
+            if {k: v for k, v in x.items() if k not in ("tasks", "log", "units", "stop_days", "weather", "_u", "task_order", "log_order",
+                                                                "unit_order", "_deleted")} != \
+                    {k: v for k, v in y.items() if k not in ("tasks", "log", "units", "stop_days", "weather", "_u", "task_order", "log_order",
+                                                                "unit_order", "_deleted")}:
+                bits.append("στοιχεία έργου")
+        if a.get("library") != b.get("library"):
+            bits.append("βιβλιοθήκη")
+        if a.get("templates") != b.get("templates"):
+            bits.append("πρότυπα")
+        return ", ".join(dict.fromkeys(bits)) or "αλλαγή"
+
+    def _apply_state(self, state):
         pid = self.cur_pid
         self.store.data = json.loads(state)
         try:
             self.store.save()
         except Exception as ex:
             QMessageBox.critical(self, "Αναίρεση", f"Σφάλμα:\n{ex}")
-            return
+            return False
         self._last_state = json.dumps(self.store.data, sort_keys=True, default=str)
-        self._rebind(pid)
-        self.statusBar().showMessage("↶ Αναιρέθηκε η τελευταία ενέργεια", 5000)
+        self._rebind(pid if any(p["id"] == pid for p in self.store.projects) else None)
         self.sync_soon()
+        return True
+
+    def undo(self, steps=1):
+        if self._ro():
+            return
+        if not self.undo_stack:
+            self.statusBar().showMessage("Δεν υπάρχει κάτι για αναίρεση", 4000)
+            return
+        steps = max(1, min(int(steps or 1), len(self.undo_stack)))
+        cur = self._last_state
+        label = ""
+        for _ in range(steps):
+            state, when = self.undo_stack.pop()
+            label = self._diff_label(state, cur) if steps == 1 else label
+            self.redo_stack.append((cur, dt.datetime.now()))
+            cur = state
+        if self._apply_state(cur):
+            self.statusBar().showMessage(f"↶ Αναίρεση{f' {steps} βημάτων' if steps > 1 else ''}"
+                                         f"{(': ' + label) if label else ''}   ·   ↷ Επανάληψη: Ctrl+Y", 6000)
+        self._undo_ui()
+
+    def redo(self):
+        if self._ro():
+            return
+        if not self.redo_stack:
+            self.statusBar().showMessage("Δεν υπάρχει κάτι για επανάληψη", 4000)
+            return
+        state, _w = self.redo_stack.pop()
+        label = self._diff_label(self._last_state, state)
+        self.undo_stack.append((self._last_state, dt.datetime.now()))
+        if self._apply_state(state):
+            self.statusBar().showMessage(f"↷ Επανάληψη: {label}", 6000)
+        self._undo_ui()
+
+    def _undo_ui(self):
+        """Κατάσταση κουμπιών/μενού αναίρεσης-επανάληψης."""
+        nu, nr = len(self.undo_stack), len(self.redo_stack)
+        for a, n, base, key in ((getattr(self, "a_undo", None), nu, "↶ Αναίρεση", "Ctrl+Z"),
+                                (getattr(self, "a_redo", None), nr, "↷ Επανάληψη", "Ctrl+Y")):
+            if a is None:
+                continue
+            a.setEnabled(bool(n) and not self.readonly)
+            a.setToolTip(f"{base} ({key}) · διαθέσιμα βήματα: {n}")
+        for a, n in ((getattr(self, "m_undo", None), nu), (getattr(self, "m_redo", None), nr)):
+            if a is not None:
+                a.setEnabled(bool(n) and not self.readonly)
+
+    def _fill_history(self):
+        m = self.m_hist
+        m.clear()
+        if not self.undo_stack:
+            a = m.addAction("(καμία αλλαγή ακόμα)")
+            a.setEnabled(False)
+            return
+        cur = self._last_state
+        items = []
+        for k in range(len(self.undo_stack) - 1, max(-1, len(self.undo_stack) - 21), -1):
+            st, when = self.undo_stack[k]
+            items.append((len(self.undo_stack) - k, when, self._diff_label(st, cur)))
+            cur = st
+        for n, when, lab in items:
+            a = m.addAction(f"↶ {when:%H:%M:%S}   {lab}" + (f"   ({n} βήματα πίσω)" if n > 1 else ""))
+            a.triggered.connect(lambda _=False, n=n: self.undo(n))
 
     def _rebind(self, pid=None):
         pid = pid or self.cur_pid
@@ -12626,11 +12742,15 @@ class MainWindow(QMainWindow):
             self.store.save(stamp_changes=False)
         self._last_state = json.dumps(merged, sort_keys=True, default=str)
         self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._undo_ui()
         self._rebind(pid)
 
     def _host_changed(self):
         self._last_state = json.dumps(self.store.data, sort_keys=True, default=str)
         self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._undo_ui()
         QTimer.singleShot(0, lambda: self._rebind(self.cur_pid))
 
     def phone_dialog(self):
