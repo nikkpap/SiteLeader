@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.12.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -45,6 +45,7 @@ import copy
 import shutil
 import socket
 import getpass
+import functools
 import bisect
 import threading
 import subprocess
@@ -258,7 +259,7 @@ def new_project(name="Νέο έργο"):
             "manager": "", "notes": "", "day_mode": 0, "logo": "", "lat": "", "lon": "",
             "rain_mm": 10.0, "frost_c": -3.0,
             "units": [{"id": new_id(), "name": "Γενικά"}],
-            "tasks": [], "log": [], "stop_days": [], "weather": {}}
+            "tasks": [], "log": [], "stop_days": [], "weather": {}, "auto_sched": True}
 
 
 def migrate_task(t, p):
@@ -328,6 +329,7 @@ _ACC_WORDS = """
 σήμανση σήμανσης φωτισμός φωτισμού κάμερες κάμερα ασφάλεια ασφαλείας πυρόσβεση πυρασφάλεια σωληνωτά οχετός οχετού
 υψηλής μέσης χαμηλής τάσης τάση ζεύξη μεταφορέας γερανός γερανού ανύψωση ανύψωσης συναρμολόγηση συναρμολόγησης ρύθμιση
 ευθυγράμμιση ευθυγράμμισης ηλεκτρικές μηχανολογικές μηχανολογικά δοκιμαστική λειτουργία λειτουργίας ενεργοποίηση
+εκτός προέκταση προέκτασης αντικατάσταση αντικατάστασης νέας νέου θεμελίου επέκταση επέκτασης
 υποσταθμός υποσταθμού υποσταθμών κτίριο κτιρίου κτίρια ελέγχου προσωρινή οριστική αποκατάσταση αποκατάστασης
 """.split()
 _ACC = {}
@@ -343,6 +345,7 @@ def _acc_init():
             _ACC[_noacc(w)] = w
 
 
+@functools.lru_cache(maxsize=8192)
 def nice_name(s):
     """Μόνο για ονόματα γραμμένα ΟΛΑ ΚΕΦΑΛΑΙΑ: πρώτο γράμμα κεφαλαίο, τα υπόλοιπα πεζά με τόνους.
     Συντομογραφίες (ΧΤ, Η/Μ, ΜΣ, 400kV…) μένουν όπως είναι. Ό,τι έχει ήδη πεζά δεν αλλάζει."""
@@ -352,10 +355,21 @@ def nice_name(s):
         return "\u0370" <= ch <= "\u03ff" or "\u1f00" <= ch <= "\u1fff"
     # κρίνεται μόνο από τις ελληνικές λέξεις (κωδικοί όπως 400kV, PVC, UE ROD-LAK δεν μετράνε)
     letters = [ch for w in s.split() if not any(c.isdigit() for c in w) for ch in w if greek(ch) and ch.isalpha()]
-    if not letters or not all(ch.isupper() for ch in letters):
-        return s
     _acc_init()
     import re
+    if not letters:
+        return s
+    if not all(ch.isupper() for ch in letters):
+        # ήδη με πεζά: μόνο οι τόνοι που λείπουν (π.χ. «Τοποθετηση» → «Τοποθέτηση»)
+        def fix(m):
+            w = m.group(0)
+            if len(w) < 3 or not w[1:].islower() or _noacc(w) != w.lower():
+                return w
+            a = _ACC.get(w.lower())
+            if not a or a == w.lower():
+                return w
+            return (a[0].upper() + a[1:]) if w[0].isupper() else a
+        return re.sub(r"[\u0370-\u03ff\u1f00-\u1fff]+", fix, s)
     out = []
     for i, tok in enumerate(re.split(r"(\s+)", s)):
         if not tok or tok.isspace():
@@ -385,7 +399,7 @@ def nice_name(s):
 
 def migrate_names(data):
     """Μία φορά: βιβλιοθήκη και εργασίες όλων των έργων από ΚΕΦΑΛΑΙΑ σε κανονικά γράμματα."""
-    if data.get("names_v2"):
+    if data.get("names_v3"):
         return False
     ren = {}
     for x in data.get("library", []):
@@ -398,7 +412,16 @@ def migrate_names(data):
             n = nice_name(t.get("name", ""))
             if n != t.get("name"):
                 t["name"] = n
-    data["names_v2"] = True
+            for x in t.get("parts") or []:           # και τα επίπεδα της ανάλυσης (ΖΥΓΟΣ 3 → Ζυγός 3)
+                if isinstance(x, dict) and x.get("path"):
+                    np_ = task_path(x)
+                    if np_ != x["path"]:
+                        x["path"] = np_
+        for u in p.get("units", []):
+            nm = PATH_SEP.join(nice_name(" ".join(y.split())) for y in str(u.get("name", "")).split("›") if y.strip())
+            if nm:
+                u["name"] = nm
+    data["names_v2"] = data["names_v3"] = True
     return True
 
 
@@ -790,7 +813,7 @@ def task_path(t):
     v = t.get("path") or []
     if isinstance(v, str):
         v = [x for x in (y.strip() for y in v.replace(">", "›").replace("/", "›").split("›"))]
-    return [" ".join(str(x).split()) for x in v if str(x).strip()]
+    return [nice_name(" ".join(str(x).split())) for x in v if str(x).strip()]
 
 
 def path_str(t):
@@ -935,6 +958,169 @@ def checklist_open(t):
     return [c["text"] for c in t.get("checklist", []) if not c.get("done")]
 
 
+# ── 📅 Δυναμικό χρονοδιάγραμμα: συνδέσεις (FS/SS/FF/SF + καθυστέρηση), αυτόματες ημερομηνίες & βαρύτητες
+LINK_TYPES = {"FS": "Τέλος → Έναρξη", "SS": "Έναρξη → Έναρξη", "FF": "Τέλος → Τέλος", "SF": "Έναρξη → Τέλος"}
+LINK_SHORT = {"FS": "Τ→Ε", "SS": "Ε→Ε", "FF": "Τ→Τ", "SF": "Ε→Τ"}
+
+
+def plan_holidays(p):
+    out = {parse_date(x.get("date")) for x in p.get("stop_days", []) if parse_date(x.get("date"))}
+    out |= {parse_date(d) for d in (p.get("schedule") or {}).get("holidays", []) if parse_date(d)}
+    out.discard(None)
+    return out
+
+
+def task_links(t):
+    """[(id προκατόχου, τύπος, καθυστέρηση σε εργάσιμες)] – προεπιλογή Τέλος→Έναρξη χωρίς καθυστέρηση."""
+    lk = t.get("links") or {}
+    out = []
+    for i in t.get("deps", []) or []:
+        x = lk.get(i) or {}
+        ty = x.get("t", "FS") if x.get("t") in LINK_TYPES else "FS"
+        try:
+            lag = int(round(float(x.get("lag", 0) or 0)))
+        except Exception:
+            lag = 0
+        out.append((i, ty, lag))
+    return out
+
+
+def work_shift(d, n, mode, hol):
+    """n εργάσιμες μετά (n>0) ή πριν (n<0) από την d· n=0 → η ίδια ή η επόμενη εργάσιμη."""
+    one = dt.timedelta(days=1)
+    if n == 0:
+        return next_work(d, mode, hol)
+    step = one if n > 0 else -one
+    k = 0
+    for _ in range(5000):
+        d += step
+        if is_work(d, mode, hol):
+            k += 1
+            if k >= abs(n):
+                return d
+    return d
+
+
+def work_back(end, dur, mode, hol):
+    """Έναρξη ώστε η εργασία να τελειώνει στην end με διάρκεια dur εργάσιμες."""
+    d = end
+    while not is_work(d, mode, hol):
+        d -= dt.timedelta(days=1)
+    return work_shift(d, -(max(1, dur) - 1), mode, hol) if dur > 1 else d
+
+
+def _topo(tasks):
+    by = {t["id"]: t for t in tasks}
+    seen, out, onst = set(), [], set()
+
+    def visit(t):
+        if t["id"] in seen or t["id"] in onst:
+            return
+        onst.add(t["id"])
+        for i in t.get("deps", []) or []:
+            if i in by:
+                visit(by[i])
+        onst.discard(t["id"])
+        seen.add(t["id"])
+        out.append(t)
+    for t in tasks:
+        visit(t)
+    return out
+
+
+def _link_start(ty, lag, ps, pe, dur, mode, hol):
+    """Νωρίτερη έναρξη που επιτρέπει μια σύνδεση από προκάτοχο με έναρξη ps / λήξη pe."""
+    if ty == "SS":
+        return work_shift(ps, lag, mode, hol)
+    if ty == "FF":
+        return work_back(work_shift(pe, lag, mode, hol), dur, mode, hol)
+    if ty == "SF":
+        return work_back(work_shift(ps, lag - 1, mode, hol), dur, mode, hol)
+    return work_shift(pe, 1 + lag, mode, hol)                              # FS
+
+
+def reschedule(p):
+    """Ξαναϋπολογίζει τις προγραμματισμένες ημερομηνίες από τις συνδέσεις (όπως το MS Project, «όσο νωρίτερα»).
+    Εργασίες χωρίς προκατόχους κρατούν την έναρξή τους. Επιστρέφει τις εργασίες που μετακινήθηκαν."""
+    if not p.get("auto_sched"):          # παλιά έργα: μόνο αν το ενεργοποιήσει ο χρήστης (ή με εισαγωγή MS Project)
+        return []
+    mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+    pl = [t for t in p["tasks"] if parse_date(t.get("plan_start")) and parse_date(t.get("plan_end"))]
+    by = {t["id"]: t for t in pl}
+    dates, moved = {}, []
+    for t in _topo(pl):
+        ps, pe = parse_date(t["plan_start"]), parse_date(t["plan_end"])
+        dur = max(1, count_days(ps, pe, mode, hol))
+        links = [(i, ty, lag) for i, ty, lag in task_links(t) if i in dates]
+        if links:
+            ns = max(_link_start(ty, lag, dates[i][0], dates[i][1], dur, mode, hol) for i, ty, lag in links)
+            ns = next_work(ns, mode, hol)
+            ne = add_work_days(ns, dur, mode, hol)
+            if ns != ps or ne != pe:
+                t["plan_start"], t["plan_end"] = ns.isoformat(), ne.isoformat()
+                moved.append(t)
+            ps, pe = ns, ne
+        dates[t["id"]] = (ps, pe)
+    return moved
+
+
+def auto_weights(p):
+    """Βαρύτητα 1–10 ανάλογα με τη διάρκεια (όσες εργασίες δεν έχουν χειροκίνητη βαρύτητα)."""
+    if not p.get("auto_weight"):
+        return []
+    mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+    ds = {}
+    for t in p["tasks"]:
+        ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+        if ps and pe:
+            ds[t["id"]] = max(1, count_days(ps, pe, mode, hol))
+    if not ds:
+        return []
+    mx = max(ds.values())
+    ch = []
+    for t in p["tasks"]:
+        if t["id"] in ds and not t.get("w_manual"):
+            w = max(1, min(10, int(round(10 * ds[t["id"]] / mx))))
+            if wgt(t) != w:
+                t["weight"] = w
+                ch.append(t)
+    return ch
+
+
+def forecast(p, today=None):
+    """Πρόβλεψη έναρξης/λήξης κάθε εργασίας με βάση τι έχει γίνει στην πράξη: μια καθυστέρηση
+    «σπρώχνει» αυτόματα όλες τις επόμενες μέσω των συνδέσεων. → {id: (έναρξη, λήξη)}"""
+    today = today or dt.date.today()
+    mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+    out = {}
+    for t in _topo(p["tasks"]):
+        ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+        a_s, a_e = parse_date(t.get("start")), parse_date(t.get("end"))
+        dur = max(1, count_days(ps, pe, mode, hol)) if ps and pe else 1
+        if a_e:
+            out[t["id"]] = (a_s or a_e, a_e)
+            continue
+        if a_s:
+            fe = add_work_days(a_s, dur, mode, hol)
+            prog = max(0, min(99, int(t.get("progress", 0) or 0)))
+            if fe < today:                       # έπρεπε να έχει τελειώσει: ό,τι μένει από σήμερα
+                left = max(1, int(round(dur * (100 - prog) / 100.0)))
+                fe = add_work_days(next_work(today, mode, hol), left, mode, hol)
+            out[t["id"]] = (a_s, fe)
+            continue
+        if not ps:
+            continue
+        fs = ps
+        for i, ty, lag in task_links(t):
+            if i in out:
+                fs = max(fs, _link_start(ty, lag, out[i][0], out[i][1], dur, mode, hol))
+        if fs < today:
+            fs = today
+        fs = next_work(fs, mode, hol)
+        out[t["id"]] = (fs, add_work_days(fs, dur, mode, hol))
+    return out
+
+
 class Calc:
     """Όλοι οι υπολογισμοί ενός έργου, με cache του ημερολογίου."""
 
@@ -943,6 +1129,7 @@ class Calc:
         self.mode = int(p.get("day_mode", 0))
         self.today = dt.date.today()
         self.stops = {parse_date(s.get("date")) for s in p.get("stop_days", []) if parse_date(s.get("date"))}
+        self.hol = plan_holidays(p)
         self.by_id = {t["id"]: t for t in p["tasks"]}
         self.unit_name = {u["id"]: u["name"] for u in p["units"]}
         raw = {}
@@ -974,7 +1161,7 @@ class Calc:
 
     def plan_days(self, t):
         ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
-        return count_days(ps, pe, self.mode) if ps and pe else 0
+        return (count_days(ps, pe, self.mode, self.hol) or 1) if ps and pe else 0
 
     def qty_done(self, t, upto=None):
         L = self.logs.get(t["id"])
@@ -3489,6 +3676,9 @@ def msp_parse_xml(path):
              "pct": int(float(g(t, "PercentComplete") or 0)),
              "act_start": _msp_dt(g(t, "ActualStart")), "act_finish": _msp_dt(g(t, "ActualFinish")),
              "preds": [g(pl, "PredecessorUID") for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
+             "links": [[g(pl, "PredecessorUID"), {"0": "FF", "1": "FS", "2": "SF", "3": "SS"}.get(g(pl, "Type") or "1", "FS"),
+                        round(float(g(pl, "LinkLag") or 0) / 10.0 / mpd, 1)]
+                       for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
              "parents": [s[1] for s in stack], "notes": g(t, "Notes"),
              "critical": g(t, "Critical") == "1", "res": t_res.get(uid, []), "bl_start": None, "bl_finish": None}
         for bl in t.findall(ns + "Baseline"):
@@ -3701,7 +3891,7 @@ def msp_read_cached(path, cb=None):
     key = hashlib.sha1(ap.encode("utf-8")).hexdigest()[:16]
     cdir = os.path.join(local_dir(), "msp_cache")
     cf = os.path.join(cdir, key + ".json")
-    sig = [int(st.st_mtime), st.st_size, 2]
+    sig = [int(st.st_mtime), st.st_size, 3]
     try:
         with open(cf, "r", encoding="utf-8") as fh:
             d = json.load(fh)
@@ -3903,6 +4093,8 @@ def msp_apply(p, s, opts, library=()):
     mode = int(p.get("day_mode", 0))
     names, keyof = msp_unit_names(s, leaves)
     names.update(opts.get("unit_names") or {})
+    names = {k: PATH_SEP.join(nice_name(" ".join(y.split())) for y in v.split("›") if y.strip()) or v
+             for k, v in names.items()}
     one = opts.get("units") == "one"
     unit_by_name = {u["name"]: u["id"] for u in p["units"]}
     if not upd:
@@ -3926,7 +4118,7 @@ def msp_apply(p, s, opts, library=()):
         t = existing.get(L["uid"])
         uname = one_name or names.get(keyof[L["uid"]], "Γενικά")
         if t is None:
-            t = {"id": new_id(), "msp_uid": L["uid"], "name": L["name"], "weight": weights[L["uid"]],
+            t = {"id": new_id(), "msp_uid": L["uid"], "name": nice_name(L["name"]), "weight": weights[L["uid"]],
                  "unit": unit_id(uname)}
             lib = msp_lib_match(L["name"], library)
             if lib:
@@ -3939,8 +4131,10 @@ def msp_apply(p, s, opts, library=()):
         else:
             if t.get("plan_start") != ps.isoformat() or t.get("plan_end") != pe.isoformat():
                 moved += 1
-            t["name"] = L["name"]
+            if nice_name(L["name"]) != nice_name(t.get("msp_name", L["name"])):   # άλλαξε στο MS Project
+                t["name"] = nice_name(L["name"])
             updated += 1
+        t["msp_name"] = L["name"]
         t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
         t["wbs"] = L.get("wbs", "")
         if opts.get("progress", True) and L["pct"] > 0 and not t.get("start"):
@@ -3957,12 +4151,17 @@ def msp_apply(p, s, opts, library=()):
         for a in L["parents"]:
             leaf_of.setdefault(a, []).append(L["uid"])
     for L in leaves:
-        deps = []
+        deps, links = [], {}
+        lk = {u: (ty, lag) for u, ty, lag in L.get("links") or []}
         for u in L["preds"]:
             for v in ([u] if u in by_uid else leaf_of.get(u, []) if by.get(u, {}).get("summary") else []):
                 if v in by_uid and by_uid[v]["id"] not in deps and v != L["uid"]:
                     deps.append(by_uid[v]["id"])
+                    ty, lag = lk.get(u, ("FS", 0))
+                    if ty != "FS" or lag:
+                        links[by_uid[v]["id"]] = {"t": ty, "lag": int(round(lag))}
         by_uid[L["uid"]]["deps"] = deps
+        by_uid[L["uid"]]["links"] = links
     order = {L["uid"]: i for i, L in enumerate(leaves)}
     p["tasks"].sort(key=lambda t: (0, order[t["msp_uid"]]) if t.get("msp_uid") in order else (1, 0))
     known = {L["uid"] for L in msp_leaves(s, True)}
@@ -3973,6 +4172,9 @@ def msp_apply(p, s, opts, library=()):
     if not p["units"]:
         p["units"] = [{"id": new_id(), "name": "Γενικά"}]
     hol = [d for d, _n in s.get("holidays", [])]
+    p["auto_sched"] = True
+    if not upd:
+        p["auto_weight"] = opts.get("weights", "dur") == "dur"
     p["schedule"] = {"title": s.get("title", ""), "start": (s.get("start") or min(L["start"] for L in leaves)).isoformat(),
                      "finish": (s.get("finish") or max(L["finish"] for L in leaves)).isoformat(),
                      "status": s["status"].isoformat() if s.get("status") else "",
@@ -3998,8 +4200,13 @@ def sched_info(p, c=None):
     fc = pe
     if done:
         fc = max(parse_date(t["end"]) for t in p["tasks"])
-    elif delay:
-        fc = add_work_days(next_work(pe + dt.timedelta(days=1), c.mode), delay, c.mode)
+    else:
+        fs = forecast(p, c.today)
+        if fs:
+            fc = max(max(b for _a, b in fs.values()), pe)
+            delay = max(delay, count_days(pe + dt.timedelta(days=1), fc, c.mode, c.hol) if fc > pe else 0)
+        elif delay:
+            fc = add_work_days(next_work(pe + dt.timedelta(days=1), c.mode), delay, c.mode)
     today = c.today
     left = count_days(today, pe, c.mode) if today <= pe else -count_days(pe + dt.timedelta(days=1), today, c.mode)
     return {"start": ps, "finish": pe, "forecast": fc, "delay": delay, "left": left, "done": bool(done),
@@ -4265,6 +4472,9 @@ class TaskDialog(QDialog):
         f.addRow("Εργασία:", self.cb_name)
         self.ed_cat = QLineEdit(t.get("category", "")); f.addRow("Κατηγορία:", self.ed_cat)
         self.sp_w = QSpinBox(); self.sp_w.setRange(1, 10); self.sp_w.setValue(wgt(t) if t else 5)
+        self._w0 = self.sp_w.value()
+        if p.get("auto_weight"):
+            self.sp_w.setToolTip("Η βαρύτητα βγαίνει αυτόματα από τη διάρκεια. Αν την αλλάξετε, μένει όπως τη βάλατε.")
         self.sp_w.setToolTip("1 = μικρή σημασία … 10 = πολύ μεγάλη σημασία στο σύνολο")
         f.addRow("Βαρύτητα (1–10):", self.sp_w)
         self.chk_s = QCheckBox("Ξεκίνησε στις:"); self.de_s = make_date_edit(t.get("start"))
@@ -4316,6 +4526,30 @@ class TaskDialog(QDialog):
         dl.addWidget(self.chk_all_units)
         self.lst_deps = QListWidget(); dl.addWidget(self.lst_deps)
         self._deps = set(t.get("deps", []))
+        self._links = copy.deepcopy(t.get("links") or {})
+        lr = QHBoxLayout()
+        self.lbl_link = QLabel("🔗 Σύνδεση με την επιλεγμένη:")
+        self.cb_link = QComboBox()
+        for k, v in LINK_TYPES.items():
+            self.cb_link.addItem(v, k)
+        self.cb_link.setToolTip("Τέλος → Έναρξη: ξεκινά όταν τελειώσει η άλλη (το συνηθισμένο)\n"
+                                "Έναρξη → Έναρξη: ξεκινά μαζί (ή λίγες ημέρες μετά) την έναρξη της άλλης\n"
+                                "Τέλος → Τέλος: τελειώνει μαζί με την άλλη\n"
+                                "Έναρξη → Τέλος: τελειώνει όταν ξεκινά η άλλη")
+        self.sp_lag = QSpinBox(); self.sp_lag.setRange(-60, 365); self.sp_lag.setSuffix(" εργάσιμες")
+        self.sp_lag.setPrefix("+ ")
+        self.sp_lag.setToolTip("Καθυστέρηση (ή επικάλυψη με αρνητικό) σε εργάσιμες ημέρες")
+        lr.addWidget(self.lbl_link); lr.addWidget(self.cb_link, 1); lr.addWidget(self.sp_lag)
+        dl.addLayout(lr)
+        self.lbl_auto = WrapLabel("📅 Οι ημερομηνίες προγράμματος υπολογίζονται αυτόματα από τις συνδέσεις "
+                                  "(μπορείτε να το κλείσετε από ⚙ Στοιχεία έργου).") if p.get("auto_sched") else None
+        if self.lbl_auto:
+            self.lbl_auto.setStyleSheet(f"color:{T['muted']};")
+            dl.addWidget(self.lbl_auto)
+        self.lst_deps.currentItemChanged.connect(self._link_load)
+        self.cb_link.currentIndexChanged.connect(self._link_store)
+        self.sp_lag.valueChanged.connect(self._link_store)
+        self._link_load()
         self.chk_all_units.toggled.connect(self._fill_deps)
         self.cb_unit.currentIndexChanged.connect(self._fill_deps)
         tabs.addTab(dw, "Εξαρτήσεις")
@@ -4388,7 +4622,8 @@ class TaskDialog(QDialog):
                 continue
             if not self.chk_all_units.isChecked() and t.get("unit") != uid and t["id"] not in self._deps:
                 continue
-            it = QListWidgetItem(f"{self.calc.unit_of(t)} · {t['name']}   [{STATUS_LABEL[task_status(t)]}]")
+            it = QListWidgetItem(f"{self.calc.unit_of(t)} · {t['name']}   [{STATUS_LABEL[task_status(t)]}]" +
+                                 (self._link_txt(t["id"]) if t["id"] in self._links else ""))
             it.setData(Qt.ItemDataRole.UserRole, t["id"])
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if t["id"] in self._deps else Qt.CheckState.Unchecked)
@@ -4397,6 +4632,39 @@ class TaskDialog(QDialog):
     def _sel_deps(self):
         self._fill_deps()
         return [i for i in self._deps if i in self.calc.by_id]
+
+    def _link_txt(self, i):
+        x = self._links.get(i) or {}
+        ty, lag = x.get("t", "FS"), int(x.get("lag", 0) or 0)
+        return f"   🔗 {LINK_TYPES.get(ty, ty)}" + (f" {lag:+d} ημ." if lag else "")
+
+    def _link_load(self, *_):
+        it = self.lst_deps.currentItem()
+        on = it is not None
+        for w in (self.cb_link, self.sp_lag):
+            w.setEnabled(on)
+            w.blockSignals(True)
+        x = self._links.get(it.data(Qt.ItemDataRole.UserRole)) if on else None
+        x = x or {}
+        self.cb_link.setCurrentIndex(max(0, self.cb_link.findData(x.get("t", "FS"))))
+        self.sp_lag.setValue(int(x.get("lag", 0) or 0))
+        for w in (self.cb_link, self.sp_lag):
+            w.blockSignals(False)
+
+    def _link_store(self, *_):
+        it = self.lst_deps.currentItem()
+        if it is None:
+            return
+        i = it.data(Qt.ItemDataRole.UserRole)
+        ty, lag = self.cb_link.currentData(), self.sp_lag.value()
+        if ty == "FS" and not lag:
+            self._links.pop(i, None)
+        else:
+            self._links[i] = {"t": ty, "lag": lag}
+        if it.checkState() != Qt.CheckState.Checked:
+            it.setCheckState(Qt.CheckState.Checked)
+        base = it.text().split("   🔗")[0]
+        it.setText(base + (self._link_txt(i) if i in self._links else ""))
 
     # checklist
     def _add_chk(self, text, done=False):
@@ -4575,6 +4843,9 @@ class TaskDialog(QDialog):
         else:
             t["plan_start"] = t["plan_end"] = ""
         t["deps"] = self._sel_deps()
+        t["links"] = {i: v for i, v in self._links.items() if i in t["deps"]}
+        if self.sp_w.value() != self._w0:
+            t["w_manual"] = True
         t["checklist"] = self._checklist()
         t["photos"] = self.photos
         t["notes"] = self.ed_notes.toPlainText()
@@ -4617,6 +4888,12 @@ class ProjectDialog(QDialog):
         self.cb_mode = QComboBox(); self.cb_mode.addItems(DAY_MODES)
         self.cb_mode.setCurrentIndex(int(p.get("day_mode", 0)))
         form.addRow("Μέτρηση ημερών:", self.cb_mode)
+        self.ck_auto = QCheckBox("📅 Αυτόματες ημερομηνίες από τις συνδέσεις (όπως στο MS Project)")
+        self.ck_auto.setChecked(bool(p.get("auto_sched")))
+        self.ck_autow = QCheckBox("⚖ Αυτόματη βαρύτητα από τη διάρκεια")
+        self.ck_autow.setChecked(bool(p.get("auto_weight")))
+        form.addRow("Χρονοδιάγραμμα:", self.ck_auto)
+        form.addRow("", self.ck_autow)
         self.sp_rain = QDoubleSpinBox(); self.sp_rain.setRange(0, 500); self.sp_rain.setSuffix(" mm")
         self.sp_rain.setValue(float(p.get("rain_mm", 10)))
         self.sp_frost = QDoubleSpinBox(); self.sp_frost.setRange(-40, 20); self.sp_frost.setSuffix(" °C")
@@ -4730,6 +5007,8 @@ class ProjectDialog(QDialog):
         for k, e in self.ed.items():
             self.p[k] = " ".join(e.text().split())
         self.p["day_mode"] = self.cb_mode.currentIndex()
+        self.p["auto_sched"] = self.ck_auto.isChecked()
+        self.p["auto_weight"] = self.ck_autow.isChecked()
         self.p["lat"] = self.ed_lat.text().strip().replace(",", ".")
         self.p["lon"] = self.ed_lon.text().strip().replace(",", ".")
         self.p["rain_mm"] = self.sp_rain.value()
@@ -7139,6 +7418,162 @@ class BreakdownView(QWidget):
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
 
+class TaskTree(QTreeWidget):
+    """Πίνακας εργασιών: σύρετε μια εργασία πάνω/κάτω (ή σε άλλη ομάδα) για να αλλάξει η σειρά."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+
+    @staticmethod
+    def _key(it):
+        return str(it.data(0, Qt.ItemDataRole.UserRole) or "") if it is not None else ""
+
+    def _task_item(self, it):
+        while it is not None and not self._key(it).startswith("t:"):
+            if self._key(it).startswith("g:"):
+                return it
+            it = it.parent()
+        return it
+
+    def startDrag(self, actions):
+        if not self._key(self.currentItem()).startswith("t:") or self.win.readonly:
+            return
+        super().startDrag(actions)
+
+    def dragMoveEvent(self, e):
+        super().dragMoveEvent(e)
+        tgt = self._task_item(self.itemAt(e.position().toPoint()))
+        if e.source() is self and tgt is not None and tgt is not self.currentItem():
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dropEvent(self, e):
+        src = self.currentItem()
+        tgt_raw = self.itemAt(e.position().toPoint())
+        tgt = self._task_item(tgt_raw)
+        pos = self.dropIndicatorPosition()
+        e.setDropAction(Qt.DropAction.IgnoreAction)
+        e.ignore()                              # τη μετακίνηση την κάνει το πρόγραμμα, μετά ξαναχτίζεται ο πίνακας
+        if src is None or tgt is None or tgt is src:
+            return
+        below = pos == QAbstractItemView.DropIndicatorPosition.BelowItem or (
+            tgt_raw is not tgt and pos != QAbstractItemView.DropIndicatorPosition.AboveItem)
+        QTimer.singleShot(0, lambda: self.win._drop_task(self._key(src)[2:], self._key(tgt), below))
+
+
+class TaskOrderDialog(QDialog):
+    """🔢 Σειρά εργασιών ενός θεμελίου (π.χ. Τοπογράφος → Εκσκαφή → Εξυγίανση → Δοκιμές → Οπλισμός…),
+    προαιρετικά σύνδεση στη σειρά και ίδια σειρά σε όλα τα θεμέλια."""
+
+    def __init__(self, win, unit_id=None):
+        super().__init__(win)
+        self.win, self.p = win, win.project
+        self.setWindowTitle("🔢 Σειρά εργασιών")
+        self.resize(640, 600)
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel("Βάλτε τις εργασίες με τη σειρά που γίνονται στο εργοτάξιο. Σύρετε με το ποντίκι "
+                                "ή χρησιμοποιήστε τα ▲ ▼."))
+        f = QFormLayout()
+        self.cb_u = QComboBox()
+        for u in self.p["units"]:
+            if any(t.get("unit") == u["id"] for t in self.p["tasks"]):
+                self.cb_u.addItem(u["name"], u["id"])
+        if unit_id is not None and self.cb_u.findData(unit_id) >= 0:
+            self.cb_u.setCurrentIndex(self.cb_u.findData(unit_id))
+        f.addRow("Θεμέλιο / ζώνη:", self.cb_u)
+        lay.addLayout(f)
+        h = QHBoxLayout()
+        self.lst = QListWidget()
+        self.lst.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.lst.setDefaultDropAction(Qt.DropAction.MoveAction)
+        h.addWidget(self.lst, 1)
+        v = QVBoxLayout()
+        for txt, d in (("▲", -1), ("▼", 1)):
+            b = QPushButton(txt); b.setFixedWidth(44); b.clicked.connect(lambda _=False, d=d: self._mv(d)); v.addWidget(b)
+        v.addStretch()
+        h.addLayout(v)
+        lay.addLayout(h, 1)
+        self.ck_chain = QCheckBox("🔗 Σύνδεση στη σειρά: η καθεμία ξεκινά όταν τελειώσει η προηγούμενη")
+        self.ck_chain.setToolTip("Οι ημερομηνίες προγράμματος ξαναϋπολογίζονται αυτόματα.\n"
+                                 "Συνδέσεις με εργασίες άλλων θεμελίων μένουν όπως είναι.")
+        self.ck_all = QCheckBox("Ίδια σειρά και σε όλα τα άλλα θεμέλια που έχουν τις ίδιες εργασίες")
+        lay.addWidget(self.ck_chain)
+        lay.addWidget(self.ck_all)
+        bb = ok_cancel(self, "Εφαρμογή")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.cb_u.currentIndexChanged.connect(self._fill)
+        self._fill()
+
+    def _tasks(self, uid):
+        return [t for t in self.p["tasks"] if t.get("unit") == uid]
+
+    def _fill(self, *_):
+        self.lst.clear()
+        ts = self._tasks(self.cb_u.currentData())
+        ids = {t["id"] for t in ts}
+        for i, t in enumerate(ts):
+            it = QListWidgetItem(f"{t['name']}")
+            it.setData(Qt.ItemDataRole.UserRole, t["id"])
+            self.lst.addItem(it)
+        has = any(i in ids for t in ts for i in t.get("deps", []))
+        self.ck_chain.setChecked(not has)
+
+    def _mv(self, d):
+        r = self.lst.currentRow()
+        if r < 0 or not (0 <= r + d < self.lst.count()):
+            return
+        it = self.lst.takeItem(r)
+        self.lst.insertItem(r + d, it)
+        self.lst.setCurrentRow(r + d)
+
+    def order(self):
+        return [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())]
+
+
+def apply_task_order(p, uid, order_ids, chain=False, all_units=False):
+    """Νέα σειρά εργασιών σε ένα θεμέλιο (και προαιρετικά σε όσα έχουν τις ίδιες εργασίες)."""
+    by = {t["id"]: t for t in p["tasks"]}
+    names = [_noacc(by[i]["name"]) for i in order_ids if i in by]
+    units = [uid] + ([u["id"] for u in p["units"] if u["id"] != uid] if all_units else [])
+    n = 0
+    for u in units:
+        ts = [t for t in p["tasks"] if t.get("unit") == u]
+        if not ts:
+            continue
+        if u == uid:
+            new = [by[i] for i in order_ids if i in by and by[i].get("unit") == u]
+            new += [t for t in ts if t not in new]
+        else:
+            if not any(_noacc(t["name"]) in names for t in ts):
+                continue
+            rank = {nm: k for k, nm in enumerate(names)}
+            new = sorted(ts, key=lambda t: (rank.get(_noacc(t["name"]), len(names)), ts.index(t)))
+        slots = [k for k, t in enumerate(p["tasks"]) if t.get("unit") == u]
+        for k, t in zip(slots, new):
+            p["tasks"][k] = t
+        if chain:
+            ids = {t["id"] for t in new}
+            for k, t in enumerate(new):
+                deps = [i for i in t.get("deps", []) if i not in ids]
+                lk = {i: v for i, v in (t.get("links") or {}).items() if i in deps}
+                if k:
+                    prev = new[k - 1]["id"]
+                    deps.append(prev)
+                    if prev in (t.get("links") or {}):
+                        lk[prev] = t["links"][prev]
+                t["deps"], t["links"] = deps, lk
+        n += 1
+    return n
+
+
 class PartsPanel(BreakdownView):
     def __init__(self, win):
         super().__init__(win, compact=True)
@@ -8352,7 +8787,7 @@ HELP_HTML = f"""
 #  11. ΚΥΡΙΟ ΠΑΡΑΘΥΡΟ
 # ════════════════════════════════════════════════════════════════════
 COLS = ["#", "Θεμέλιο", "Εργασία", "Βαρ.", "Ποσότητα", "Έναρξη", "Λήξη", "Ημέρες", "Προγρ.", "Πρόοδος",
-        "Συμβολή", "Κατάσταση", "✓", "📷"]
+        "Συμβολή", "Κατάσταση", "✓", "📷", "Πρόγραμμα", "Πρόβλεψη"]
 
 
 class Canvas(FigureCanvas):
@@ -8565,13 +9000,15 @@ class MainWindow(QMainWindow):
         self._btn(hb, "↺ Επαναφορά", self.reset_task, "Σβήνει έναρξη/λήξη/πρόοδο")
         self._btn(hb, "▲", lambda: self.move_task(-1))
         self._btn(hb, "▼", lambda: self.move_task(1))
+        self._btn(hb, "🔢 Σειρά", self.order_tasks, "Σειρά εργασιών του θεμελίου (π.χ. Τοπογράφος → Εκσκαφή → Εξυγίανση…) "
+                  "με σύνδεση στη σειρά. Ή σύρετε μια εργασία με το ποντίκι μέσα στον πίνακα.")
         self._btn(hb, "🗑 Διαγραφή", self.delete_task)
         hb.addStretch()
         self._btn(hb, "⊞", lambda: self._tasks_expand(True), "Άνοιγμα όλης της ανάλυσης (όλα τα επίπεδα)", edit=False)
         self._btn(hb, "⊟", lambda: self._tasks_expand(False), "Κλείσιμο της ανάλυσης", edit=False)
         l1.addLayout(hb)
         # 🧩 Πίνακας εργασιών σε μορφή δέντρου: ▸ ανοίγει την ανάλυση της εργασίας σε επίπεδα (όπως στην αναφορά PDF)
-        self.table = QTreeWidget()
+        self.table = TaskTree(self)
         self.table.setColumnCount(len(COLS))
         self.table.setHeaderLabels(COLS)
         self.table.setTreePosition(2)
@@ -8594,12 +9031,20 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setWordWrap(False)
         hh.sectionHandleDoubleClicked.connect(self.table.resizeColumnToContents)
+        hh.setSectionsClickable(True)
+        hh.setSortIndicatorShown(True)
+        hh.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        hh.sectionClicked.connect(lambda c: QTimer.singleShot(0, lambda: self._sort_cycle(c)))
+        self.table._sort = None
         hh.setToolTip("Διπλό κλικ στο διαχωριστικό: αυτόματο πλάτος · δεξί κλικ: εμφάνιση/απόκρυψη στηλών")
         hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         hh.customContextMenuRequested.connect(self._cols_menu)
         self._cols_fit_key = None
         self._tbl_hook = _ResizeHook(self.table, self._fit_task_cols)
         self.table.itemDoubleClicked.connect(self._task_dbl)
+        self.table.itemChanged.connect(self._task_item_edited)
+        self.table.itemDelegate().closeEditor.connect(lambda *_: QTimer.singleShot(0, self._task_edit_closed))
+        self._editing = None
         from PyQt6.QtWidgets import QSplitter
         self.parts = PartsPanel(self)
         sp1 = self.sp_tasks = QSplitter(Qt.Orientation.Horizontal)
@@ -8737,15 +9182,16 @@ class MainWindow(QMainWindow):
         self._btn(hl, "↺ Προεπιλογές", self.lib_reset)
         hl.addStretch()
         l6.addLayout(hl)
-        self.lib_table = QTableWidget(0, 7)
-        self.lib_table.setHorizontalHeaderLabels(["Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσ./θεμέλιο",
-                                                  "Διάρκεια", "Λίστα ελέγχου"])
-        self.lib_table.verticalHeader().setVisible(False)
-        self.lib_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.lib_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.lib_table = QTreeWidget()
+        self.lib_table.setColumnCount(7)
+        self.lib_table.setHeaderLabels(["Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσ./θεμέλιο",
+                                        "Διάρκεια", "Λίστα ελέγχου"])
+        self.lib_table.setRootIsDecorated(False)
+        self.lib_table.setAlternatingRowColors(True)
         self.lib_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.lib_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.lib_table.doubleClicked.connect(lambda *_: self.lib_edit())
+        self.lib_table.itemDoubleClicked.connect(lambda *_: self.lib_edit())
+        tree_excel(self.lib_table, rebuild=lambda: self._fill_library(), stretch=True)
         l6.addWidget(self.lib_table, 1)
         self.tabs.addTab(w6, "📚 Βιβλιοθήκη εργασιών")
         self.viewer = MspViewer(self)
@@ -8811,6 +9257,19 @@ class MainWindow(QMainWindow):
         if self.readonly:
             return
         prev = self._last_state
+        try:
+            mv = reschedule(self.project)          # 📅 οι συνδέσεις μετακινούν αυτόματα τις επόμενες εργασίες
+            aw = auto_weights(self.project)
+            if mv or aw:
+                self.statusBar().showMessage(
+                    "📅 Αυτόματα: " + ", ".join(x for x in (
+                        f"{len(mv)} εργασ{'ία' if len(mv) == 1 else 'ίες'} μετακινήθηκ{'ε' if len(mv) == 1 else 'αν'} "
+                        f"(λόγω συνδέσεων)" if mv else "",
+                        f"βαρύτητα σε {len(aw)}" if aw else "") if x), 8000)
+                if mv and hasattr(self, "row_tasks"):
+                    QTimer.singleShot(0, self.refresh)
+        except Exception:
+            pass
         try:
             self.store.save()
         except Exception as ex:
@@ -8976,9 +9435,40 @@ class MainWindow(QMainWindow):
         need = min(tb.sizeHintForColumn(2) + 24, 460)
         tb.setColumnWidth(2, max(260, need, free))
 
+    def _sort_tasks(self, col, order=None):
+        tb, hh = self.table, self.table.header()
+        if col is None or col < 0:
+            tb._sort = None
+            hh.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+            self.refresh()
+            self.statusBar().showMessage("↩ Σειρά εργασιών όπως στο εργοτάξιο", 4000)
+            return
+        tb._sort = (col, order)
+        hh.setSortIndicator(col, order)
+        self.refresh()
+        self.statusBar().showMessage(f"{'🔼 Α→Ω' if order == Qt.SortOrder.AscendingOrder else '🔽 Ω→Α'} «{COLS[col]}» "
+                                     "· 3ο κλικ: πίσω στη σειρά του εργοταξίου", 5000)
+
+    def _sort_cycle(self, col):
+        cur = self.table._sort
+        if not cur or cur[0] != col:
+            self._sort_tasks(col, Qt.SortOrder.AscendingOrder)
+        elif cur[1] == Qt.SortOrder.AscendingOrder:
+            self._sort_tasks(col, Qt.SortOrder.DescendingOrder)
+        else:
+            self._sort_tasks(-1)
+
     def _cols_menu(self, pos):
         hidden = getattr(self, "_hidden_cols", set())
         m = QMenu(self)
+        col = self.table.header().logicalIndexAt(pos)
+        if col >= 0:
+            m.addAction(f"🔼 Α → Ω  ({COLS[col]})", lambda: self._sort_tasks(col, Qt.SortOrder.AscendingOrder))
+            m.addAction(f"🔽 Ω → Α  ({COLS[col]})", lambda: self._sort_tasks(col, Qt.SortOrder.DescendingOrder))
+        m.addAction("↩ Σειρά εργοταξίου", lambda: self._sort_tasks(-1))
+        m.addSeparator()
+        if col >= 0:
+            m.addAction("↔ Αυτόματο πλάτος στήλης", lambda: self.table.resizeColumnToContents(col))
         m.addAction("↔ Αυτόματο πλάτος σε όλες", lambda: (setattr(self, "_cols_fit_key", None), self._fit_task_cols()))
         m.addSeparator()
         for k, name in enumerate(COLS):
@@ -9008,7 +9498,7 @@ class MainWindow(QMainWindow):
         nodes = {(): row}
         for key, under in path_tree(ps):
             par = nodes.get(key[:-1], row)
-            it = QTreeWidgetItem(par)
+            it = SortItem(par)
             nodes[key] = it
             it.setData(0, Qt.ItemDataRole.UserRole, "p:" + t["id"] + ":" + "\u241f".join(key))
             tw = sum(max(0.1, float(x.get("weight", 1) or 1)) for x in under) or 1
@@ -9030,6 +9520,9 @@ class MainWindow(QMainWindow):
             it.setText(11, STATUS_LABEL[st] if one else f"✔ {dn}/{len(under)}")
             it.setForeground(11, QBrush(QColor(STATUS_COLOR[st])))
             it.setData(9, Qt.ItemDataRole.UserRole + 1, (int(round(pc)), STATUS_COLOR[st]))
+            it.setData(9, SORT_ROLE, pc)
+            it.setData(5, SORT_ROLE, min(ss).isoformat() if ss else "9")
+            it.setData(6, SORT_ROLE, max(ee).isoformat() if ee else "9")
             for col in (5, 6, 7, 11):
                 it.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
             mut = QBrush(QColor(T["muted"]))
@@ -9059,6 +9552,60 @@ class MainWindow(QMainWindow):
             self.table.setItemWidget(it, 9, pb)
         for i in range(it.childCount()):
             self._bar(it.child(i))
+
+    def _task_item_edited(self, it, col):
+        ed = self._editing
+        if not ed or ed[2] is not it or ed[1] != col:
+            return
+        self._editing = None
+        t = ed[0]
+        txt = it.text(col).strip()
+        if col == 2:
+            if txt:
+                t["name"] = nice_name(txt)
+        elif col == 3:
+            try:
+                t["weight"] = max(0, int(float(txt.replace(",", "."))))
+                t["w_manual"] = True
+            except ValueError:
+                pass
+        elif col == 8:
+            try:
+                n = max(1, int(float(txt.replace(",", "."))))
+                c = self.calc
+                ps = parse_date(t.get("plan_start")) or next_work(dt.date.today(), c.mode, c.hol)
+                t["plan_start"] = ps.isoformat()
+                t["plan_end"] = add_work_days(ps, n, c.mode, c.hol).isoformat()
+            except ValueError:
+                pass
+        self._save()
+        QTimer.singleShot(0, lambda: self.refresh(t))
+
+    def _task_edit_closed(self):
+        if self._editing:                    # Esc: τίποτα δεν άλλαξε
+            t = self._editing[0]
+            self._editing = None
+            self.refresh(t)
+
+    def _rename_group(self, key):
+        old = key[-1]
+        new, ok = QInputDialog.getText(self, "Μετονομασία ομάδας",
+                                       f"Νέο όνομα για «{old}»\n(αλλάζει σε όλα τα θεμέλια που ανήκουν εδώ):", text=old)
+        new = nice_name(" ".join((new or "").split()))
+        if not ok or not new or new == old:
+            return
+        n = 0
+        for u in self.project["units"]:
+            lv = [" ".join(y.split()) for y in u["name"].split("›") if y.strip()]
+            if lv[:len(key)] == list(key):
+                lv[len(key) - 1] = new
+                u["name"] = PATH_SEP.join(lv)
+                n += 1
+        if n:
+            self._save()
+            self._fill_units(self.cur_unit())
+            self.refresh()
+            self.statusBar().showMessage(f"✏️ «{old}» → «{new}» ({n} θεμέλι{'ο' if n == 1 else 'α'})", 6000)
 
     def _task_row(self):
         it = self.table.currentItem()
@@ -9119,8 +9666,22 @@ class MainWindow(QMainWindow):
         self._fit_task_cols()
 
     def _task_dbl(self, it, col):
-        if str(it.data(0, Qt.ItemDataRole.UserRole) or "").startswith("t:"):
+        key = str(it.data(0, Qt.ItemDataRole.UserRole) or "")
+        if key.startswith("t:"):
+            t = self.selected_task(quiet=True)
+            if t and col in (2, 3, 8) and not self.readonly:
+                # ✏️ γρήγορη αλλαγή στη θέση της: όνομα, βαρύτητα, προγραμματισμένες ημέρες
+                raw = {2: t["name"], 3: str(wgt(t)), 8: str(self.calc.plan_days(t) or "")}[col]
+                self.table.blockSignals(True)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
+                it.setText(col, raw)
+                self.table.blockSignals(False)
+                self._editing = (t, col, it)
+                self.table.editItem(it, col)
+                return
             self.edit_task()
+        elif key.startswith("g:") and col == 2 and not self.readonly:
+            self._rename_group(key[2:].split("\u241f"))
         elif it.childCount():
             it.setExpanded(not it.isExpanded())
         else:
@@ -9162,6 +9723,7 @@ class MainWindow(QMainWindow):
                               (f"  ·  📅 Χρονοδιάγραμμα {si['start']:%d/%m/%Y} – {si['finish']:%d/%m/%Y}" +
                                (f" (εκτίμηση {si['forecast']:%d/%m/%Y})" if si["delay"] else "") if si else ""))
         self.row_tasks = tasks
+        fcast = forecast(p)
         multi = len(p["units"]) > 1
         self.table.setColumnHidden(1, True)          # το θεμέλιο φαίνεται ως ομάδα (βελάκι) πάνω από τις εργασίες
         self.table.setUpdatesEnabled(False)
@@ -9174,19 +9736,19 @@ class MainWindow(QMainWindow):
         def gparent(t):
             if not multi:
                 return self.table
-            gp = tuple(parse_path(c.unit_of(t))) or ("—",)
+            gp = tuple(" ".join(y.split()) for y in c.unit_of(t).split("›") if y.strip()) or ("—",)
             par = self.table
             for i in range(1, len(gp) + 1):
                 k = gp[:i]
                 if k not in gnodes:
-                    g = QTreeWidgetItem(par)
+                    g = SortItem(par)
                     g.setData(0, Qt.ItemDataRole.UserRole, "g:" + "\u241f".join(k))
                     gnodes[k] = g
                 gtasks.setdefault(k, []).append(t)
                 par = gnodes[k]
             return par
         for r, t in enumerate(tasks):
-            row = QTreeWidgetItem(gparent(t))
+            row = SortItem(gparent(t))
             self._titems.append(row)
             row.setData(0, Qt.ItemDataRole.UserRole, "t:" + t["id"])
             if select_task is not None and t is select_task:
@@ -9203,6 +9765,11 @@ class MainWindow(QMainWindow):
                     str(pdays) if pdays else "—", None, f"{c.contribution(t, tasks):.1f}%", STATUS_LABEL[st],
                     f"{sum(1 for x in chk if x.get('done'))}/{len(chk)}" if chk else "",
                     str(len(t.get("photos", []))) if t.get("photos") else ""]
+            pps, ppe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+            vals.append(f"{pps:%d/%m} – {ppe:%d/%m/%y}" if pps and ppe else "—")
+            f_ = fcast.get(t["id"])
+            late = (count_days(ppe + dt.timedelta(days=1), f_[1], c.mode, c.hol) if f_ and ppe and f_[1] > ppe else 0)
+            vals.append((f"{f_[1]:%d/%m/%y}" + (f"  +{late}" if late else "")) if f_ else "—")
             for col, val in enumerate(vals):
                 if col == 9:
                     row.setData(9, Qt.ItemDataRole.UserRole + 1, (c.progress(t), STATUS_COLOR[st]))
@@ -9220,13 +9787,30 @@ class MainWindow(QMainWindow):
                     fo = row.font(col); fo.setBold(True); row.setFont(col, fo)
                     pend = c.unfinished_deps(t)
                     if pend and st == "todo":
-                        row.setToolTip(col, "Περιμένει: " + ", ".join(x["name"] for x in pend))
-                        row.setForeground(col, QBrush(QColor(T["wait"])))
+                        row.setToolTip(col, "⏳ Περιμένει: " + ", ".join(x["name"] for x in pend))
+                        row.setText(col, "⏳ " + val)
                     elif pend and st != "todo":
                         row.setText(col, "⚠ " + val)
                         row.setToolTip(col, "Ξεκίνησε πριν ολοκληρωθούν: " + ", ".join(x["name"] for x in pend))
                 if col == 12 and chk and checklist_open(t):
                     row.setForeground(col, QBrush(QColor("#e67e22")))
+                if col == 14:
+                    lk = task_links(t)
+                    row.setToolTip(col, ("Μετά από:\n" + "\n".join(
+                        f"• {c.by_id[i]['name']}  ({LINK_TYPES[ty]}{f', {lag:+d} ημ.' if lag else ''})"
+                        for i, ty, lag in lk if i in c.by_id)) if lk else "Χωρίς συνδέσεις")
+                    if lk and any(ty != "FS" or lag for _i, ty, lag in lk):
+                        row.setText(col, "🔗 " + val)
+                if col == 15 and f_:
+                    row.setForeground(col, QBrush(QColor("#e74c3c" if late else "#27ae60")))
+                    if late:
+                        row.setToolTip(col, f"Με βάση την πρόοδο και τις συνδέσεις τελειώνει {late} εργάσιμες αργότερα "
+                                            f"από το πρόγραμμα ({ppe:%d/%m/%Y})")
+            for k_, v_ in ((0, r), (3, wgt(t)), (4, c.qty_done(t)), (5, t.get("start") or "9"), (6, t.get("end") or "9"),
+                           (7, days if t.get("start") else -1), (8, pdays), (9, c.progress(t)),
+                           (10, c.contribution(t, tasks)), (11, ["todo", "progress", "done"].index(st)),
+                           (14, t.get("plan_start") or "9"), (15, f_[1].isoformat() if f_ else "9")):
+                row.setData(k_, SORT_ROLE, v_)
             self._add_part_rows(row, t, c)
         bg = QColor(T["primary"]); bg.setAlpha(38)
         for k, g in gnodes.items():
@@ -9242,8 +9826,21 @@ class MainWindow(QMainWindow):
             g.setText(6, f"{max(ee):%d/%m/%Y}" if ee and kk["done"] == len(ts) else "—")
             g.setText(10, f"{sum(c.contribution(x, tasks) for x in ts):.1f}%")
             g.setText(11, f"✔ {kk['done']}/{len(ts)}")
+            gps = [parse_date(x.get("plan_start")) for x in ts if parse_date(x.get("plan_start"))]
+            gpe = [parse_date(x.get("plan_end")) for x in ts if parse_date(x.get("plan_end"))]
+            if gps and gpe:
+                g.setText(14, f"{min(gps):%d/%m} – {max(gpe):%d/%m/%y}")
+            gf = [fcast[x["id"]][1] for x in ts if x["id"] in fcast]
+            if gf and gpe:
+                lt = count_days(max(gpe) + dt.timedelta(days=1), max(gf), c.mode, c.hol) if max(gf) > max(gpe) else 0
+                g.setText(15, f"{max(gf):%d/%m/%y}" + (f"  +{lt}" if lt else ""))
+                g.setForeground(15, QBrush(QColor("#e74c3c" if lt else "#27ae60")))
             g.setForeground(11, QBrush(QColor(STATUS_COLOR[st])))
             g.setData(9, Qt.ItemDataRole.UserRole + 1, (int(round(c.overall(ts))), STATUS_COLOR[st]))
+            g.setData(9, SORT_ROLE, c.overall(ts))
+            g.setData(3, SORT_ROLE, Calc.total_weight(ts))
+            g.setData(5, SORT_ROLE, min(ss).isoformat() if ss else "9")
+            g.setData(14, SORT_ROLE, min(gps).isoformat() if gps else "9")
             for col in range(len(COLS)):
                 g.setBackground(col, QBrush(bg))
                 fo = g.font(col); fo.setBold(True); g.setFont(col, fo)
@@ -9279,6 +9876,8 @@ class MainWindow(QMainWindow):
                 it_ += 1
         for r in range(self.table.topLevelItemCount()):
             self._restore_exp(self.table.topLevelItem(r))
+        if self.table._sort:
+            self.table.sortItems(*self.table._sort)
         self.table.blockSignals(False)
         for r in range(self.table.topLevelItemCount()):
             self._bar(self.table.topLevelItem(r))
@@ -9632,6 +10231,55 @@ class MainWindow(QMainWindow):
         self._fill_units(self.cur_unit())
         self.refresh(n)
         self.statusBar().showMessage(f"📋 Δημιουργήθηκε η «{name}»", 6000)
+
+    def order_tasks(self):
+        if self._ro():
+            return
+        t = self.selected_task(quiet=True)
+        d = TaskOrderDialog(self, (t or {}).get("unit") or self.cur_unit())
+        if d.cb_u.count() == 0:
+            return
+        if d.exec():
+            n = apply_task_order(self.project, d.cb_u.currentData(), d.order(), d.ck_chain.isChecked(),
+                                 d.ck_all.isChecked())
+            self._save()
+            self.refresh(t)
+            self.statusBar().showMessage(f"🔢 Νέα σειρά σε {n} θεμέλι{'ο' if n == 1 else 'α'}" +
+                                         (" · συνδέθηκαν στη σειρά" if d.ck_chain.isChecked() else ""), 8000)
+
+    def _drop_task(self, tid, tkey, below):
+        p = self.project
+        t = next((x for x in p["tasks"] if x["id"] == tid), None)
+        if t is None:
+            return
+        if tkey.startswith("t:"):
+            x = next((y for y in p["tasks"] if y["id"] == tkey[2:]), None)
+            if x is None or x is t:
+                return
+            unit = x.get("unit")
+            p["tasks"].remove(t)
+            k = p["tasks"].index(x) + (1 if below else 0)
+        elif tkey.startswith("g:"):
+            key = tkey[2:].split("\u241f")
+            us = [u for u in p["units"]
+                  if [" ".join(y.split()) for y in u["name"].split("›") if y.strip()][:len(key)] == key]
+            if len(us) != 1:
+                self.statusBar().showMessage("Αφήστε την εργασία πάνω σε έναν ζυγό / θεμέλιο ή σε μια εργασία", 6000)
+                return
+            unit = us[0]["id"]
+            p["tasks"].remove(t)
+            last = [i for i, y in enumerate(p["tasks"]) if y.get("unit") == unit]
+            k = (last[-1] + 1) if last else len(p["tasks"])
+        else:
+            return
+        moved_unit = unit != t.get("unit")
+        t["unit"] = unit
+        p["tasks"].insert(k, t)
+        self._save()
+        self._fill_units(self.cur_unit())
+        self.refresh(t)
+        if moved_unit:
+            self.statusBar().showMessage(f"↪ Η «{t['name']}» μεταφέρθηκε στο «{self.calc.unit_of(t)}»", 6000)
 
     def move_task(self, d):
         if self._ro():
@@ -10346,20 +10994,43 @@ class MainWindow(QMainWindow):
     # ── βιβλιοθήκη
     def _fill_library(self, select=None):
         L = self.store.library
-        self.lib_table.setRowCount(len(L))
+        tb = self.lib_table
+        if select is None:
+            select = self._lib_row()
+            select = None if select < 0 else select
+        tb.clear()
+        first = not getattr(self, "_lib_sized", False)
         for r, x in enumerate(L):
+            row = SortItem(tb)
+            row.setData(0, Qt.ItemDataRole.UserRole, r)
             vals = [x["name"], x.get("category", ""), str(x.get("weight", 5)), x.get("uom", ""),
                     f"{float(x.get('qty', 0) or 0):g}" if x.get("qty") else "—", f"{x.get('days', 1)} ημ.",
                     f"{len(x.get('checklist', []))} σημεία" if x.get("checklist") else "—"]
             for col, v in enumerate(vals):
-                it = QTableWidgetItem(v)
+                row.setText(col, v)
                 if col >= 2:
-                    it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    row.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
                 if col == 6 and x.get("checklist"):
-                    it.setToolTip("\n".join("• " + c for c in x["checklist"]))
-                self.lib_table.setItem(r, col, it)
-        if select is not None:
-            self.lib_table.selectRow(select)
+                    row.setToolTip(col, "\n".join("• " + c for c in x["checklist"]))
+            row.setData(2, SORT_ROLE, wgt(x))
+            row.setData(4, SORT_ROLE, float(x.get("qty", 0) or 0))
+            row.setData(5, SORT_ROLE, int(x.get("days", 1) or 1))
+            row.setData(6, SORT_ROLE, len(x.get("checklist", [])))
+            if select is not None and r == select:
+                tb.setCurrentItem(row)
+        tree_resort(tb)
+        if first and L:
+            self._lib_sized = True
+            for k in range(1, 7):
+                tb.resizeColumnToContents(k)
+            tb.setColumnWidth(0, max(320, tb.sizeHintForColumn(0) + 20))
+
+    def _lib_row(self):
+        it = self.lib_table.currentItem() if hasattr(self, "lib_table") else None
+        if it is None:
+            return -1
+        r = it.data(0, Qt.ItemDataRole.UserRole)
+        return r if isinstance(r, int) and 0 <= r < len(self.store.library) else -1
 
     def _cats(self):
         return sorted({x.get("category", "") for x in self.store.library if x.get("category")})
@@ -10375,7 +11046,7 @@ class MainWindow(QMainWindow):
             self._save(); self._fill_library(len(self.store.library) - 1); self._build_add_menu()
 
     def lib_edit(self):
-        r = self.lib_table.currentRow()
+        r = self._lib_row()
         if r < 0:
             return
         d = LibraryItemDialog(self, self.store.library[r], self._cats())
@@ -10388,7 +11059,7 @@ class MainWindow(QMainWindow):
     def lib_delete(self):
         if self._ro():
             return
-        r = self.lib_table.currentRow()
+        r = self._lib_row()
         if r >= 0 and ask(self, "Διαγραφή", f"Διαγραφή της «{self.store.library[r]['name']}» από το μενού;\n"
                                              "(Δεν επηρεάζει τα έργα.)"):
             del self.store.library[r]
@@ -10397,7 +11068,7 @@ class MainWindow(QMainWindow):
     def lib_move(self, d):
         if self._ro():
             return
-        r = self.lib_table.currentRow()
+        r = self._lib_row()
         L = self.store.library
         if r < 0 or not (0 <= r + d < len(L)):
             return
