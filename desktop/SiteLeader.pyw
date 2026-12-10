@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.12.1"
+APP_VERSION = "1.12.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -6377,6 +6377,36 @@ class _RowDelegate(QStyledItemDelegate):
         return QSize(s.width(), max(s.height() + 6, fm.height() + 14, 30))
 
 
+class _TreeDelegate(QStyledItemDelegate):
+    """Δέντρα/πίνακες: άνετο ύψος γραμμής και καθαρό πεδίο επεξεργασίας που γεμίζει όλο το κελί."""
+
+    def sizeHint(self, opt, idx):
+        s = super().sizeHint(opt, idx)
+        fm = opt.fontMetrics
+        return QSize(s.width(), max(s.height() + 6, fm.height() + 12, 26))
+
+    def createEditor(self, parent, opt, idx):
+        ed = super().createEditor(parent, opt, idx)
+        if isinstance(ed, QLineEdit):
+            ed.setFrame(False)
+            ed.setStyleSheet(f"QLineEdit{{background:{T['input']};color:{T['text']};border:2px solid {T['primary']};"
+                             f"border-radius:3px;padding:0 6px;selection-background-color:{T['primary']};"
+                             "selection-color:white;}")
+            ed.setFont(opt.font)
+        return ed
+
+    def updateEditorGeometry(self, ed, opt, idx):
+        r = opt.rect
+        fm = opt.fontMetrics
+        h = max(r.height(), fm.height() + 10)
+        ed.setGeometry(r.x(), r.y() + (r.height() - h) // 2, r.width(), h)
+
+    def setEditorData(self, ed, idx):
+        super().setEditorData(ed, idx)
+        if isinstance(ed, QLineEdit):
+            QTimer.singleShot(0, ed.selectAll)
+
+
 class UiFix(QObject):
     """Προσαρμογή όλης της εφαρμογής σε μικρές/μεγάλες οθόνες και κλίμακες Windows:
     • λίστες: σωστό ύψος γραμμής, αναδίπλωση μεγάλων κειμένων αντί για οριζόντια κύλιση
@@ -6387,7 +6417,11 @@ class UiFix(QObject):
         t = ev.type()
         try:
             if t == ev.Type.Polish:
-                if isinstance(obj, QListWidget) and not obj.property("sl_fix"):
+                if isinstance(obj, (QTreeWidget, QTableWidget)) and not obj.property("sl_fix"):
+                    obj.setProperty("sl_fix", True)
+                    if type(obj.itemDelegate()) is QStyledItemDelegate:
+                        obj.setItemDelegate(_TreeDelegate(obj))
+                elif isinstance(obj, QListWidget) and not obj.property("sl_fix"):
                     obj.setProperty("sl_fix", True)
                     obj.setItemDelegate(_RowDelegate(obj))
                     if not obj.property("sl_nowrap"):
@@ -9203,6 +9237,7 @@ class MainWindow(QMainWindow):
         self._tbl_hook = _ResizeHook(self.table, self._fit_task_cols)
         self.table.itemDoubleClicked.connect(self._task_dbl)
         self.table.itemChanged.connect(self._task_item_edited)
+        self.table.setItemDelegate(_TreeDelegate(self.table))
         self.table.itemDelegate().closeEditor.connect(lambda *_: QTimer.singleShot(0, self._task_edit_closed))
         self._editing = None
         from PyQt6.QtWidgets import QSplitter
