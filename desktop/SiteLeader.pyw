@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.18.0"
+APP_VERSION = "1.18.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -10932,7 +10932,7 @@ class MainWindow(QMainWindow):
         return b
 
     def _build_ui(self):
-        tb = QToolBar("Κύρια"); tb.setMovable(False)
+        tb = self.tb_main = QToolBar("Κύρια"); tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.addToolBar(tb)
         self._act(tb, "🧙 Νέο έργο", self.new_project, True)
@@ -10959,7 +10959,10 @@ class MainWindow(QMainWindow):
                 self.edit_widgets.append(bt)
         tb.addSeparator()
         self._act(tb, "📱 Κινητά", self.phone_dialog)
-        self._act(tb, "🔄 Ανανέωση", self.reload)
+        a = self._act(tb, "🔄 Συγχρονισμός", self.sync_all)
+        a.setToolTip("Γίνεται και μόνο του (κάθε 20″, όταν γυρίζεις στο παράθυρο και σε κάθε αλλαγή):\n"
+                     "αποθήκευση · server/κινητά · αλλαγές από άλλο PC · καιρός · ημερολόγιο → εργασίες · χρονοδιάγραμμα")
+        a.setShortcut(QKeySequence("F5"))
         self._act(tb, "❓ Βοήθεια", self.show_help)
         tb.addSeparator()
         self.act_update = self._act(tb, "🆕 Ενημέρωση", self.do_update)
@@ -10981,6 +10984,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Έξοδος", self.close)
         self._menu_export(mb.addMenu("Εξαγωγή"))
         self._menu_import(mb.addMenu("Εισαγωγή"))
+        self.m_view = mb.addMenu("Προβολή")          # γεμίζει στο τέλος (χρειάζεται τις καρτέλες)
         me = mb.addMenu("Επεξεργασία")
         self.m_undo = QAction("↶ Αναίρεση\tCtrl+Z", self); self.m_undo.triggered.connect(lambda: self.undo())
         self.m_redo = QAction("↷ Επανάληψη\tCtrl+Y", self); self.m_redo.triggered.connect(self.redo)
@@ -11312,9 +11316,15 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.viewer, "📅 Χρονοδιάγραμμα")
         # προς το παρόν κρυφές (ο κώδικας μένει): «Ανάλυση έργου» και «Θεμέλια» – η ανάλυση και οι ομάδες
         # θεμελίων φαίνονται ήδη μέσα στον πίνακα Εργασίες. Επαναφορά: "show_all_tabs": true στο config.
-        if not load_config().get("show_all_tabs", False):
-            for w_ in (self.bd, self.tab_units):
-                self.tabs.setTabVisible(self.tabs.indexOf(w_), False)
+        self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
+                         "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
+                         "weather": self.tab_weather, "library": w6, "schedule": self.viewer}
+        cfgv = load_config()
+        hidden = cfgv.get("tabs_hidden", [] if cfgv.get("show_all_tabs") else ["bd", "units"])
+        for k_, w_ in self._tab_ids.items():
+            self.tabs.setTabVisible(self.tabs.indexOf(w_), k_ not in hidden)
+        if hasattr(self, "m_view"):
+            self._build_view_menu(self.m_view)
 
         self.setStatusBar(QStatusBar())
         self.btn_sync = QPushButton("📴 Χωρίς server")
@@ -11353,11 +11363,65 @@ class MainWindow(QMainWindow):
         return False
 
     def _tick(self):
+        """🔄 Αυτόματος συγχρονισμός κάθε 20″."""
         if self.readonly:
             if self.store.changed_on_disk():
                 self.reload(silent=True)
-        else:
-            write_lock(self.store.dir, self.me)
+            return
+        write_lock(self.store.dir, self.me)
+        self._auto_pull()
+        today = dt.date.today()
+        if getattr(self, "_tick_day", today) != today:      # άλλαξε η μέρα: «σήμερα», πρόβλεψη, Gantt
+            self._save()
+            self.refresh()
+        self._tick_day = today
+
+    def _auto_pull(self):
+        """Αλλαγές από άλλο PC / φάκελο δικτύου → φόρτωση μόνες τους (αν δεν γράφεις κάτι εκείνη τη στιγμή)."""
+        if QApplication.activeModalWidget() is not None or getattr(self, "_editing", None):
+            return False
+        try:
+            if not self.store.changed_on_disk():
+                return False
+            cur = json.dumps(self.store.data, sort_keys=True, default=str)
+        except Exception:
+            return False
+        if cur != self._last_state:
+            self._save()                    # πρώτα τα δικά σου (συγχώνευση με ό,τι έγραψε ο άλλος)
+            return False
+        self.reload(silent=True)
+        self._last_state = json.dumps(self.store.data, sort_keys=True, default=str)
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._undo_ui()
+        return True
+
+    def sync_all(self):
+        """🔄 Όλα μαζί τώρα: αποθήκευση, server/κινητά, αλλαγές από άλλο PC, καιρός, υπολογισμοί, οθόνες."""
+        if not self.readonly:
+            self._save()
+        pulled = self._auto_pull() if not self.readonly else (self.reload(silent=True) or True)
+        if self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url"):
+            self.sync_now()
+        try:
+            self.weather_fetch(True)
+        except Exception:
+            pass
+        self.refresh()
+        self._refresh_tab()
+        mode = self.cfg.get("sync_mode", "off")
+        self.statusBar().showMessage(
+            "🔄 Όλα συγχρονίστηκαν" + (" · φορτώθηκαν αλλαγές από άλλον υπολογιστή" if pulled is True else "") +
+            (" · server/κινητά" if mode in ("client", "host") else "") + " · γίνεται και αυτόματα κάθε 20″", 6000)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        try:
+            if e.type() == e.Type.ActivationChange and self.isActiveWindow() and not self.readonly:
+                QTimer.singleShot(200, self._auto_pull)
+                self.sync_soon()
+        except Exception:
+            pass
 
     # ── βοηθητικά
     @property
@@ -13363,6 +13427,119 @@ class MainWindow(QMainWindow):
         cb.setMaximumWidth(w)
         cb.setToolTip(cb.currentText())
 
+    # ── 👁 Προβολή
+    def _build_view_menu(self, m):
+        cfg = load_config()
+
+        def chk(menu, txt, on, fn, key=None, sc=None):
+            a = QAction(txt, self)
+            a.setCheckable(True)
+            a.setChecked(on)
+            if sc:
+                a.setShortcut(QKeySequence(sc))
+            a.toggled.connect(fn)
+            menu.addAction(a)
+            return a
+        self.tb_main.setVisible(cfg.get("view_toolbar", True))
+        self.statusBar().setVisible(cfg.get("view_statusbar", True))
+        self.a_v_tb = chk(m, "🧰 Κύρια γραμμή εργαλείων", cfg.get("view_toolbar", True),
+                          lambda on: self._view_set("view_toolbar", on, self.tb_main.setVisible))
+        self.tb_main.visibilityChanged.connect(lambda v: self.a_v_tb.setChecked(v))
+        chk(m, "📊 Γραμμή κατάστασης (κάτω)", cfg.get("view_statusbar", True),
+            lambda on: self._view_set("view_statusbar", on, self.statusBar().setVisible))
+        self.a_v_hdr = chk(m, "🏗 Γραμμή έργου (έργο / θεμέλιο / πληροφορίες)", cfg.get("view_header", True),
+                           lambda on: self._view_set("view_header", on, self._set_header_visible))
+        QTimer.singleShot(0, lambda: self._set_header_visible(cfg.get("view_header", True)))
+        m.addSeparator()
+        mt = m.addMenu("🗂 Καρτέλες")
+        names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θεμέλια",
+                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "charts": "📊 Διαγράμματα",
+                 "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
+        for k, w_ in self._tab_ids.items():
+            chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))
+        mt.addSeparator()
+        mt.addAction("👁 Εμφάνιση όλων", lambda: [self._tab_show(k, True, sync_menu=mt) for k in self._tab_ids])
+        m.addSeparator()
+        self.a_v_gantt = chk(m, "📊 Gantt στις Εργασίες", self.btn_gantt.isChecked(),
+                             lambda on: (self.btn_gantt.setChecked(on), self.toggle_gantt()))
+        self.btn_gantt.toggled.connect(lambda on: self.a_v_gantt.setChecked(on))
+        chk(m, "🧩 Πάνελ ανάλυσης δεξιά στις Εργασίες", not self.btn_gantt.isChecked(),
+            lambda on: self.parts.setVisible(on))
+        chk(m, "⛔ Μη εργάσιμες ημέρες στο ημερολόγιο", self.ck_log_nw.isChecked(), self.ck_log_nw.setChecked)
+        m.addAction("⊞ Άνοιγμα όλης της ανάλυσης", lambda: self._tasks_expand(True))
+        m.addAction("⊟ Κλείσιμο της ανάλυσης", lambda: self._tasks_expand(False))
+        m.addSeparator()
+        mf = m.addMenu("🔠 Μέγεθος γραμμάτων")
+        cur = int(cfg.get("font_pt", 10))
+        from PyQt6.QtGui import QActionGroup
+        grp = QActionGroup(self)
+        for pt, lab in ((9, "Μικρά"), (10, "Κανονικά"), (11, "Μεγάλα"), (12, "Πολύ μεγάλα")):
+            a = QAction(f"{lab} ({pt} pt)", self, checkable=True)
+            a.setChecked(pt == cur)
+            a.triggered.connect(lambda _=False, pt=pt: self._set_font(pt))
+            grp.addAction(a)
+            mf.addAction(a)
+        mth = m.addMenu("🌓 Θέμα")
+        grp2 = QActionGroup(self)
+        for k, lab in (("auto", "🌓 Αυτόματο (όπως τα Windows)"), ("dark", "🌙 Σκούρο"), ("light", "☀ Φωτεινό")):
+            a = QAction(lab, self, checkable=True)
+            a.setChecked(cfg.get("theme", "auto") == k)
+            a.triggered.connect(lambda _=False, k=k: self._set_theme(k))
+            grp2.addAction(a)
+            mth.addAction(a)
+        m.addSeparator()
+        chk(m, "🖥 Πλήρης οθόνη", self.isFullScreen(), lambda on: self.showFullScreen() if on else self.showMaximized(),
+            sc="F11")
+
+    def _view_set(self, key, on, fn):
+        fn(on)
+        cfg = load_config(); cfg[key] = bool(on); save_config(cfg)
+
+    def _set_header_visible(self, on):
+        hp = self.cb_proj.parentWidget().layout().itemAt(0)
+        lay = hp.layout() if hp is not None else None
+        if lay is not None:
+            for i in range(lay.count()):
+                wd = lay.itemAt(i).widget()
+                if wd is not None:
+                    wd.setVisible(on)
+
+    def _tab_show(self, key, on, sync_menu=None):
+        w_ = self._tab_ids[key]
+        self.tabs.setTabVisible(self.tabs.indexOf(w_), on)
+        cfg = load_config()
+        hid = set(cfg.get("tabs_hidden", ["bd", "units"]))
+        (hid.discard if on else hid.add)(key)
+        if not any(self.tabs.isTabVisible(self.tabs.indexOf(x)) for x in self._tab_ids.values()):
+            self.tabs.setTabVisible(self.tabs.indexOf(self.tab_tasks), True)
+            hid.discard("tasks")
+        cfg["tabs_hidden"] = sorted(hid)
+        save_config(cfg)
+        if sync_menu is not None:
+            for a in sync_menu.actions():
+                if a.isCheckable():
+                    a.blockSignals(True); a.setChecked(True); a.blockSignals(False)
+
+    def _set_font(self, pt):
+        cfg = load_config(); cfg["font_pt"] = pt; save_config(cfg)
+        QApplication.instance().setFont(QFont("Segoe UI", pt))
+        self._cols_fit_key = None
+        self.refresh()
+        self.statusBar().showMessage(f"🔠 Γράμματα {pt} pt", 4000)
+
+    def _set_theme(self, k):
+        if k == self.cfg.get("theme", "auto"):
+            return
+        self.cfg["theme"] = k
+        cfg = load_config(); cfg["theme"] = k; save_config(cfg)
+        if ask(self, "Θέμα", "Το νέο θέμα εφαρμόζεται πλήρως με επανεκκίνηση.\nΝα γίνει επανεκκίνηση τώρα;"):
+            self._save()
+            if not self.readonly:
+                remove_lock(self.store.dir, self.me)
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "--no-splash"])
+            self._closing_restart = True
+            QApplication.quit()
+
     def _menu_export(self, m):
         """📤 Όλες οι εξαγωγές σε ένα μενού (μενού και γραμμή εργαλείων)."""
         mp = m.addMenu("📄 PDF Report")
@@ -14156,7 +14333,7 @@ class MainWindow(QMainWindow):
             self.sync_debounce.timeout.connect(self.sync_now)
         self.sync_timer.stop()
         if mode == "client" and self.cfg.get("server_url"):
-            self.sync_timer.start(30000)
+            self.sync_timer.start(15000)
             self._sync_label("🔄 Σύνδεση…", "#2e86de")
             QTimer.singleShot(800, self.sync_now)
         elif mode == "host" and not self.readonly:
@@ -14445,7 +14622,7 @@ def main():
         sp.show()
         sp.step(0.12, "Φόρτωση ρυθμίσεων και θέματος…")
     apply_theme(app, cfg.get("theme", "auto"))
-    app.setFont(QFont("Segoe UI", 10))
+    app.setFont(QFont("Segoe UI", int(cfg.get("font_pt", 10))))
     app._uifix = UiFix(app)
     app.installEventFilter(app._uifix)
     if sp:
