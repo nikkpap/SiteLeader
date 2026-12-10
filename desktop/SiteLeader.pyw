@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.17.0"
+APP_VERSION = "1.17.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1207,6 +1207,71 @@ def crew_summary(p, entries):
             if d and (not r["last"] or d > r["last"]):
                 r["last"] = d
     return out
+
+
+def sync_log_to_tasks(p):
+    """🔁 Ημερολόγιο → εργασίες (και φάσεις), αυτόματα σε κάθε αποθήκευση:
+    έναρξη = η πρώτη εγγραφή · πρόοδος = το τελευταίο % · λήξη = η εγγραφή «ολοκληρώθηκε».
+    Ό,τι ήρθε από το ημερολόγιο σημειώνεται (_log_*), ώστε αν σβήσεις/αλλάξεις εγγραφές να ξαναϋπολογίζεται·
+    ό,τι έγραψες με το χέρι στην εργασία δεν πειράζεται (εκτός αν το ημερολόγιο έχει πιο νωρίς έναρξη)."""
+    by = {}
+    for e in p.get("log", []):
+        d = parse_date(e.get("date"))
+        if d and e.get("task"):
+            by.setdefault((e["task"], e.get("part") or ""), []).append((d, e))
+    changed = []
+
+    def apply(obj, es):
+        ch = False
+        es = sorted(es, key=lambda x: x[0])
+        if es:
+            first = es[0][0].isoformat()
+            cur = obj.get("start") or ""
+            if not cur or obj.get("_log_start") or cur > first:
+                if cur != first:
+                    obj["start"] = first
+                    ch = True
+                obj["_log_start"] = True
+        elif obj.get("_log_start"):
+            obj.pop("_log_start", None)
+            if not obj.get("end"):
+                obj["start"] = ""
+                obj["progress"] = 0
+                ch = True
+        pcts = [(d, int(e["pct"])) for d, e in es if e.get("pct") not in (None, "", -1) and int(e.get("pct", -1)) >= 0]
+        dones = [d for d, e in es if e.get("done")]
+        if dones:
+            end = max(dones).isoformat()
+            if not obj.get("end") or obj.get("_log_end"):
+                if obj.get("end") != end:
+                    obj["end"] = end
+                    obj["progress"] = 100
+                    ch = True
+                obj["_log_end"] = True
+        elif obj.get("_log_end"):
+            obj.pop("_log_end", None)
+            obj["end"] = ""
+            ch = True
+        if pcts and not obj.get("end"):
+            v = max(0, min(99, pcts[-1][1]))
+            if int(obj.get("progress", 0) or 0) != v:
+                obj["progress"] = v
+                ch = True
+        return ch
+    for t in p.get("tasks", []):
+        ch = apply(t, by.get((t["id"], ""), [])) if (by.get((t["id"], "")) or t.get("_log_start") or t.get("_log_end")) \
+            else False
+        ps = parts_of(t)
+        pch = False
+        for x in ps:
+            es = by.get((t["id"], x["id"]), [])
+            if es or x.get("_log_start") or x.get("_log_end"):
+                pch = apply(x, es) or pch
+        if pch:
+            sync_parts(t)
+        if ch or pch:
+            changed.append(t)
+    return changed
 
 
 def nonwork_days(p, d1, d2, weekly=True):
@@ -5815,6 +5880,7 @@ class LogDialog(QDialog):
         self.ed_m.setCompleter(cp)
         self.ed_n = QPlainTextEdit(e.get("notes", "")); self.ed_n.setFixedHeight(60); f.addRow("Σημειώσεις:", self.ed_n)
         self.chk_done = QCheckBox("Η εργασία ολοκληρώθηκε αυτή την ημέρα")
+        self.chk_done.setChecked(bool(e.get("done")))
         f.addRow(self.chk_done)
         self.lbl_w = QLabel(); self.lbl_w.setStyleSheet(f"color:{T['muted']};"); f.addRow("Καιρός:", self.lbl_w)
         lay.addLayout(f)
@@ -5972,6 +6038,10 @@ class LogDialog(QDialog):
                 self.p["trades"].append(y["trade"])
         e["machines"] = self.ed_m.text().strip()
         e["notes"] = self.ed_n.toPlainText()
+        if self.chk_done.isChecked():
+            e["done"] = True
+        else:
+            e.pop("done", None)
         return e, self.chk_done.isChecked()
 
 
@@ -11189,11 +11259,13 @@ class MainWindow(QMainWindow):
             return
         prev = self._last_state
         try:
+            sl_ = sync_log_to_tasks(self.project)  # 🔁 ημερολόγιο → εργασίες
             mv = reschedule(self.project)          # 📅 οι συνδέσεις μετακινούν αυτόματα τις επόμενες εργασίες
             aw = auto_weights(self.project)
-            if mv or aw:
+            if mv or aw or sl_:
                 self.statusBar().showMessage(
                     "📅 Αυτόματα: " + ", ".join(x for x in (
+                        f"🔁 {len(sl_)} εργασ{'ία' if len(sl_) == 1 else 'ίες'} από το ημερολόγιο" if sl_ else "",
                         f"{len(mv)} εργασ{'ία' if len(mv) == 1 else 'ίες'} μετακινήθηκ{'ε' if len(mv) == 1 else 'αν'} "
                         f"(λόγω συνδέσεων)" if mv else "",
                         f"βαρύτητα σε {len(aw)}" if aw else "") if x), 8000)
@@ -11577,6 +11649,7 @@ class MainWindow(QMainWindow):
                                                             "Γράψτε π.χ. 1/12, 01/12/2026 ή σήμερα.")
                 QTimer.singleShot(0, lambda: self.refresh(t))
                 return
+            t.pop("_log_start", None) if col == 5 else t.pop("_log_end", None)
             if col == 5:
                 if d is None:
                     t["start"] = t["end"] = ""
@@ -12215,6 +12288,10 @@ class MainWindow(QMainWindow):
         d = TaskDialog(self, self.project, task=t, readonly=self.readonly)
         if d.exec() and not self.readonly:
             new = d.result_task()
+            if new.get("start") != t.get("start"):      # άλλαξες έναρξη με το χέρι → δεν την «διορθώνει» το ημερολόγιο
+                new.pop("_log_start", None)
+            if new.get("end") != t.get("end"):
+                new.pop("_log_end", None)
             t.clear()
             t.update(new)
             self._save()
