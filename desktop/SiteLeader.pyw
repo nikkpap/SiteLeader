@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.11.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -9037,9 +9037,12 @@ class MainWindow(QMainWindow):
                 it.setForeground(col, mut)
 
     def _restore_exp(self, it):
-        k = it.data(0, Qt.ItemDataRole.UserRole)
+        k = it.data(0, Qt.ItemDataRole.UserRole) or ""
         if it.childCount():
-            it.setExpanded(bool(k) and k in self._exp)
+            if k.startswith("g:"):          # οι ομάδες (πύλη / ζυγός) ανοιχτές εκτός αν τις έκλεισες
+                it.setExpanded(k not in getattr(self, "_gcol", set()))
+            else:
+                it.setExpanded(k in self._exp)
         for i in range(it.childCount()):
             self._restore_exp(it.child(i))
 
@@ -9059,12 +9062,14 @@ class MainWindow(QMainWindow):
 
     def _task_row(self):
         it = self.table.currentItem()
-        while it is not None and it.parent() is not None:
+        while it is not None and not str(it.data(0, Qt.ItemDataRole.UserRole) or "").startswith("t:"):
             it = it.parent()
         if it is None:
             return -1
-        r = self.table.indexOfTopLevelItem(it)
-        return r if 0 <= r < len(self.row_tasks) else -1
+        for r, x in enumerate(getattr(self, "_titems", [])):
+            if x is it:
+                return r if r < len(self.row_tasks) else -1
+        return -1
 
     def selected_task(self, quiet=False):
         r = self._task_row()
@@ -9076,7 +9081,11 @@ class MainWindow(QMainWindow):
 
     def _task_item_exp(self, it):
         k = it.data(0, Qt.ItemDataRole.UserRole)
-        if k:
+        if k and k.startswith("g:"):
+            if not hasattr(self, "_gcol"):
+                self._gcol = set()
+            (self._gcol.discard if it.isExpanded() else self._gcol.add)(k)
+        elif k:
             (self._exp.add if it.isExpanded() else self._exp.discard)(k)
         self._cols_fit_key = None
         QTimer.singleShot(0, lambda: self._fit_task_cols(auto=True))
@@ -9084,13 +9093,23 @@ class MainWindow(QMainWindow):
     def _tasks_expand(self, on):
         tb = self.table
         tb.blockSignals(True)
-        (tb.expandAll if on else tb.collapseAll)()
+        if on:
+            tb.expandAll()
+        else:                               # κλείνει την ανάλυση, οι ομάδες πύλη / ζυγός μένουν ανοιχτές
+            def shut(it):
+                k = it.data(0, Qt.ItemDataRole.UserRole) or ""
+                it.setExpanded(k.startswith("g:"))
+                for i in range(it.childCount()):
+                    shut(it.child(i))
+            for i in range(tb.topLevelItemCount()):
+                shut(tb.topLevelItem(i))
         tb.blockSignals(False)
         self._exp = set()
+        self._gcol = set()
         if on:
             def walk(it):
                 k = it.data(0, Qt.ItemDataRole.UserRole)
-                if k and it.childCount():
+                if k and it.childCount() and not k.startswith("g:"):
                     self._exp.add(k)
                 for i in range(it.childCount()):
                     walk(it.child(i))
@@ -9100,7 +9119,7 @@ class MainWindow(QMainWindow):
         self._fit_task_cols()
 
     def _task_dbl(self, it, col):
-        if it.parent() is None:
+        if str(it.data(0, Qt.ItemDataRole.UserRole) or "").startswith("t:"):
             self.edit_task()
         elif it.childCount():
             it.setExpanded(not it.isExpanded())
@@ -9144,13 +9163,31 @@ class MainWindow(QMainWindow):
                                (f" (εκτίμηση {si['forecast']:%d/%m/%Y})" if si["delay"] else "") if si else ""))
         self.row_tasks = tasks
         multi = len(p["units"]) > 1
-        self.table.setColumnHidden(1, not multi)
+        self.table.setColumnHidden(1, True)          # το θεμέλιο φαίνεται ως ομάδα (βελάκι) πάνω από τις εργασίες
         self.table.setUpdatesEnabled(False)
         self.table.blockSignals(True)
         self.table.clear()
         sel_row = None
+        self._titems = []
+        gnodes, gtasks = {}, {}
+
+        def gparent(t):
+            if not multi:
+                return self.table
+            gp = tuple(parse_path(c.unit_of(t))) or ("—",)
+            par = self.table
+            for i in range(1, len(gp) + 1):
+                k = gp[:i]
+                if k not in gnodes:
+                    g = QTreeWidgetItem(par)
+                    g.setData(0, Qt.ItemDataRole.UserRole, "g:" + "\u241f".join(k))
+                    gnodes[k] = g
+                gtasks.setdefault(k, []).append(t)
+                par = gnodes[k]
+            return par
         for r, t in enumerate(tasks):
-            row = QTreeWidgetItem(self.table)
+            row = QTreeWidgetItem(gparent(t))
+            self._titems.append(row)
             row.setData(0, Qt.ItemDataRole.UserRole, "t:" + t["id"])
             if select_task is not None and t is select_task:
                 sel_row = r
@@ -9191,6 +9228,55 @@ class MainWindow(QMainWindow):
                 if col == 12 and chk and checklist_open(t):
                     row.setForeground(col, QBrush(QColor("#e67e22")))
             self._add_part_rows(row, t, c)
+        bg = QColor(T["primary"]); bg.setAlpha(38)
+        for k, g in gnodes.items():
+            ts = gtasks[k]
+            kk = c.status_counts(ts)
+            ss = [parse_date(x.get("start")) for x in ts if parse_date(x.get("start"))]
+            ee = [parse_date(x.get("end")) for x in ts if parse_date(x.get("end"))]
+            st = "done" if kk["done"] == len(ts) else ("progress" if ss else "todo")
+            g.setText(2, f"{'🧱 ' if len(k) == 1 else ''}{k[-1]}   ({len(ts)} εργασ{'ία' if len(ts) == 1 else 'ίες'})")
+            g.setToolTip(2, PATH_SEP.join(k))
+            g.setText(3, str(Calc.total_weight(ts)))
+            g.setText(5, f"{min(ss):%d/%m/%Y}" if ss else "—")
+            g.setText(6, f"{max(ee):%d/%m/%Y}" if ee and kk["done"] == len(ts) else "—")
+            g.setText(10, f"{sum(c.contribution(x, tasks) for x in ts):.1f}%")
+            g.setText(11, f"✔ {kk['done']}/{len(ts)}")
+            g.setForeground(11, QBrush(QColor(STATUS_COLOR[st])))
+            g.setData(9, Qt.ItemDataRole.UserRole + 1, (int(round(c.overall(ts))), STATUS_COLOR[st]))
+            for col in range(len(COLS)):
+                g.setBackground(col, QBrush(bg))
+                fo = g.font(col); fo.setBold(True); g.setFont(col, fo)
+                if col not in (1, 2):
+                    g.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
+        if multi:                            # ομάδες σε φυσική σειρά: Πύλη Ρ830, Ρ870 · Ζυγός 1, 2, 3 …
+            import re as _re
+
+            def nkey(it):
+                txt = it.toolTip(2).split(PATH_SEP)[-1]
+                return [(0, int(x), "") if x.isdigit() else (1, 0, _noacc(x).lower())
+                        for x in _re.split(r"(\d+)", txt) if x]
+
+            def sort_groups(take, add):
+                kids = take()
+                if kids and all(str(x.data(0, Qt.ItemDataRole.UserRole) or "").startswith("g:") for x in kids):
+                    kids.sort(key=nkey)
+                add(kids)
+                for x in kids:
+                    if str(x.data(0, Qt.ItemDataRole.UserRole) or "").startswith("g:"):
+                        sort_groups(x.takeChildren, x.addChildren)
+            tb_ = self.table
+            sort_groups(lambda: [tb_.takeTopLevelItem(0) for _ in range(tb_.topLevelItemCount())],
+                        tb_.addTopLevelItems)
+        if multi:                            # αρίθμηση με τη σειρά που φαίνονται
+            num = 0
+            it_ = QTreeWidgetItemIterator(self.table)
+            while it_.value():
+                x = it_.value()
+                if str(x.data(0, Qt.ItemDataRole.UserRole) or "").startswith("t:"):
+                    num += 1
+                    x.setText(0, str(num))
+                it_ += 1
         for r in range(self.table.topLevelItemCount()):
             self._restore_exp(self.table.topLevelItem(r))
         self.table.blockSignals(False)
@@ -9198,7 +9284,7 @@ class MainWindow(QMainWindow):
             self._bar(self.table.topLevelItem(r))
         self.table.setUpdatesEnabled(True)
         if sel_row is not None:
-            self.table.setCurrentItem(self.table.topLevelItem(sel_row))
+            self.table.setCurrentItem(self._titems[sel_row])
         self._fit_task_cols(auto=True)
         self.parts.show_task(self.selected_task(quiet=True))
 
@@ -9551,10 +9637,16 @@ class MainWindow(QMainWindow):
         if self._ro():
             return
         r = self._task_row()
-        if r < 0 or not (0 <= r + d < len(self.row_tasks)):
+        if r < 0:
+            return
+        u = self.row_tasks[r].get("unit")
+        j = r + d                            # γειτονική εργασία μέσα στην ίδια ομάδα (θεμέλιο)
+        while 0 <= j < len(self.row_tasks) and self.row_tasks[j].get("unit") != u:
+            j += d
+        if not (0 <= j < len(self.row_tasks)):
             return
         T = self.project["tasks"]
-        a, b = T.index(self.row_tasks[r]), T.index(self.row_tasks[r + d])
+        a, b = T.index(self.row_tasks[r]), T.index(self.row_tasks[j])
         T[a], T[b] = T[b], T[a]
         self._save()
         self.refresh(T[b])
