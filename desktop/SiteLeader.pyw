@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.10.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -8567,15 +8567,26 @@ class MainWindow(QMainWindow):
         self._btn(hb, "▼", lambda: self.move_task(1))
         self._btn(hb, "🗑 Διαγραφή", self.delete_task)
         hb.addStretch()
+        self._btn(hb, "⊞", lambda: self._tasks_expand(True), "Άνοιγμα όλης της ανάλυσης (όλα τα επίπεδα)", edit=False)
+        self._btn(hb, "⊟", lambda: self._tasks_expand(False), "Κλείσιμο της ανάλυσης", edit=False)
         l1.addLayout(hb)
-        self.table = QTableWidget(0, len(COLS))
-        self.table.setHorizontalHeaderLabels(COLS)
-        self.table.verticalHeader().setVisible(False)
+        # 🧩 Πίνακας εργασιών σε μορφή δέντρου: ▸ ανοίγει την ανάλυση της εργασίας σε επίπεδα (όπως στην αναφορά PDF)
+        self.table = QTreeWidget()
+        self.table.setColumnCount(len(COLS))
+        self.table.setHeaderLabels(COLS)
+        self.table.setTreePosition(2)
+        self.table.setRootIsDecorated(True)
+        self.table.setIndentation(18)
+        self.table.setUniformRowHeights(False)
+        self.table.setExpandsOnDoubleClick(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
-        hh = self.table.horizontalHeader()
+        self._exp = set()
+        self.table.itemExpanded.connect(self._task_item_exp)
+        self.table.itemCollapsed.connect(self._task_item_exp)
+        hh = self.table.header()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         hh.setStretchLastSection(False)
         hh.setMinimumSectionSize(30)
@@ -8588,7 +8599,7 @@ class MainWindow(QMainWindow):
         hh.customContextMenuRequested.connect(self._cols_menu)
         self._cols_fit_key = None
         self._tbl_hook = _ResizeHook(self.table, self._fit_task_cols)
-        self.table.doubleClicked.connect(lambda *_: self.edit_task())
+        self.table.itemDoubleClicked.connect(self._task_dbl)
         from PyQt6.QtWidgets import QSplitter
         self.parts = PartsPanel(self)
         sp1 = self.sp_tasks = QSplitter(Qt.Orientation.Horizontal)
@@ -8962,7 +8973,8 @@ class MainWindow(QMainWindow):
             tb.setColumnWidth(1, min(tb.columnWidth(1), 210))
         others = sum(tb.columnWidth(k) for k in range(tb.columnCount()) if k != 2 and not tb.isColumnHidden(k))
         free = tb.viewport().width() - others - 2
-        tb.setColumnWidth(2, max(260, free))
+        need = min(tb.sizeHintForColumn(2) + 24, 460)
+        tb.setColumnWidth(2, max(260, need, free))
 
     def _cols_menu(self, pos):
         hidden = getattr(self, "_hidden_cols", set())
@@ -8976,7 +8988,7 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
             a.setChecked(k not in hidden)
             a.toggled.connect(lambda on, k=k: self._toggle_col(k, on))
-        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
+        m.exec(self.table.header().mapToGlobal(pos))
 
     def _toggle_col(self, k, on):
         cfg = load_config()
@@ -8988,13 +9000,113 @@ class MainWindow(QMainWindow):
         self._cols_fit_key = None
         self._fit_task_cols()
 
+    def _add_part_rows(self, row, t, c):
+        """Η ανάλυση της εργασίας σε επίπεδα κάτω από τη γραμμή της (ίδια μορφή με την αναφορά PDF)."""
+        ps = parts_of(t)
+        if not ps:
+            return
+        nodes = {(): row}
+        for key, under in path_tree(ps):
+            par = nodes.get(key[:-1], row)
+            it = QTreeWidgetItem(par)
+            nodes[key] = it
+            it.setData(0, Qt.ItemDataRole.UserRole, "p:" + t["id"] + ":" + "\u241f".join(key))
+            tw = sum(max(0.1, float(x.get("weight", 1) or 1)) for x in under) or 1
+            pc = sum(part_pct(x) * max(0.1, float(x.get("weight", 1) or 1)) for x in under) / tw
+            one = len(under) == 1 and tuple(task_path(under[0])) == key
+            dn = sum(1 for x in under if x.get("end"))
+            ss = [parse_date(x.get("start")) for x in under if parse_date(x.get("start"))]
+            ee = [parse_date(x.get("end")) for x in under if parse_date(x.get("end"))]
+            st = task_status(under[0]) if one else ("done" if dn == len(under) else
+                                                    ("progress" if ss else "todo"))
+            it.setText(2, key[-1] + ("" if one else f"   ({dn}/{len(under)})"))
+            it.setToolTip(2, PATH_SEP.join(key))
+            if not one:
+                fo = it.font(2); fo.setBold(True); it.setFont(2, fo)
+            it.setText(5, f"{min(ss):%d/%m/%Y}" if ss else "—")
+            it.setText(6, f"{max(ee):%d/%m/%Y}" if ee and dn == len(under) else "—")
+            if one and ss:
+                it.setText(7, str(c.days(under[0])))
+            it.setText(11, STATUS_LABEL[st] if one else f"✔ {dn}/{len(under)}")
+            it.setForeground(11, QBrush(QColor(STATUS_COLOR[st])))
+            it.setData(9, Qt.ItemDataRole.UserRole + 1, (int(round(pc)), STATUS_COLOR[st]))
+            for col in (5, 6, 7, 11):
+                it.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
+            mut = QBrush(QColor(T["muted"]))
+            for col in (5, 6, 7):
+                it.setForeground(col, mut)
+
+    def _restore_exp(self, it):
+        k = it.data(0, Qt.ItemDataRole.UserRole)
+        if it.childCount():
+            it.setExpanded(bool(k) and k in self._exp)
+        for i in range(it.childCount()):
+            self._restore_exp(it.child(i))
+
+    def _bar(self, it):
+        v = it.data(9, Qt.ItemDataRole.UserRole + 1)
+        if v:
+            pct, col = v
+            pb = QProgressBar(); pb.setRange(0, 100); pb.setValue(int(pct)); pb.setFormat("%p%")
+            pb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            if it.parent() is not None:
+                pb.setMaximumHeight(18)
+            pb.setStyleSheet(f"QProgressBar{{border:1px solid {T['border2']};border-radius:4px;background:{T['input']};"
+                             f"color:{T['text']};}} QProgressBar::chunk{{background:{col};}}")
+            self.table.setItemWidget(it, 9, pb)
+        for i in range(it.childCount()):
+            self._bar(it.child(i))
+
+    def _task_row(self):
+        it = self.table.currentItem()
+        while it is not None and it.parent() is not None:
+            it = it.parent()
+        if it is None:
+            return -1
+        r = self.table.indexOfTopLevelItem(it)
+        return r if 0 <= r < len(self.row_tasks) else -1
+
     def selected_task(self, quiet=False):
-        r = self.table.currentRow()
-        if r < 0 or r >= len(self.row_tasks):
+        r = self._task_row()
+        if r < 0:
             if not quiet:
                 QMessageBox.information(self, "Εργασίες", "Επιλέξτε πρώτα μια εργασία από τον πίνακα.")
             return None
         return self.row_tasks[r]
+
+    def _task_item_exp(self, it):
+        k = it.data(0, Qt.ItemDataRole.UserRole)
+        if k:
+            (self._exp.add if it.isExpanded() else self._exp.discard)(k)
+        self._cols_fit_key = None
+        QTimer.singleShot(0, lambda: self._fit_task_cols(auto=True))
+
+    def _tasks_expand(self, on):
+        tb = self.table
+        tb.blockSignals(True)
+        (tb.expandAll if on else tb.collapseAll)()
+        tb.blockSignals(False)
+        self._exp = set()
+        if on:
+            def walk(it):
+                k = it.data(0, Qt.ItemDataRole.UserRole)
+                if k and it.childCount():
+                    self._exp.add(k)
+                for i in range(it.childCount()):
+                    walk(it.child(i))
+            for i in range(tb.topLevelItemCount()):
+                walk(tb.topLevelItem(i))
+        self._cols_fit_key = None
+        self._fit_task_cols()
+
+    def _task_dbl(self, it, col):
+        if it.parent() is None:
+            self.edit_task()
+        elif it.childCount():
+            it.setExpanded(not it.isExpanded())
+        else:
+            self.parts.show_task(self.selected_task(quiet=True))
+            self.statusBar().showMessage("Οι αλλαγές στην ανάλυση γίνονται από το πάνελ «🧩 Ανάλυση» δεξιά", 5000)
 
     def reload(self, silent=False):
         sel = self.cur_unit()
@@ -9033,10 +9145,13 @@ class MainWindow(QMainWindow):
         self.row_tasks = tasks
         multi = len(p["units"]) > 1
         self.table.setColumnHidden(1, not multi)
-        self.table.clearContents()
-        self.table.setRowCount(len(tasks))
+        self.table.setUpdatesEnabled(False)
+        self.table.blockSignals(True)
+        self.table.clear()
         sel_row = None
         for r, t in enumerate(tasks):
+            row = QTreeWidgetItem(self.table)
+            row.setData(0, Qt.ItemDataRole.UserRole, "t:" + t["id"])
             if select_task is not None and t is select_task:
                 sel_row = r
             st = task_status(t)
@@ -9053,34 +9168,37 @@ class MainWindow(QMainWindow):
                     str(len(t.get("photos", []))) if t.get("photos") else ""]
             for col, val in enumerate(vals):
                 if col == 9:
-                    pb = QProgressBar(); pb.setRange(0, 100); pb.setValue(c.progress(t)); pb.setFormat("%p%")
-                    pb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                    pb.setStyleSheet(f"QProgressBar{{border:1px solid {T['border2']};border-radius:4px;background:{T['input']};color:{T['text']};}}"
-                                     f"QProgressBar::chunk{{background:{STATUS_COLOR[st]};}}")
-                    self.table.setCellWidget(r, col, pb)
+                    row.setData(9, Qt.ItemDataRole.UserRole + 1, (c.progress(t), STATUS_COLOR[st]))
                     continue
-                it = QTableWidgetItem(val)
+                row.setText(col, val)
                 if col not in (1, 2):
-                    it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    row.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
                 if col == 11:
-                    it.setForeground(QBrush(QColor(STATUS_COLOR[st])))
-                    fo = it.font(); fo.setBold(True); it.setFont(fo)
+                    row.setForeground(col, QBrush(QColor(STATUS_COLOR[st])))
+                    fo = row.font(col); fo.setBold(True); row.setFont(col, fo)
                 if col == 7 and pdays and days > pdays:
-                    it.setForeground(QBrush(QColor("#e74c3c")))
-                    it.setToolTip(f"Υπέρβαση κατά {days - pdays} ημέρες")
+                    row.setForeground(col, QBrush(QColor("#e74c3c")))
+                    row.setToolTip(col, f"Υπέρβαση κατά {days - pdays} ημέρες")
                 if col == 2:
+                    fo = row.font(col); fo.setBold(True); row.setFont(col, fo)
                     pend = c.unfinished_deps(t)
                     if pend and st == "todo":
-                        it.setToolTip("Περιμένει: " + ", ".join(x["name"] for x in pend))
-                        it.setForeground(QBrush(QColor(T["wait"])))
+                        row.setToolTip(col, "Περιμένει: " + ", ".join(x["name"] for x in pend))
+                        row.setForeground(col, QBrush(QColor(T["wait"])))
                     elif pend and st != "todo":
-                        it.setText("⚠ " + val)
-                        it.setToolTip("Ξεκίνησε πριν ολοκληρωθούν: " + ", ".join(x["name"] for x in pend))
+                        row.setText(col, "⚠ " + val)
+                        row.setToolTip(col, "Ξεκίνησε πριν ολοκληρωθούν: " + ", ".join(x["name"] for x in pend))
                 if col == 12 and chk and checklist_open(t):
-                    it.setForeground(QBrush(QColor("#e67e22")))
-                self.table.setItem(r, col, it)
+                    row.setForeground(col, QBrush(QColor("#e67e22")))
+            self._add_part_rows(row, t, c)
+        for r in range(self.table.topLevelItemCount()):
+            self._restore_exp(self.table.topLevelItem(r))
+        self.table.blockSignals(False)
+        for r in range(self.table.topLevelItemCount()):
+            self._bar(self.table.topLevelItem(r))
+        self.table.setUpdatesEnabled(True)
         if sel_row is not None:
-            self.table.selectRow(sel_row)
+            self.table.setCurrentItem(self.table.topLevelItem(sel_row))
         self._fit_task_cols(auto=True)
         self.parts.show_task(self.selected_task(quiet=True))
 
@@ -9432,7 +9550,7 @@ class MainWindow(QMainWindow):
     def move_task(self, d):
         if self._ro():
             return
-        r = self.table.currentRow()
+        r = self._task_row()
         if r < 0 or not (0 <= r + d < len(self.row_tasks)):
             return
         T = self.project["tasks"]
