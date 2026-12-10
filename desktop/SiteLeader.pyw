@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.17.2"
+APP_VERSION = "1.18.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3135,6 +3135,126 @@ def _register_fonts():
     pdfmetrics.registerFont(TTFont("DejaVu-Bold", os.path.join(fdir, "DejaVuSans-Bold.ttf")))
     addMapping("DejaVu", 0, 0, "DejaVu")
     addMapping("DejaVu", 1, 0, "DejaVu-Bold")
+
+
+def build_gantt_pdf(path, p, unit=None, per_page=34):
+    """📊 Gantt του έργου σε PDF A3 οριζόντιο: ομάδες (πύλη › ζυγός) και εργασίες, πρόγραμμα (διακεκομμένο),
+    πραγματικό (χρώμα κατάστασης), πρόβλεψη καθυστέρησης (κόκκινο), σήμερα, αργίες/ρεπό, πολλές σελίδες."""
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.patches import Rectangle, Patch
+    from matplotlib.lines import Line2D
+    c = Calc(p)
+    fc = forecast(p)
+    mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
+    ts = [t for t in p["tasks"] if (not unit or t.get("unit") == unit)
+          and (t.get("plan_start") or t.get("start"))]
+    rows = []                               # (είδος, όνομα, εργασία ή λίστα εργασιών, βάθος)
+    order = []
+    for t in ts:
+        g = tuple(" ".join(y.split()) for y in c.unit_of(t).split("›") if y.strip()) or ("—",)
+        if g not in order:
+            order.append(g)
+    seen = set()
+    for g in order:
+        for k in range(1, len(g) + 1):
+            if g[:k] not in seen:
+                seen.add(g[:k])
+                members = [t for t in ts if tuple(" ".join(y.split()) for y in c.unit_of(t).split("›")
+                                                  if y.strip())[:k] == g[:k]]
+                rows.append(("g", g[k - 1], members, k - 1))
+        for t in ts:
+            if tuple(" ".join(y.split()) for y in c.unit_of(t).split("›") if y.strip()) == g:
+                rows.append(("t", t["name"], t, len(g)))
+    if not rows:
+        raise ValueError("Δεν υπάρχουν εργασίες με ημερομηνίες για το Gantt.")
+
+    def dates_of(t):
+        out = []
+        for k in ("plan_start", "plan_end", "start", "end"):
+            d = parse_date(t.get(k))
+            if d:
+                out.append(d)
+        if t["id"] in fc:
+            out += list(fc[t["id"]])
+        return out
+    alld = [d for t in ts for d in dates_of(t)] + [c.today]
+    x0, x1 = min(alld) - dt.timedelta(days=2), max(alld) + dt.timedelta(days=4)
+    n_pages = (len(rows) + per_page - 1) // per_page
+    with PdfPages(path) as pdf:
+        for pg in range(n_pages):
+            chunk = rows[pg * per_page:(pg + 1) * per_page]
+            fig = Figure(figsize=(16.54, 11.69))
+            ax = fig.add_axes([0.25, 0.08, 0.72, 0.80])
+            ax.set_xlim(mdates.date2num(x0), mdates.date2num(x1))
+            ax.set_ylim(len(chunk) - 0.5, -0.5)
+            d = x0
+            while d <= x1:                      # αργίες / ρεπό
+                if not is_work(d, mode, hol):
+                    ax.axvspan(mdates.date2num(d), mdates.date2num(d) + 1,
+                               color="#fde2e2" if d in hol else "#eef1f5", lw=0, zorder=0)
+                d += dt.timedelta(days=1)
+            labels = []
+            for i, (kind, name, obj, depth) in enumerate(chunk):
+                if kind == "g":
+                    ps = [parse_date(t.get("plan_start")) for t in obj if parse_date(t.get("plan_start"))]
+                    pe = [parse_date(t.get("plan_end")) for t in obj if parse_date(t.get("plan_end"))]
+                    ax.axhspan(i - 0.5, i + 0.5, color="#dfe9f5" if depth == 0 else "#edf3fa", lw=0, zorder=0.5)
+                    if ps and pe:
+                        a_, b_ = mdates.date2num(min(ps)), mdates.date2num(max(pe)) + 1
+                        ax.add_patch(Rectangle((a_, i - 0.12), b_ - a_, 0.24, color="#1e3a5f", zorder=3))
+                    pct = c.overall(obj)
+                    labels.append(("  " * depth) + name + f"  ({len(obj)} εργ. · {pct:.0f}%)")
+                    continue
+                t = obj
+                ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+                if ps and pe:
+                    ax.add_patch(Rectangle((mdates.date2num(ps), i - 0.36), (pe - ps).days + 1, 0.72, fill=False,
+                                           ec="#1e3a5f", ls="--", lw=0.8, zorder=2))
+                s_ = parse_date(t.get("start"))
+                st = task_status(t)
+                if s_:
+                    e_ = parse_date(t.get("end")) or c.today
+                    ax.add_patch(Rectangle((mdates.date2num(s_), i - 0.2), (e_ - s_).days + 1, 0.4,
+                                           color=STATUS_COLOR[st], zorder=4))
+                f_ = fc.get(t["id"])
+                if f_ and not t.get("end") and pe and f_[1] > pe:
+                    ax.add_patch(Rectangle((mdates.date2num(f_[0]), i - 0.3), (f_[1] - f_[0]).days + 1, 0.6,
+                                           fill=False, ec="#e74c3c", ls=":", lw=1.2, zorder=3))
+                end_ = max([x for x in (pe, parse_date(t.get("end")), f_[1] if f_ else None) if x] or [c.today])
+                ax.text(mdates.date2num(end_) + 1.4, i, f"{c.progress(t)}%" + ("  [έλεγχος]" if is_qc(t) else ""),
+                        va="center", fontsize=6.5, color="#333", zorder=5)
+                labels.append(("  " * depth) + _short(t["name"], 46) +
+                              (f"   {ps:%d/%m}–{pe:%d/%m}" if ps and pe else ""))
+            ax.set_yticks(range(len(chunk)))
+            ax.set_yticklabels(labels, fontsize=7)
+            for k, (kind, *_r) in enumerate(chunk):
+                if kind == "g":
+                    ax.get_yticklabels()[k].set_fontweight("bold")
+            ax.axvline(mdates.date2num(c.today) + 0.5, color="#e74c3c", lw=1.2, zorder=6)
+            span = (x1 - x0).days
+            ax.xaxis_date()
+            ax.xaxis.set_major_locator(mdates.DayLocator(interval=1 if span <= 45 else 7 if span <= 200 else 30))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m" if span <= 200 else "%m/%y"))
+            ax.tick_params(axis="x", labelsize=6.5, rotation=90 if span <= 45 else 0)
+            ax.xaxis.tick_top()
+            ax.grid(axis="x", alpha=0.25, zorder=1)
+            for sp_ in ("right", "bottom"):
+                ax.spines[sp_].set_visible(False)
+            fig.text(0.02, 0.965, f"Χρονοδιάγραμμα (Gantt) – {p.get('name', '')}", fontsize=14, fontweight="bold",
+                     color="#1e3a5f")
+            fig.text(0.02, 0.945, f"{fmt_date(today_iso())} · {DAY_MODES[mode]} · {hours_text(p).replace('⏰ ', 'Ωράριο ')}",
+                     fontsize=8.5, color="#555")
+            fig.legend(handles=[Patch(fill=False, ec="#1e3a5f", ls="--", label="Πρόγραμμα"),
+                                Patch(color=STATUS_COLOR["progress"], label="Σε εξέλιξη"),
+                                Patch(color=STATUS_COLOR["done"], label="Ολοκληρώθηκε"),
+                                Patch(fill=False, ec="#e74c3c", ls=":", label="Πρόβλεψη (καθυστέρηση)"),
+                                Line2D([0], [0], color="#e74c3c", lw=1.2, label="Σήμερα"),
+                                Patch(color="#eef1f5", label="Ρεπό"), Patch(color="#fde2e2", label="Αργία / διακοπή")],
+                       loc="upper right", ncol=7, fontsize=7.5, frameon=False, bbox_to_anchor=(0.97, 0.953))
+            fig.text(0.02, 0.02, f"{APP_NAME} v{APP_VERSION} · {CREDIT} · {TEAM}", fontsize=7, color="#1e3a5f")
+            fig.text(0.98, 0.02, f"Σελίδα {pg + 1} / {n_pages}", fontsize=7, color="#1e3a5f", ha="right")
+            pdf.savefig(fig)
+    return len(rows), n_pages
 
 
 def _fig_png(draw, c, tasks, w_in, h_in):
@@ -10817,8 +10937,6 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
         self._act(tb, "🧙 Νέο έργο", self.new_project, True)
         self._act(tb, "⚙ Στοιχεία έργου", self.edit_project, True)
-        a = self._act(tb, "📅 MS Project", lambda: self.import_msp(), True)
-        a.setToolTip("Εισαγωγή / ενημέρωση χρονοδιαγράμματος από MS Project (.mpp, .xml) – ή σύρετε το αρχείο στο παράθυρο")
         tb.addSeparator()
         self._act(tb, "📓 Γράψε τι έγινε", lambda: self.log_add(), True)
         a = self.a_undo = self._act(tb, "↶ Αναίρεση", lambda: self.undo(), True)
@@ -10828,9 +10946,17 @@ class MainWindow(QMainWindow):
         a.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
         a.setToolTip("Επανάληψη ό,τι αναιρέθηκε (Ctrl+Y)")
         tb.addSeparator()
-        self._act(tb, "📄 PDF Report", self.export_pdf)
-        self._act(tb, "📅 Εβδομαδιαία αναφορά", self.export_weekly)
-        self._act(tb, "📊 Excel", self.export_excel)
+        for txt_, builder in (("📤 Εξαγωγή ▾", self._menu_export), ("📥 Εισαγωγή ▾", self._menu_import)):
+            bt = QToolButton()
+            bt.setText(txt_)
+            bt.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            mm = QMenu(bt)
+            builder(mm)
+            bt.setMenu(mm)
+            bt.setStyleSheet("QToolButton::menu-indicator{image:none;}")
+            tb.addWidget(bt)
+            if txt_.startswith("📥"):
+                self.edit_widgets.append(bt)
         tb.addSeparator()
         self._act(tb, "📱 Κινητά", self.phone_dialog)
         self._act(tb, "🔄 Ανανέωση", self.reload)
@@ -10847,27 +10973,14 @@ class MainWindow(QMainWindow):
         self._act(m, "Διπλότυπο έργου", self.duplicate_project, True)
         self._act(m, "Διαγραφή έργου", self.delete_project, True)
         m.addSeparator()
-        self._act(m, "PDF Report…", self.export_pdf)
-        self._act(m, "Εβδομαδιαία αναφορά PDF…", self.export_weekly)
-        m.addSeparator()
-        self._act(m, "Εξαγωγή Excel…", self.export_excel)
-        self._act(m, "Εξαγωγή CSV…", self.export_csv)
-        self._act(m, "Πρότυπο Excel για εισαγωγή…", self.excel_template)
-        self._act(m, "Εισαγωγή από Excel…", self.import_excel, True)
-        self._act(m, "📅 Εισαγωγή χρονοδιαγράμματος MS Project (.mpp / .xml)…", lambda: self.import_msp(), True)
-        m.addSeparator()
-        self._act(m, "Εξαγωγή έργου (.json)…", self.export_json)
-        self._act(m, "Εισαγωγή έργου (.json)…", self.import_json, True)
-        m.addSeparator()
-        mdb = m.addMenu("🗄 Βάση έργου (SQLite)")
-        self._act(mdb, "📤 Αντίγραφο της βάσης του έργου…", self.db_export)
-        self._act(mdb, "📥 Άνοιγμα βάσης έργου από αρχείο…", self.db_import, True)
-        self._act(mdb, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
+        self._act(m, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
         m.addSeparator()
         self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)
+        self._menu_export(mb.addMenu("Εξαγωγή"))
+        self._menu_import(mb.addMenu("Εισαγωγή"))
         me = mb.addMenu("Επεξεργασία")
         self.m_undo = QAction("↶ Αναίρεση\tCtrl+Z", self); self.m_undo.triggered.connect(lambda: self.undo())
         self.m_redo = QAction("↷ Επανάληψη\tCtrl+Y", self); self.m_redo.triggered.connect(self.redo)
@@ -10894,9 +11007,9 @@ class MainWindow(QMainWindow):
         l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet(f"font-weight:bold;color:{T['text']};")
         self.cb_unit = QComboBox(); self.cb_unit.setMinimumWidth(180)
         self.cb_unit.currentIndexChanged.connect(lambda *_: self.refresh())
-        self.cb_proj.setMaximumWidth(16777215)
         self.cb_proj.view().setMinimumWidth(700)
-        hp.addWidget(l); hp.addWidget(self.cb_proj, 3); hp.addSpacing(16); hp.addWidget(l2); hp.addWidget(self.cb_unit)
+        self.cb_proj.currentTextChanged.connect(lambda *_: self._fit_proj_combo())
+        hp.addWidget(l); hp.addWidget(self.cb_proj, 0); hp.addSpacing(16); hp.addWidget(l2); hp.addWidget(self.cb_unit)
         hp.addSpacing(14)
         self.lbl_info = ElideLabel(); self.lbl_info.setStyleSheet(f"color:{T['muted']};")
         hp.addWidget(self.lbl_info, 1)
@@ -11393,6 +11506,7 @@ class MainWindow(QMainWindow):
             self.cb_proj.setItemData(self.cb_proj.count() - 1, " ".join(p["name"].split()), Qt.ItemDataRole.ToolTipRole)
         self.cb_proj.setCurrentIndex(max(0, min(idx, len(self.store.projects) - 1)))
         self.cb_proj.blockSignals(False)
+        self._fit_proj_combo()
         self._project_changed()
 
     def _fill_units(self, keep=None):
@@ -11839,6 +11953,7 @@ class MainWindow(QMainWindow):
             self.cb_proj.setItemData(self.cb_proj.count() - 1, " ".join(p["name"].split()), Qt.ItemDataRole.ToolTipRole)
         self.cb_proj.setCurrentIndex(idx)
         self.cb_proj.blockSignals(False)
+        self._fit_proj_combo()
         self._fill_units(sel)
         self._fill_library()
         self._build_add_menu()
@@ -13237,6 +13352,50 @@ class MainWindow(QMainWindow):
                 "log": o.chk_log.isChecked(), "photos": o.chk_ph.isChecked()}
         self._run_pdf(f, lambda: build_full_pdf(f, self.store, p, opts))
 
+    def _fit_proj_combo(self):
+        """Το κουτί «Έργο» όσο φαρδύ χρειάζεται το όνομα (όχι άδειος χώρος) – ο υπόλοιπος χώρος για τις πληροφορίες."""
+        cb = self.cb_proj
+        fm = cb.fontMetrics()
+        w = fm.horizontalAdvance(cb.currentText() or "Έργο") + 64
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        w = max(260, min(w, int(scr.width() * 0.42)))
+        cb.setMinimumWidth(w)
+        cb.setMaximumWidth(w)
+        cb.setToolTip(cb.currentText())
+
+    def _menu_export(self, m):
+        """📤 Όλες οι εξαγωγές σε ένα μενού (μενού και γραμμή εργαλείων)."""
+        mp = m.addMenu("📄 PDF Report")
+        self._act(mp, "📄 Πλήρης αναφορά έργου…", self.export_pdf)
+        self._act(mp, "📅 Εβδομαδιαία αναφορά…", self.export_weekly)
+        self._act(m, "📊 Gantt (PDF)…", self.export_gantt)
+        m.addSeparator()
+        self._act(m, "📗 Excel…", self.export_excel)
+        self._act(m, "📄 CSV…", self.export_csv)
+        m.addSeparator()
+        self._act(m, "🗄 Βάση έργου (SQLite – πλήρες αντίγραφο)…", self.db_export)
+        self._act(m, "🧾 Έργο σε JSON (αντίγραφο / μεταφορά)…", self.export_json)
+
+    def _menu_import(self, m):
+        """📥 Όλες οι εισαγωγές σε ένα μενού."""
+        self._act(m, "📅 Χρονοδιάγραμμα MS Project / Primavera (.mpp .xml .xer)…", lambda: self.import_msp(), True)
+        m.addSeparator()
+        self._act(m, "📗 Εργασίες από Excel…", self.import_excel, True)
+        self._act(m, "📋 Πρότυπο Excel για εισαγωγή (κενό αρχείο)…", self.excel_template)
+        m.addSeparator()
+        self._act(m, "🗄 Βάση έργου (SQLite) – άνοιγμα αντιγράφου…", self.db_import, True)
+        self._act(m, "🧾 Έργο από JSON…", self.import_json, True)
+
+    def export_gantt(self):
+        p = self.project
+        f, _ = QFileDialog.getSaveFileName(self, "Εξαγωγή Gantt (PDF)",
+                                           self._docs(f"Gantt_{self._safe(p['name'])}_{dt.date.today():%Y%m%d}.pdf"),
+                                           "PDF (*.pdf)")
+        if not f:
+            return
+        f = f if f.lower().endswith(".pdf") else f + ".pdf"
+        self._run_pdf(f, lambda: build_gantt_pdf(f, p, self.cur_unit()))
+
     def export_weekly(self):
         p = self.project
         d = WeeklyDialog(self, p)
@@ -13918,6 +14077,7 @@ class MainWindow(QMainWindow):
             self.cb_proj.setItemData(self.cb_proj.count() - 1, " ".join(p["name"].split()), Qt.ItemDataRole.ToolTipRole)
         self.cb_proj.setCurrentIndex(idx)
         self.cb_proj.blockSignals(False)
+        self._fit_proj_combo()
         self.cur_pid = self.project["id"]
         self._fill_units(keep)
         self._fill_library()
