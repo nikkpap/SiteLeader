@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2350,7 +2350,10 @@ class PdfKit:
     def info_table(self, rows):
         from reportlab.platypus import Table, TableStyle
         data = [[self.P(f"<b>{k}</b>", self.n), self.para(v or "—", self.n)] for k, v in rows]
-        t = Table(data, colWidths=[40 * self.mm, self.FW - 40 * self.mm])
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+        lw = max([stringWidth(str(k), "DejaVu-Bold", self.n.fontSize) for k, _ in rows] or [0]) + 14
+        lw = max(30 * self.mm, min(lw, 70 * self.mm))
+        t = Table(data, colWidths=[lw, self.FW - lw])
         t.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, -1), self.colors.HexColor("#eef2f7")),
                                ("GRID", (0, 0), (-1, -1), 0.4, self.colors.HexColor("#c9d3df")),
                                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -2376,11 +2379,107 @@ class PdfKit:
                                ("BACKGROUND", (1, 0), (1, 0), self.colors.HexColor("#e3e6ea"))]))
         return t
 
-    def table(self, head, rows, widths, total_row=False, zebra=True):
+    def auto_widths(self, data, hint=None):
+        """Πλάτη στηλών από το περιεχόμενο (όπως το «αυτόματο πλάτος» του Excel):
+        καμία λέξη δεν σπάει στη μέση, οι μικρές στήλες παίρνουν όσο χρειάζονται, οι μεγάλες μοιράζονται τον υπόλοιπο χώρο."""
+        import re
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+        ncol = max(len(r) for r in data)
+        pad = 6.5
+        nat, mn = [0.0] * ncol, [0.0] * ncol
+        for ri, row in enumerate(data):
+            for ci, cell in enumerate(row):
+                if cell is None or cell == "":
+                    continue
+                if hasattr(cell, "text") and hasattr(cell, "style"):
+                    raw, st = cell.text, cell.style
+                    bold = "<b>" in raw or st.fontName.endswith("Bold")
+                    size = st.fontSize
+                elif isinstance(cell, str):
+                    raw, bold, size = cell, False, self.c.fontSize
+                else:
+                    continue
+                raw = re.sub(r"<br\s*/?>", "\n", raw)
+                txt = re.sub(r"<[^>]+>", "", raw).replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<") \
+                    .replace("&gt;", ">")
+                fn = "DejaVu-Bold" if bold else "DejaVu"
+                for line in txt.split("\n"):
+                    lead = len(line) - len(line.lstrip(" "))
+                    w = stringWidth(line, fn, size)
+                    nat[ci] = max(nat[ci], w + pad)
+                    words = line.split() or [""]
+                    ww = max(stringWidth(x, fn, size) for x in words) + stringWidth(" " * lead, fn, size)
+                    mn[ci] = max(mn[ci], ww + pad)
+        FW = self.FW
+        mn = [min(m, FW * 0.35) for m in mn]
+        nat = [max(n, m) for n, m in zip(nat, mn)]
+        self._last_min = sum(mn)
+        if sum(mn) >= FW:
+            return [m * FW / sum(mn) for m in mn]
+        if sum(nat) <= FW:
+            extra = FW - sum(nat)
+            # ο επιπλέον χώρος πάει στις στήλες με κείμενο (τις φαρδιές), όχι στους αριθμούς
+            big = [i for i in range(ncol) if nat[i] >= 0.12 * FW] or list(range(ncol))
+            tot = sum(nat[i] for i in big) or 1
+            return [nat[i] + (extra * nat[i] / tot if i in big else 0) for i in range(ncol)]
+        rem = FW - sum(mn)
+        need = [n - m for n, m in zip(nat, mn)]
+        # γεμίζει πρώτα πλήρως όσες στήλες χωράνε, οι μεγάλες μοιράζονται τα υπόλοιπα
+        w = list(mn)
+        open_ = [i for i in range(ncol) if need[i] > 0]
+        while open_ and rem > 0.5:
+            share = rem / len(open_)
+            small = [i for i in open_ if need[i] <= share]
+            if small:
+                for i in small:
+                    w[i] += need[i]
+                    rem -= need[i]
+                    open_.remove(i)
+                continue
+            tot = sum(need[i] for i in open_)
+            for i in open_:
+                w[i] += rem * need[i] / tot
+            rem = 0
+        return w
+
+    def _scaled(self, data, f):
+        from reportlab.platypus import Paragraph
+        from reportlab.lib.styles import ParagraphStyle
+        cache = {}
+
+        def sty(st):
+            if st.name not in cache:
+                cache[st.name] = ParagraphStyle(st.name + "_s", parent=st, fontSize=st.fontSize * f,
+                                                leading=st.leading * f)
+            return cache[st.name]
+        out = []
+        for row in data:
+            nr = []
+            for cell in row:
+                if isinstance(cell, Paragraph):
+                    import re
+                    txt = re.sub(r"size=(['\"]?)(\d+(?:\.\d+)?)\1",
+                                 lambda m: f"size={m.group(1)}{float(m.group(2)) * f:.1f}{m.group(1)}", cell.text)
+                    nr.append(Paragraph(txt, sty(cell.style)))
+                else:
+                    nr.append(cell)
+            out.append(nr)
+        return out
+
+    def table(self, head, rows, widths=None, total_row=False, zebra=True, auto=True):
         from reportlab.platypus import Table, TableStyle
         data = [[self.P(h, self.cb) for h in head]] + rows
-        sc = self.FW / sum(widths)
-        t = Table(data, colWidths=[w * sc for w in widths], repeatRows=1)
+        if auto or not widths:
+            cw = self.auto_widths(data, widths)
+            if self._last_min > self.FW:
+                # δεν χωράνε ολόκληρες λέξεις → μικραίνουν λίγο τα γράμματα του πίνακα (όχι κάτω από 75%)
+                f = max(0.75, self.FW / self._last_min * 0.98)
+                data = self._scaled(data, f)
+                cw = self.auto_widths(data, widths)
+        else:
+            sc = self.FW / sum(widths)
+            cw = [w * sc for w in widths]
+        t = Table(data, colWidths=cw, repeatRows=1)
         st = [("BACKGROUND", (0, 0), (-1, 0), self.navy),
               ("GRID", (0, 0), (-1, -1), 0.3, self.colors.HexColor("#c9d3df")),
               ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
