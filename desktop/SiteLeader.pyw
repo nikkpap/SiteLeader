@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.15.0"
+APP_VERSION = "1.15.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -84,6 +84,137 @@ def _pip_install(pkgs):
     return run(base + pkgs) or run(base + ["--user"] + pkgs)
 
 
+def _pip_one(pkg):
+    flags = 0x08000000 if os.name == "nt" else 0
+
+    def run(cmd):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, creationflags=flags).returncode == 0
+        except Exception:
+            return False
+    base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+    return run(base + [pkg]) or run(base + ["--user", pkg])
+
+
+_PKG_LABEL = {"PyQt6": "Γραφικό περιβάλλον (PyQt6)", "matplotlib": "Διαγράμματα (matplotlib)",
+              "reportlab": "Αναφορές PDF (reportlab)", "openpyxl": "Excel (openpyxl)", "Pillow": "Εικόνες (Pillow)",
+              "qrcode": "QR για κινητά (qrcode)", "pillow-heif": "Φωτογραφίες iPhone (pillow-heif)"}
+
+
+def _splash_tk(miss):
+    """🎨 Οθόνη εκκίνησης (tkinter – υπάρχει πάντα στην Python) που εγκαθιστά μόνη της ό,τι λείπει,
+    με λογότυπο και μπάρα προόδου. Επιστρέφει True αν όλα εγκαταστάθηκαν."""
+    import tkinter as tk
+    W, H = 620, 380
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.configure(bg="#0f1b2d")
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 2}")
+    try:
+        root.attributes("-topmost", True)
+    except Exception:
+        pass
+    cv = tk.Canvas(root, width=W, height=H, highlightthickness=0, bd=0, bg="#0f1b2d")
+    cv.pack(fill="both", expand=True)
+
+    def lerp(c1, c2, t):
+        a_ = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+        b_ = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#%02x%02x%02x" % tuple(int(a_[k] + (b_[k] - a_[k]) * t) for k in range(3))
+    for y in range(H):                                     # φόντο με διαβάθμιση
+        cv.create_line(0, y, W, y, fill=lerp("#0f1b2d", "#13324f", y / H))
+    cv.create_rectangle(1, 1, W - 2, H - 2, outline="#2e86de")
+    # λογότυπο: στρογγυλό τετράγωνο με διαβάθμιση + γερανός + μπάρες προόδου
+    x0, y0, S = 44, 58, 132
+    for i in range(S):
+        cv.create_line(x0, y0 + i, x0 + S, y0 + i, fill=lerp("#2e86de", "#10ac84", i / S))
+    for cx, cy in ((x0, y0), (x0 + S, y0), (x0, y0 + S), (x0 + S, y0 + S)):     # στρογγυλεμένες γωνίες
+        r = 14
+        cv.create_rectangle(cx - (r if cx > x0 else 0), cy - (r if cy > y0 else 0),
+                            cx + (r if cx == x0 else 0), cy + (r if cy == y0 else 0), fill="#0f1b2d", outline="")
+    for cx, cy, st in ((x0, y0, 90), (x0 + S - 28, y0, 0), (x0, y0 + S - 28, 180), (x0 + S - 28, y0 + S - 28, 270)):
+        cv.create_arc(cx, cy, cx + 28, cy + 28, start=st, extent=90, style="pieslice",
+                      fill=lerp("#2e86de", "#10ac84", (cy - y0 + 14) / S), outline="")
+    wc = "#ffffff"
+    m = x0 + 34                                             # πύργος γερανού
+    cv.create_line(m, y0 + 112, m, y0 + 26, fill=wc, width=4)
+    cv.create_line(m + 10, y0 + 112, m + 10, y0 + 26, fill=wc, width=4)
+    for k in range(4):
+        yy = y0 + 106 - k * 20
+        cv.create_line(m, yy, m + 10, yy - 20, fill=wc, width=2)
+    cv.create_line(m - 14, y0 + 26, x0 + 116, y0 + 26, fill=wc, width=4)     # μπούμα
+    cv.create_line(m + 5, y0 + 14, x0 + 116, y0 + 26, fill=wc, width=2)
+    cv.create_line(m + 5, y0 + 14, m - 14, y0 + 26, fill=wc, width=2)
+    cv.create_line(x0 + 98, y0 + 26, x0 + 98, y0 + 52, fill=wc, width=2)     # γάντζος
+    cv.create_rectangle(x0 + 92, y0 + 52, x0 + 104, y0 + 60, fill=wc, outline="")
+    for k, hh in enumerate((18, 30, 44)):                   # μπάρες προόδου = «κτίριο που ανεβαίνει»
+        bx = x0 + 66 + k * 18
+        cv.create_rectangle(bx, y0 + 112 - hh, bx + 13, y0 + 112, fill=wc, outline="")
+    cv.create_line(x0 + 14, y0 + 116, x0 + S - 14, y0 + 116, fill=wc, width=3)
+    # κείμενα
+    cv.create_text(206, 92, text=APP_NAME, anchor="w", fill="#ffffff", font=("Segoe UI", 30, "bold"))
+    cv.create_text(208, 134, text="Πρόοδος εργασιών εργοταξίου", anchor="w", fill="#9fc5e8", font=("Segoe UI", 13))
+    cv.create_text(208, 162, text=f"έκδοση {APP_VERSION}", anchor="w", fill="#6c8db0", font=("Segoe UI", 10))
+    st = cv.create_text(44, 236, text="Προετοιμασία…", anchor="w", fill="#e8f1fb", font=("Segoe UI", 11, "bold"))
+    sub = cv.create_text(44, 258, text="Πρώτη εκκίνηση: εγκαθίστανται αυτόματα όσα χρειάζεται η εφαρμογή",
+                         anchor="w", fill="#8fa9c4", font=("Segoe UI", 9))
+    bx0, by0, bx1, by1 = 44, 278, W - 44, 296
+    cv.create_rectangle(bx0, by0, bx1, by1, fill="#1d2f45", outline="#2b4a6b")
+    bar = cv.create_rectangle(bx0 + 1, by0 + 1, bx0 + 1, by1 - 1, fill="#2e86de", outline="")
+    shine = cv.create_rectangle(bx0, by0 + 1, bx0, by1 - 1, fill="#5dade2", outline="")
+    pct = cv.create_text(bx1, 316, text="0%", anchor="e", fill="#e8f1fb", font=("Segoe UI", 10, "bold"))
+    cv.create_text(44, 316, text="Χρειάζεται σύνδεση στο internet · 1–3 λεπτά", anchor="w", fill="#6c8db0",
+                   font=("Segoe UI", 9))
+    cv.create_text(W // 2, H - 22, text=f"{CREDIT}  ·  {TEAM}", fill="#6c8db0", font=("Segoe UI", 9))
+    state = {"target": 0.0, "shown": 0.0, "done": False, "ok": True, "text": "", "t": 0}
+
+    def tick():
+        # «ψεύτικη» ομαλή πρόοδος: πλησιάζει τον στόχο, και μέσα σε κάθε βήμα συνεχίζει να κυλά αργά
+        tg = state["target"]
+        state["shown"] += (tg - state["shown"]) * 0.12 + 0.0008
+        state["shown"] = min(state["shown"], tg if state["done"] else min(tg, 0.995))
+        v = max(0.0, min(1.0, state["shown"]))
+        x = bx0 + 1 + (bx1 - bx0 - 2) * v
+        cv.coords(bar, bx0 + 1, by0 + 1, x, by1 - 1)
+        cv.itemconfigure(bar, fill=lerp("#2e86de", "#10ac84", v))
+        state["t"] = (state["t"] + 9) % max(1, int(x - bx0) + 60)
+        sx = bx0 + state["t"] - 60
+        cv.coords(shine, max(bx0 + 1, sx), by0 + 1, max(bx0 + 1, min(x, sx + 46)), by1 - 1)
+        cv.itemconfigure(pct, text=f"{int(v * 100)}%")
+        cv.itemconfigure(st, text=state["text"])
+        if state["done"] and v >= 0.999:
+            root.after(450, root.destroy)
+            return
+        root.after(30, tick)
+
+    def work():
+        flags = 0x08000000 if os.name == "nt" else 0
+        state["text"] = "Έλεγχος εργαλείου εγκατάστασης (pip)…"
+        try:
+            ok_pip = subprocess.run([sys.executable, "-m", "pip", "--version"], capture_output=True,
+                                    creationflags=flags).returncode == 0
+            if not ok_pip:
+                subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"], capture_output=True, creationflags=flags)
+        except Exception:
+            pass
+        n = len(miss)
+        for i, pkg in enumerate(miss):
+            state["text"] = f"Εγκατάσταση {i + 1}/{n}:  {_PKG_LABEL.get(pkg, pkg)}…"
+            state["target"] = (i + 0.85) / (n + 0.4)
+            if not _pip_one(pkg):
+                state["ok"] = False
+            state["target"] = (i + 1) / (n + 0.4)
+        state["text"] = "✔ Όλα έτοιμα – ξεκινάμε!" if state["ok"] else "Κάποια πακέτα δεν εγκαταστάθηκαν…"
+        state["target"] = 1.0
+        state["done"] = True
+
+    threading.Thread(target=work, daemon=True).start()
+    root.after(30, tick)
+    root.mainloop()
+    return state["ok"]
+
+
 def bootstrap():
     miss = _missing()
     if not miss:
@@ -101,24 +232,13 @@ def bootstrap():
         else:
             print(msg)
         sys.exit(1)
-    result = {"ok": False}
     if tk is None:
-        result["ok"] = _pip_install(miss)
+        _pip_install(miss)
     else:
-        root = tk.Tk()
-        root.title(f"{APP_NAME} v{APP_VERSION} – Εγκατάσταση")
-        root.geometry("480x170")
-        root.resizable(False, False)
-        tk.Label(root, text="Εγκατάσταση απαραίτητων πακέτων…\n\n" + ", ".join(miss) +
-                 "\n\nΠαρακαλώ περιμένετε (1–3 λεπτά). Χρειάζεται internet.",
-                 font=("Segoe UI", 10), justify="center").pack(expand=True, fill="both")
-
-        def work():
-            result["ok"] = _pip_install(miss)
-            root.after(0, root.destroy)
-
-        threading.Thread(target=work, daemon=True).start()
-        root.mainloop()
+        try:
+            _splash_tk(miss)
+        except Exception:
+            _pip_install(miss)
     try:
         site.addsitedir(site.getusersitepackages())
     except Exception:
@@ -13499,15 +13619,146 @@ class MainWindow(QMainWindow):
 
 
 # ════════════════════════════════════════════════════════════════════
+def logo_pixmap(size=128):
+    """🎨 Λογότυπο SiteLeader: γερανός + «κτίριο» από μπάρες προόδου σε διαβάθμιση μπλε → πράσινο."""
+    from PyQt6.QtGui import QPainter, QPen, QLinearGradient, QPainterPath
+    from PyQt6.QtCore import QRectF, QPointF
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    pn = QPainter(pm)
+    pn.setRenderHint(QPainter.RenderHint.Antialiasing)
+    k = size / 132.0
+    gr = QLinearGradient(0, 0, size * 0.4, size)
+    gr.setColorAt(0, QColor("#2e86de")); gr.setColorAt(1, QColor("#10ac84"))
+    path = QPainterPath(); path.addRoundedRect(QRectF(0, 0, size, size), 22 * k, 22 * k)
+    pn.fillPath(path, gr)
+    pen = QPen(QColor("white"), 4 * k); pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pn.setPen(pen)
+    m = 34 * k
+    pn.drawLine(QPointF(m, 112 * k), QPointF(m, 26 * k))
+    pn.drawLine(QPointF(m + 10 * k, 112 * k), QPointF(m + 10 * k, 26 * k))
+    pn.drawLine(QPointF(m - 14 * k, 26 * k), QPointF(116 * k, 26 * k))
+    pn.setPen(QPen(QColor("white"), 2 * k))
+    for i in range(4):
+        yy = (106 - i * 20) * k
+        pn.drawLine(QPointF(m, yy), QPointF(m + 10 * k, yy - 20 * k))
+    pn.drawLine(QPointF(m + 5 * k, 14 * k), QPointF(116 * k, 26 * k))
+    pn.drawLine(QPointF(m + 5 * k, 14 * k), QPointF(m - 14 * k, 26 * k))
+    pn.drawLine(QPointF(98 * k, 26 * k), QPointF(98 * k, 52 * k))
+    pn.setPen(Qt.PenStyle.NoPen); pn.setBrush(QColor("white"))
+    pn.drawRect(QRectF(92 * k, 52 * k, 12 * k, 8 * k))
+    for i, hh in enumerate((18, 30, 44)):
+        pn.drawRoundedRect(QRectF((66 + i * 18) * k, (112 - hh) * k, 13 * k, hh * k), 1.5 * k, 1.5 * k)
+    pn.setPen(QPen(QColor("white"), 3 * k))
+    pn.drawLine(QPointF(14 * k, 116 * k), QPointF(118 * k, 116 * k))
+    pn.end()
+    return pm
+
+
+class Splash(QWidget):
+    """🎨 Οθόνη εκκίνησης με λογότυπο και μπάρα προόδου (κάθε άνοιγμα, μέχρι να ετοιμαστεί το παράθυρο)."""
+
+    def __init__(self, note=""):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen |
+                         Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(620, 380)
+        self.v, self.target, self.text, self.note = 0.0, 0.0, "Εκκίνηση…", note
+        self.logo = logo_pixmap(132)
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.move(scr.center().x() - 310, scr.center().y() - 190)
+        self._t = QTimer(self)
+        self._t.timeout.connect(self._tick)
+        self._t.start(16)
+        self._shine = 0
+
+    def step(self, v, text):
+        self.target, self.text = v, text
+        for _ in range(6):
+            self._tick()
+            QApplication.processEvents()
+
+    def _tick(self):
+        self.v += (self.target - self.v) * 0.18 + 0.001
+        self.v = min(self.v, self.target if self.target >= 1 else min(self.target, 0.995))
+        self._shine = (self._shine + 8) % 700
+        self.update()
+
+    def finish(self, w, ms=380):
+        """Γεμίζει ως το 100% και ανοίγει το κεντρικό παράθυρο."""
+        self.step(1.0, "✔ Έτοιμο!")
+        t0 = time.time()
+        while self.v < 0.999 and time.time() - t0 < 1.2:
+            self._tick()
+            QApplication.processEvents()
+            time.sleep(0.016)
+        QTimer.singleShot(ms, lambda: (w.show(), w.raise_(), w.activateWindow(), self.close()))
+
+    def paintEvent(self, e):
+        from PyQt6.QtGui import QPainter, QLinearGradient, QPainterPath, QPen
+        from PyQt6.QtCore import QRectF
+        pn = QPainter(self)
+        pn.setRenderHint(QPainter.RenderHint.Antialiasing)
+        W, H = self.width(), self.height()
+        path = QPainterPath(); path.addRoundedRect(QRectF(0.5, 0.5, W - 1, H - 1), 16, 16)
+        bg = QLinearGradient(0, 0, 0, H)
+        bg.setColorAt(0, QColor("#0f1b2d")); bg.setColorAt(1, QColor("#13324f"))
+        pn.fillPath(path, bg)
+        pn.setPen(QPen(QColor("#2e86de"), 1)); pn.drawPath(path)
+        pn.drawPixmap(44, 58, self.logo)
+
+        def txt(x, y, s_, size, color, bold=False, align=Qt.AlignmentFlag.AlignLeft):
+            f = QFont("Segoe UI", size); f.setBold(bold)
+            pn.setFont(f); pn.setPen(QColor(color))
+            pn.drawText(QRectF(x, y, W - x - 44 if align != Qt.AlignmentFlag.AlignHCenter else W, 40),
+                        align | Qt.AlignmentFlag.AlignVCenter, s_)
+        txt(206, 70, APP_NAME, 30, "#ffffff", True)
+        txt(208, 114, "Πρόοδος εργασιών εργοταξίου", 13, "#9fc5e8")
+        txt(208, 142, f"έκδοση {APP_VERSION}", 10, "#6c8db0")
+        txt(44, 216, self.text, 11, "#e8f1fb", True)
+        if self.note:
+            txt(44, 238, self.note, 9, "#8fa9c4")
+        bx, by, bw, bh = 44, 278, W - 88, 18
+        trk = QPainterPath(); trk.addRoundedRect(QRectF(bx, by, bw, bh), 9, 9)
+        pn.fillPath(trk, QColor("#1d2f45"))
+        v = max(0.0, min(1.0, self.v))
+        if v > 0:
+            gr = QLinearGradient(bx, 0, bx + bw, 0)
+            gr.setColorAt(0, QColor("#2e86de")); gr.setColorAt(1, QColor("#10ac84"))
+            fill = QPainterPath(); fill.addRoundedRect(QRectF(bx, by, max(bh, bw * v), bh), 9, 9)
+            pn.fillPath(fill, gr)
+            sx = bx + (self._shine / 700.0) * bw * v
+            sh = QLinearGradient(sx - 40, 0, sx + 40, 0)
+            c0 = QColor(255, 255, 255, 0); c1 = QColor(255, 255, 255, 90)
+            sh.setColorAt(0, c0); sh.setColorAt(0.5, c1); sh.setColorAt(1, c0)
+            pn.save(); pn.setClipPath(fill); pn.fillRect(QRectF(sx - 40, by, 80, bh), sh); pn.restore()
+        txt(44, 300, "Nikolaos K. Paridis (aka nikkpap)  ·  ALU DEV TEAM", 9, "#6c8db0")
+        txt(44, 300, f"{int(v * 100)}%", 10, "#e8f1fb", True, Qt.AlignmentFlag.AlignRight)
+        pn.end()
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    apply_theme(app, load_config().get("theme", "auto"))
+    app.setWindowIcon(QIcon(logo_pixmap(256)))
+    cfg = load_config()
+    sp = None
+    if cfg.get("splash", True) and not any(a in sys.argv for a in ("--no-splash",)):
+        sp = Splash("✔ Η εγκατάσταση ολοκληρώθηκε – καλή δουλειά!" if "--after-install" in sys.argv else "")
+        sp.show()
+        sp.step(0.12, "Φόρτωση ρυθμίσεων και θέματος…")
+    apply_theme(app, cfg.get("theme", "auto"))
     app.setFont(QFont("Segoe UI", 10))
     app._uifix = UiFix(app)
     app.installEventFilter(app._uifix)
+    if sp:
+        sp.step(0.35, "Άνοιγμα έργων και βάσεων δεδομένων…")
     w = MainWindow()
-    w.show()
+    if sp:
+        sp.step(0.8, "Προετοιμασία πινάκων, Gantt και αναφορών…")
+        sp.finish(w)
+    else:
+        w.show()
     QTimer.singleShot(0, w.fit_layout)
     code = app.exec()
     if not w.readonly:
