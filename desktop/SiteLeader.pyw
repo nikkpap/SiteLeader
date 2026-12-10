@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.15.1"
+APP_VERSION = "1.16.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4551,20 +4551,40 @@ def msp_apply(p, s, opts, library=()):
     weights = msp_weights(leaves, opts.get("weights", "dur"))
     existing = {t.get("msp_uid"): t for t in p["tasks"] if t.get("msp_uid")} if upd else {}
     by_uid, added, updated, moved = {}, 0, 0, 0
+    grp_unit = {}                       # ομάδα χρονοδιαγράμματος → θεμέλιο (ακόμα κι αν το μετονόμασες)
+    for L in msp_leaves(s, True):
+        if L["uid"] in existing and L["uid"] in keyof:
+            grp_unit.setdefault(keyof[L["uid"]], existing[L["uid"]].get("unit"))
     for L in leaves:
         ps, pe = L["start"], L["finish"]
         t = existing.get(L["uid"])
         uname = one_name or names.get(keyof[L["uid"]], "Γενικά")
         if t is None:
+            uid_ = grp_unit.get(keyof[L["uid"]]) if upd and not one_name else None
+            if uid_ not in {u["id"] for u in p["units"]}:
+                uid_ = unit_id(uname)
             t = {"id": new_id(), "msp_uid": L["uid"], "name": nice_name(L["name"]), "weight": weights[L["uid"]],
-                 "unit": unit_id(uname)}
+                 "unit": uid_}
             lib = msp_lib_match(L["name"], library)
             if lib:
                 t["category"] = lib.get("category", "")
                 t["uom"] = lib.get("uom", "")
                 t["checklist"] = [{"text": c, "done": False} for c in lib.get("checklist", [])]
             migrate_task(t, p)
-            p["tasks"].append(t)
+            if upd:                     # ενημέρωση: η νέα εργασία μπαίνει δίπλα στην προηγούμενή της, η σειρά σου μένει
+                prev = None
+                for L2 in leaves:
+                    if L2["uid"] == L["uid"]:
+                        break
+                    if L2["uid"] in by_uid and by_uid[L2["uid"]].get("unit") == t["unit"]:
+                        prev = by_uid[L2["uid"]]
+                    elif L2["uid"] in existing and existing[L2["uid"]].get("unit") == t["unit"]:
+                        prev = existing[L2["uid"]]
+                same = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == t["unit"]]
+                k = (p["tasks"].index(prev) + 1) if prev in p["tasks"] else ((same[-1] + 1) if same else len(p["tasks"]))
+                p["tasks"].insert(k, t)
+            else:
+                p["tasks"].append(t)
             added += 1
         else:
             if t.get("plan_start") != ps.isoformat() or t.get("plan_end") != pe.isoformat():
@@ -4574,6 +4594,7 @@ def msp_apply(p, s, opts, library=()):
             updated += 1
         t["msp_name"] = L["name"]
         t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
+        t["snet"] = ps.isoformat()          # οι ημερομηνίες του χρονοδιαγράμματος μένουν (οι συνδέσεις μόνο σπρώχνουν αργότερα)
         t["wbs"] = L.get("wbs", "")
         if opts.get("progress", True) and L["pct"] > 0 and not t.get("start"):
             t["start"] = (L["act_start"] or ps).isoformat()
@@ -4588,24 +4609,38 @@ def msp_apply(p, s, opts, library=()):
     for L in leaves:
         for a in L["parents"]:
             leaf_of.setdefault(a, []).append(L["uid"])
+    ref = dict(existing)                # για συνδέσεις και με εργασίες που δεν ενημερώθηκαν (ξετσεκαρισμένες)
+    ref.update(by_uid)
     for L in leaves:
         deps, links = [], {}
         lk = {u: (ty, lag) for u, ty, lag in L.get("links") or []}
         for u in L["preds"]:
-            for v in ([u] if u in by_uid else leaf_of.get(u, []) if by.get(u, {}).get("summary") else []):
-                if v in by_uid and by_uid[v]["id"] not in deps and v != L["uid"]:
-                    deps.append(by_uid[v]["id"])
+            for v in ([u] if u in ref else leaf_of.get(u, []) if by.get(u, {}).get("summary") else []):
+                if v in ref and ref[v]["id"] not in deps and v != L["uid"]:
+                    deps.append(ref[v]["id"])
                     ty, lag = lk.get(u, ("FS", 0))
                     if ty != "FS" or lag:
-                        links[by_uid[v]["id"]] = {"t": ty, "lag": int(round(lag))}
-        by_uid[L["uid"]]["deps"] = deps
-        by_uid[L["uid"]]["links"] = links
-    order = {L["uid"]: i for i, L in enumerate(leaves)}
-    p["tasks"].sort(key=lambda t: (0, order[t["msp_uid"]]) if t.get("msp_uid") in order else (1, 0))
+                        links[ref[v]["id"]] = {"t": ty, "lag": int(round(lag))}
+        t = by_uid[L["uid"]]
+        # οι δικές σου συνδέσεις μένουν· αντικαθίστανται μόνο όσες είχαν έρθει από το χρονοδιάγραμμα
+        if "msp_deps" in t:
+            old_msp = set(t["msp_deps"])
+        else:                           # παλιά εισαγωγή: όσες δείχνουν σε εργασίες του χρονοδιαγράμματος
+            msp_ids = {x["id"] for x in p["tasks"] if x.get("msp_uid")}
+            old_msp = {d for d in t.get("deps", []) if d in msp_ids}
+        mine = [d for d in t.get("deps", []) if d not in old_msp and d not in deps]
+        my_links = {d: v for d, v in (t.get("links") or {}).items() if d in mine}
+        t["deps"] = deps + mine
+        links.update(my_links)
+        t["links"] = links
+        t["msp_deps"] = deps
+    if not upd:
+        order = {L["uid"]: i for i, L in enumerate(leaves)}
+        p["tasks"].sort(key=lambda t: (0, order[t["msp_uid"]]) if t.get("msp_uid") in order else (1, 0))
     known = {L["uid"] for L in msp_leaves(s, True)}
     gone = sum(1 for t in p["tasks"] if t.get("msp_uid") and t["msp_uid"] not in known)
     used = {t.get("unit") for t in p["tasks"]}
-    if len(p["units"]) > 1:
+    if len(p["units"]) > 1 and not upd:
         p["units"] = [u for u in p["units"] if u["id"] in used] or p["units"][:1]
     if not p["units"]:
         p["units"] = [{"id": new_id(), "name": "Γενικά"}]
@@ -8244,6 +8279,32 @@ class BreakdownView(QWidget):
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
 
+def parse_user_date(txt, ref=None):
+    """Ημερομηνία όπως τη γράφει ο χρήστης: 1/12 · 01/12/2026 · 1-12-26 · 2026-12-01 · σήμερα / χθες.
+    Κενό → None (σβήσιμο). Λάθος → ValueError."""
+    import re
+    t = _norm(txt or "").strip()
+    ref = ref or dt.date.today()
+    if not t:
+        return None
+    if t in ("σημερα", "today", "τωρα"):
+        return dt.date.today()
+    if t in ("χθες", "yesterday"):
+        return dt.date.today() - dt.timedelta(days=1)
+    if t in ("αυριο", "tomorrow"):
+        return dt.date.today() + dt.timedelta(days=1)
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", t)
+    if m:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.match(r"^(\d{1,2})[/.\-](\d{1,2})(?:[/.\-](\d{2,4}))?$", t)
+    if not m:
+        raise ValueError(txt)
+    y = int(m.group(3)) if m.group(3) else ref.year
+    if y < 100:
+        y += 2000
+    return dt.date(y, int(m.group(2)), int(m.group(1)))
+
+
 class TaskTree(QTreeWidget):
     """Πίνακας εργασιών: σύρετε μια εργασία πάνω/κάτω (ή σε άλλη ομάδα) για να αλλάξει η σειρά."""
 
@@ -9332,14 +9393,19 @@ class MspImportDialog(QDialog):
         hint = QLabel(f"<span style='color:{T['muted']}'>Ξετσεκάρετε ό,τι δεν θέλετε · διπλό κλικ στη «Ζώνη» για μετονομασία "
                       "(αλλάζει σε όλη την ομάδα)</span>")
         lay.addWidget(hint)
-        self.tbl = QTableWidget(0, 7)
-        self.tbl.setHorizontalHeaderLabels(["✓", "WBS", "Εργασία", "Ζώνη", "Έναρξη", "Λήξη", "Βαρ."])
+        self.lbl_diff = WrapLabel()
+        self.ck_only = QCheckBox("Δείξε μόνο ό,τι αλλάζει (νέες εργασίες / νέες ημερομηνίες / νέα ονόματα)")
+        self.ck_only.toggled.connect(self._filter_rows)
+        hd = QHBoxLayout(); hd.addWidget(self.lbl_diff, 1); hd.addWidget(self.ck_only)
+        lay.addLayout(hd)
+        self.tbl = QTableWidget(0, 8)
+        self.tbl.setHorizontalHeaderLabels(["✓", "WBS", "Εργασία", "Ζώνη", "Έναρξη", "Λήξη", "Βαρ.", "Αλλαγή στο έργο"])
         self.tbl.verticalHeader().setVisible(False)
         self.tbl.setAlternatingRowColors(True)
         hh = self.tbl.horizontalHeader()
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        for i, w in ((0, 34), (1, 80), (3, 260), (4, 92), (5, 92), (6, 50)):
+        for i, w in ((0, 34), (1, 80), (3, 260), (4, 92), (5, 92), (6, 50), (7, 230)):
             self.tbl.setColumnWidth(i, w)
         table_excel(self.tbl, rebuild=self._fill, stretch=False)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -9348,6 +9414,7 @@ class MspImportDialog(QDialog):
         self.tbl.itemChanged.connect(self._edited)
         self.cb_w.currentIndexChanged.connect(self._fill)
         self.cb_u.currentIndexChanged.connect(self._fill)
+        self.r_upd.toggled.connect(self._fill)
         h = QHBoxLayout()
         h.addStretch()
         b = QPushButton("Άκυρο")
@@ -9367,12 +9434,35 @@ class MspImportDialog(QDialog):
         skip = self.skip() if self.tbl.rowCount() else set()
         w = msp_weights(self.leaves, "dur" if self.cb_w.currentIndex() == 0 else "equal")
         one = self.cb_u.currentIndex() == 1
+        upd = self.r_upd.isChecked() and not self.r_upd.isHidden()
+        ex = {t.get("msp_uid"): t for t in self.win.project["tasks"] if t.get("msp_uid")} if upd else {}
+        self.tbl.setColumnHidden(7, not upd)
+        self._chg = {}
+        cnt = {"new": 0, "date": 0, "name": 0, "same": 0}
         self.tbl.setRowCount(len(self.leaves))
         for r, L in enumerate(self.leaves):
+            t0 = ex.get(L["uid"])
+            if not upd:
+                chg, ch_txt = "", ""
+            elif t0 is None:
+                chg, ch_txt = "new", "🆕 νέα εργασία"
+            else:
+                bits = []
+                ps0, pe0 = t0.get("plan_start", ""), t0.get("plan_end", "")
+                if ps0 != L["start"].isoformat() or pe0 != L["finish"].isoformat():
+                    bits.append(f"📅 {fmt_date(ps0) if ps0 else '—'} – {fmt_date(pe0) if pe0 else '—'}  →  "
+                                f"{fmt_date(L['start'].isoformat())} – {fmt_date(L['finish'].isoformat())}")
+                if nice_name(L["name"]) != nice_name(t0.get("msp_name", L["name"])):
+                    bits.append(f"✏️ όνομα: «{t0['name']}» → «{nice_name(L['name'])}»")
+                chg = "date" if bits and bits[0].startswith("📅") else ("name" if bits else "same")
+                ch_txt = "  ·  ".join(bits) or "= χωρίς αλλαγή"
+            if chg:
+                cnt[chg] += 1
+            self._chg[L["uid"]] = chg
             k = self.keyof[L["uid"]]
             un = " ".join((self.s.get("title") or "").split())[:60] if one else self.over.get(k, self.names[k])
             vals = ["", L.get("wbs", ""), L["name"], un, fmt_date(L["start"].isoformat()),
-                    fmt_date(L["finish"].isoformat()), str(w[L["uid"]])]
+                    fmt_date(L["finish"].isoformat()), str(w[L["uid"]]), ch_txt]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if c == 0:
@@ -9385,9 +9475,32 @@ class MspImportDialog(QDialog):
                     it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 if c == 2:
                     it.setToolTip(L["name"])
+                if c == 7 and ch_txt:
+                    it.setToolTip(ch_txt + ("\n\nΞετσεκάρετε για να μείνει όπως είναι στο έργο." if chg != "same" else ""))
+                    it.setForeground(QBrush(QColor({"new": "#27ae60", "date": "#e67e22", "name": "#2e86de"}.get(
+                        chg, T["muted"]))))
                 self.tbl.setItem(r, c, it)
         table_resort(self.tbl)
         self.tbl.blockSignals(False)
+        if upd:
+            gone = sum(1 for u_ in ex if u_ not in {L["uid"] for L in msp_leaves(self.s, True)})
+            self.lbl_diff.setText(
+                f"<b>Ενημέρωση έργου:</b> 🆕 {cnt['new']} νέες · 📅 {cnt['date']} με νέες ημερομηνίες · "
+                f"✏️ {cnt['name']} νέα ονόματα · = {cnt['same']} ίδιες" +
+                (f" · {gone} δεν υπάρχουν πια στο χρονοδιάγραμμα (μένουν στο έργο)" if gone else "") +
+                f"<br><span style='color:{T['muted']}'>Πρόοδος, ημερολόγιο, ανάλυση, φωτογραφίες, δικά σου ονόματα, "
+                "βαρύτητες, σειρά και δικές σου συνδέσεις <b>δεν αλλάζουν</b>. Ξετσεκάρετε ό,τι δεν θέλετε να ενημερωθεί.</span>")
+        else:
+            self.lbl_diff.setText("")
+        self.lbl_diff.setVisible(upd)
+        self.ck_only.setVisible(upd)
+        self._filter_rows()
+
+    def _filter_rows(self, *_):
+        only = self.ck_only.isChecked() and self.ck_only.isVisible()
+        for r in range(self.tbl.rowCount()):
+            uid = self.leaves[orig_row(self.tbl, r)]["uid"]
+            self.tbl.setRowHidden(r, only and self._chg.get(uid) == "same")
 
     def _edited(self, it):
         if it.column() != 3:
@@ -9409,7 +9522,7 @@ class MspImportDialog(QDialog):
             mt = os.path.getmtime(self.path)
         except Exception:
             mt = 0
-        return {"update": self.r_upd.isChecked() and self.r_upd.isVisible(),
+        return {"update": self.r_upd.isChecked() and not self.r_upd.isHidden(),
                 "weights": "dur" if self.cb_w.currentIndex() == 0 else "equal",
                 "units": "one" if self.cb_u.currentIndex() == 1 else "groups",
                 "skip": self.skip(), "unit_names": dict(self.over),
@@ -10841,10 +10954,13 @@ class MainWindow(QMainWindow):
                                                 "Άτομα", "Ώρες", "Ανθρ.ώρες", "Μηχανήματα", "Καιρός", "Σημειώσεις"])
         self.log_tbl.verticalHeader().setVisible(False)
         self.log_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.log_tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.log_tbl.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked |
+                                     QAbstractItemView.EditTrigger.EditKeyPressed |
+                                     QAbstractItemView.EditTrigger.AnyKeyPressed)
         self.log_tbl.setAlternatingRowColors(True)
         table_excel(self.log_tbl, rebuild=lambda: self.refresh_log(), stretch=True)
-        self.log_tbl.doubleClicked.connect(lambda *_: self.log_edit())
+        self.log_tbl.doubleClicked.connect(self._log_dbl)
+        self.log_tbl.itemChanged.connect(self._log_cell_edited)
         l3.addWidget(self.log_tbl, 1)
         self.lbl_log = QLabel(); l3.addWidget(self.lbl_log)
         self.tab_log = w3
@@ -11402,6 +11518,58 @@ class MainWindow(QMainWindow):
                 t["plan_end"] = add_work_days(ps, n, c.mode, c.hol).isoformat()
             except ValueError:
                 pass
+        elif col == 4:
+            try:
+                t["qty_total"] = max(0.0, float(txt.replace(",", "."))) if txt else 0
+            except ValueError:
+                pass
+        elif col in (5, 6):
+            try:
+                d = parse_user_date(txt)
+            except ValueError:
+                QMessageBox.information(self, "Ημερομηνία", f"Δεν κατάλαβα την ημερομηνία «{txt}».\n"
+                                                            "Γράψτε π.χ. 1/12, 01/12/2026 ή σήμερα.")
+                QTimer.singleShot(0, lambda: self.refresh(t))
+                return
+            if col == 5:
+                if d is None:
+                    t["start"] = t["end"] = ""
+                    t["progress"] = 0
+                else:
+                    t["start"] = d.isoformat()
+                    if t.get("end") and parse_date(t["end"]) < d:
+                        t["end"] = d.isoformat()
+            else:
+                if d is None:
+                    t["end"] = ""
+                    t["progress"] = min(int(t.get("progress", 0) or 0), 99)
+                else:
+                    if checklist_open(t) and not ask(self, "Λίστα ελέγχου", "Εκκρεμούν σημεία της λίστας ελέγχου:\n\n• " +
+                                                    "\n• ".join(checklist_open(t)) + "\n\nΝα κλείσει παρ' όλα αυτά;"):
+                        QTimer.singleShot(0, lambda: self.refresh(t))
+                        return
+                    if not t.get("start") or parse_date(t["start"]) > d:
+                        t["start"] = d.isoformat()
+                    t["end"] = d.isoformat()
+                    t["progress"] = 100
+        elif col == 9:
+            try:
+                v = max(0, min(100, int(round(float(txt.replace("%", "").replace(",", ".")))))) if txt else 0
+            except ValueError:
+                v = None
+            if v is not None:
+                today = today_iso()
+                if v >= 100:
+                    t["start"] = t.get("start") or today
+                    t["end"] = t.get("end") or today
+                    t["progress"] = 100
+                elif v > 0:
+                    t["start"] = t.get("start") or today
+                    t["end"] = ""
+                    t["progress"] = v
+                else:
+                    t["progress"] = 0
+                    t["end"] = ""
         self._save()
         QTimer.singleShot(0, lambda: self.refresh(t))
 
@@ -11496,14 +11664,32 @@ class MainWindow(QMainWindow):
             if t and col == 11 and is_qc(t):
                 self.qc_result(t)
                 return
-            if t and col in (2, 3, 8) and not self.readonly:
-                # ✏️ γρήγορη αλλαγή στη θέση της: όνομα, βαρύτητα, προγραμματισμένες ημέρες
-                raw = {2: t["name"], 3: str(wgt(t)), 8: str(self.calc.plan_days(t) or "")}[col]
+            if t and col in (5, 6, 9) and parts_of(t) and not self.readonly:
+                self.statusBar().showMessage("Η εργασία έχει φάσεις: έναρξη, λήξη και πρόοδος βγαίνουν από τις φάσεις "
+                                             "(διπλό κλικ σε κάθε φάση)", 7000)
+                it.setExpanded(True)
+                return
+            if t and is_qc(t) and (col == 6 or col == 9) and not self.readonly:
+                self.qc_result(t)
+                return
+            if t and col in (2, 3, 4, 5, 6, 8, 9) and not self.readonly:
+                # ✏️ γράφεις κατευθείαν στον πίνακα: όνομα, βαρύτητα, ποσότητα, έναρξη, λήξη, ημέρες προγρ., πρόοδος %
+                raw = {2: t["name"], 3: str(wgt(t)), 4: f"{float(t.get('qty_total') or 0):g}" if t.get("qty_total") else "",
+                       5: fmt_date(t.get("start")) if t.get("start") else "",
+                       6: fmt_date(t.get("end")) if t.get("end") else "",
+                       8: str(self.calc.plan_days(t) or ""), 9: str(self.calc.progress(t))}[col]
+                if col == 9:
+                    self.table.setItemWidget(it, 9, None)
+                tips = {5: "Έναρξη: π.χ. 1/12 ή σήμερα · κενό = δεν ξεκίνησε", 6: "Λήξη: π.χ. 5/12 ή σήμερα · κενό = σε εξέλιξη",
+                        9: "Πρόοδος 0–100 (100 = ολοκληρώθηκε σήμερα)", 4: "Συνολική ποσότητα της εργασίας"}
+                if col in tips:
+                    self.statusBar().showMessage("✏️ " + tips[col] + "  ·  Enter = αποθήκευση, Esc = ακύρωση", 8000)
                 self.table.blockSignals(True)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
                 it.setText(col, raw)
                 self.table.blockSignals(False)
                 self._editing = (t, col, it)
+                self.table.scrollTo(self.table.indexFromItem(it, col))
                 self.table.editItem(it, col)
                 return
             self.edit_task()
@@ -12279,6 +12465,7 @@ class MainWindow(QMainWindow):
                 and d1 <= parse_date(x["date"]) <= d2 and (not u or c.by_id[x["task"]].get("unit") == u)]
         rows.sort(key=lambda x: x["date"], reverse=True)
         self.log_rows = rows
+        self.log_tbl.blockSignals(True)
         self.log_tbl.setRowCount(len(rows))
         tw, tmh = 0, 0.0
         for r, x in enumerate(rows):
@@ -12299,6 +12486,11 @@ class MainWindow(QMainWindow):
                 it = QTableWidgetItem(v)
                 if col in (3, 4, 6, 7, 8):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col in self.LOG_EDIT and not self.readonly and not (col == 3 and not float(t.get("qty_total") or 0)):
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
+                    it.setToolTip("✏️ Διπλό κλικ ή απλώς πληκτρολογήστε για αλλαγή")
+                else:
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if col == 5 and crew_lines(x):
                     it.setToolTip("\n".join(f"• {y.get('sub') or '—'} · {y.get('trade') or 'άτομα'}: {int(y['n'])} άτ. × "
                                             f"{float(y.get('hours') or 0) or entry_hours(p, x):g} ώρ."
@@ -12306,6 +12498,7 @@ class MainWindow(QMainWindow):
                 self.log_tbl.setItem(r, col, it)
         table_resort(self.log_tbl)
         table_autosize_once(self.log_tbl)
+        self.log_tbl.blockSignals(False)
         self.lbl_log.setText(f"{len(rows)} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}  ·  ανθρωποώρες: {tmh:g}  ·  "
                              f"{hours_text(p)}")
 
@@ -12355,6 +12548,50 @@ class MainWindow(QMainWindow):
         t = self.selected_task()
         if t:
             self.log_add(t["id"])
+
+    # ✏️ ημερολόγιο: γράφεις κατευθείαν στον πίνακα (ημερομηνία, ποσότητα, %, ώρες, μηχανήματα, σημειώσεις)
+    LOG_EDIT = {0: "date", 3: "qty", 4: "pct", 7: "hours", 9: "machines", 11: "notes"}
+
+    def _log_dbl(self, idx):
+        if idx.column() not in self.LOG_EDIT or self.readonly:
+            self.log_edit()
+
+    def _log_cell_edited(self, it):
+        col = it.column()
+        if col not in self.LOG_EDIT or self.readonly:
+            return
+        r = orig_row(self.log_tbl, it.row())
+        if not (0 <= r < len(getattr(self, "log_rows", []))):
+            return
+        e = self.log_rows[r]
+        txt = it.text().strip()
+        field = self.LOG_EDIT[col]
+        try:
+            if field == "date":
+                d = parse_user_date(txt.split(" ", 1)[-1] if txt[:1].isalpha() and " " in txt else txt)
+                if d is None:
+                    raise ValueError(txt)
+                e["date"] = d.isoformat()
+            elif field == "qty":
+                e["qty"] = max(0.0, float(txt.split()[0].replace(",", "."))) if txt and txt != "—" else 0
+            elif field == "pct":
+                e["pct"] = max(0, min(100, int(round(float(txt.replace("%", "").replace(",", ".")))))) if txt else -1
+            elif field == "hours":
+                h = float(txt.replace(",", ".")) if txt else 0
+                e["hours"] = h
+                for y in e.get("crew_lines") or []:
+                    y["hours"] = h
+            else:
+                e[field] = txt
+        except (ValueError, IndexError):
+            QMessageBox.information(self, "Ημερολόγιο", f"Δεν κατάλαβα την τιμή «{txt}».")
+            QTimer.singleShot(0, self.refresh_log)
+            return
+        if field in ("date", "qty", "pct"):
+            self._apply_log(e, False)
+        self._save()
+        QTimer.singleShot(0, self.refresh)
+        self.statusBar().showMessage("✏️ Το ημερολόγιο ενημερώθηκε", 4000)
 
     def log_edit(self):
         r = orig_row(self.log_tbl, self.log_tbl.currentRow())
@@ -13671,6 +13908,7 @@ class Splash(QWidget):
         self._t.timeout.connect(self._tick)
         self._t.start(16)
         self._shine = 0
+        self._t0 = time.time()
 
     def step(self, v, text):
         self.target, self.text = v, text
@@ -13684,14 +13922,28 @@ class Splash(QWidget):
         self._shine = (self._shine + 8) % 700
         self.update()
 
-    def finish(self, w, ms=380):
-        """Γεμίζει ως το 100% και ανοίγει το κεντρικό παράθυρο."""
-        self.step(1.0, "✔ Έτοιμο!")
-        t0 = time.time()
-        while self.v < 0.999 and time.time() - t0 < 1.2:
+    MIN_SECONDS = 3.5                   # η οθόνη εκκίνησης φαίνεται τουλάχιστον τόσο
+
+    def finish(self, w, ms=600):
+        """Γεμίζει ομαλά ως το 100% (τουλάχιστον MIN_SECONDS συνολικά) και ανοίγει το κεντρικό παράθυρο."""
+        msgs = [(0.86, "Φόρτωση Gantt και αναφορών…"), (0.93, "Έλεγχος συγχρονισμού…"), (0.98, "Σχεδόν έτοιμο…"),
+                (1.0, "✔ Έτοιμο – καλή δουλειά!")]
+        left = max(1.0, self.MIN_SECONDS - (time.time() - self._t0))
+        start_v, t0 = self.v, time.time()
+        while True:
+            f = min(1.0, (time.time() - t0) / left)
+            ease = 1 - (1 - f) ** 2
+            self.target = start_v + (1.0 - start_v) * ease
+            self.text = next((m for lim, m in msgs if self.target <= lim + 1e-9), msgs[-1][1])
+            self.v = max(self.v, self.target - 0.01)
             self._tick()
             QApplication.processEvents()
+            if f >= 1.0:
+                break
             time.sleep(0.016)
+        self.v = self.target = 1.0
+        self.text = msgs[-1][1]
+        self.update()
         QTimer.singleShot(ms, lambda: (w.show(), w.raise_(), w.activateWindow(), self.close()))
 
     def paintEvent(self, e):
