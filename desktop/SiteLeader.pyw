@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1918,6 +1918,7 @@ bootstrap()
 # ════════════════════════════════════════════════════════════════════
 from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence
+from PyQt6.QtWidgets import QStyledItemDelegate
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
     QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator,
@@ -4140,7 +4141,9 @@ class TaskDialog(QDialog):
         self.t = t
         self.photos = list(t.get("photos", []))
         self.setWindowTitle("Εργασία" + (" (μόνο ανάγνωση)" if readonly else ""))
-        self.setMinimumSize(560, 520)
+        self.setMinimumSize(520, 480)
+        _scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(780, int(_scr.width() * 0.9)), min(600, int(_scr.height() * 0.9)))
         lay = QVBoxLayout(self)
         tabs = QTabWidget()
         lay.addWidget(tabs)
@@ -4769,6 +4772,8 @@ class LogDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Εγγραφή ημερολογίου")
         self._part0 = (entry or {}).get("part") or part_id
+        _scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(720, int(_scr.width() * 0.9)), 480)
         self.setMinimumWidth(520)
         self.p = p
         self.calc = Calc(p)
@@ -5769,7 +5774,7 @@ class PathEdit(QWidget):
         cb = QComboBox()
         cb.setEditable(True)
         cb.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        cb.setMinimumWidth(170)
+        cb.setMinimumWidth(110)
         cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         cb.lineEdit().setPlaceholderText("επίπεδο %d…" % (len(self.boxes) + 1) if self.boxes else "π.χ. ΕΚΣΚΑΦΗ")
         idx = len(self.boxes)
@@ -5836,7 +5841,7 @@ class PartDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(f"<b style='font-size:15px'>{_h(t['name'])}</b>"))
         if not part:
-            lay.addWidget(QLabel(
+            lay.addWidget(WrapLabel(
                 f"<span style='color:{T['muted']}'>➡ <b>Επόμενο κουτί = ένα επίπεδο πιο μέσα</b> "
                 "(π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3).<br>"
                 "↔ <b>Δίπλα-δίπλα (ίδιο επίπεδο) = με κόμμα στο ίδιο κουτί</b>, π.χ. "
@@ -5980,6 +5985,76 @@ class SortItem(QTreeWidgetItem):
             return a < b
         except TypeError:
             return str(a) < str(b)
+
+
+class _RowDelegate(QStyledItemDelegate):
+    """Γραμμές λίστας με σωστό ύψος σε κάθε οθόνη/κλίμακα Windows (κουτάκι + κείμενο δεν πατάνε το ένα πάνω στο άλλο)."""
+
+    def sizeHint(self, opt, idx):
+        s = super().sizeHint(opt, idx)
+        fm = opt.fontMetrics
+        return QSize(s.width(), max(s.height() + 6, fm.height() + 14, 30))
+
+
+class UiFix(QObject):
+    """Προσαρμογή όλης της εφαρμογής σε μικρές/μεγάλες οθόνες και κλίμακες Windows:
+    • λίστες: σωστό ύψος γραμμής, αναδίπλωση μεγάλων κειμένων αντί για οριζόντια κύλιση
+    • λίστες επιλογής (combo): δεν φαρδαίνουν το παράθυρο· η αναδυόμενη λίστα ανοίγει όσο χρειάζεται για να διαβάζεται
+    • παράθυρα διαλόγου: ποτέ μεγαλύτερα από την οθόνη, πάντα μέσα σε αυτή"""
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        try:
+            if t == ev.Type.Polish:
+                if isinstance(obj, QListWidget) and not obj.property("sl_fix"):
+                    obj.setProperty("sl_fix", True)
+                    obj.setItemDelegate(_RowDelegate(obj))
+                    if not obj.property("sl_nowrap"):
+                        obj.setWordWrap(True)
+                        obj.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                        obj.setResizeMode(QListWidget.ResizeMode.Adjust)
+                        obj.setTextElideMode(Qt.TextElideMode.ElideNone)
+                elif isinstance(obj, QComboBox) and not obj.property("sl_fix"):
+                    obj.setProperty("sl_fix", True)
+                    if obj.sizeAdjustPolicy() == QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow:
+                        obj.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                        if obj.minimumContentsLength() == 0:
+                            obj.setMinimumContentsLength(10)
+                    obj.installEventFilter(self)
+            elif t in (ev.Type.MouseButtonPress, ev.Type.KeyPress) and isinstance(obj, QComboBox):
+                v = obj.view()
+                need = v.sizeHintForColumn(0) + 36
+                scr = (obj.screen() or QApplication.primaryScreen()).availableGeometry()
+                v.setMinimumWidth(int(min(max(need, obj.width()), scr.width() * 0.85)))
+            elif t == ev.Type.Show and isinstance(obj, QDialog) and obj.isWindow():
+                QTimer.singleShot(0, lambda o=obj: self._fit(o))
+        except RuntimeError:
+            pass
+        return False
+
+    @staticmethod
+    def _fit(d):
+        try:
+            scr = (d.screen() or QApplication.primaryScreen()).availableGeometry()
+        except RuntimeError:
+            return
+        mw, mh = int(scr.width() * 0.96), int(scr.height() * 0.94)
+        w, h = min(d.width(), mw), min(d.height(), mh)
+        if (w, h) != (d.width(), d.height()):
+            d.setMaximumSize(max(mw, d.minimumWidth()), max(mh, d.minimumHeight()))
+            d.resize(w, h)
+        g = d.frameGeometry()
+        x = min(max(g.x(), scr.x()), scr.right() - g.width())
+        y = min(max(g.y(), scr.y()), scr.bottom() - g.height())
+        if (x, y) != (g.x(), g.y()):
+            d.move(max(scr.x(), x), max(scr.y(), y))
+
+
+def WrapLabel(html=""):
+    lb = QLabel(html)
+    lb.setWordWrap(True)
+    lb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    return lb
 
 
 class ElideLabel(QLabel):
@@ -6141,7 +6216,7 @@ class BulkPartsDialog(QDialog):
         self.win = win
         self.setWindowTitle("🧩 Ανάλυση σε όλο το έργο")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(
+        lay.addWidget(WrapLabel(
             f"<b style='font-size:15px'>1. Γράψτε την ανάλυση</b><br><span style='color:{T['muted']}'>"
             "➡ Επόμενο κουτί = ένα επίπεδο πιο μέσα · ↔ δίπλα-δίπλα = με <b>κόμμα</b> στο ίδιο κουτί, π.χ. "
             "<b>ΠΥΛΗ 830, ΠΥΛΗ 870</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b></span>"))
@@ -6377,8 +6452,10 @@ class BreakdownView(QWidget):
         v.addWidget(self.empty)
         self.summary = QLabel()
         self.summary.setStyleSheet(f"color:{T['muted']};")
+        self.summary.setWordWrap(True)
         if not compact:
             v.addWidget(self.summary)
+        v.addStretch(0)          # όταν δεν υπάρχει δέντρο, το κείμενο μένει επάνω (όχι στη μέση)
         self.setMinimumWidth(300 if compact else 400)
         self._widths = None
 
@@ -6998,8 +7075,9 @@ class MspImportDialog(QDialog):
         bl = QVBoxLayout(box)
         self.r_new = QRadioButton("🆕 Νέο έργο")
         nm = " ".join(cur["name"].split())
-        self.r_upd = QRadioButton(f"🔄 Ενημέρωση του έργου «{nm[:70]}» – αλλάζουν οι ημερομηνίες, "
-                                  "η πρόοδος που έχετε γράψει μένει")
+        self.r_upd = QRadioButton(f"🔄 Ενημέρωση του έργου «{nm[:38] + ('…' if len(nm) > 38 else '')}» "
+                                  "(η πρόοδος μένει)")
+        self.r_upd.setToolTip(f"Ενημέρωση του έργου «{nm}»: αλλάζουν οι ημερομηνίες, η πρόοδος που έχετε γράψει μένει")
         empty = cur.get("_placeholder") and not cur["tasks"]
         self.r_upd.setVisible(not empty)
         (self.r_upd if update_default and not empty else self.r_new).setChecked(True)
@@ -8088,9 +8166,9 @@ class PhoneDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("📱 Σύνδεση κινητού")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("<h2>📱 Σύνδεση κινητού</h2>"
-                             "<b>1.</b> Κατεβάστε την εφαρμογή (QR αριστερά) · <b>2.</b> Στην εφαρμογή «📷 Σκανάρισμα QR» "
-                             "→ σκανάρετε το QR δεξιά. Τέλος."))
+        lay.addWidget(WrapLabel("<h2>📱 Σύνδεση κινητού</h2>"
+                                "<b>1.</b> Κατεβάστε την εφαρμογή (QR αριστερά) · <b>2.</b> Στην εφαρμογή «📷 Σκανάρισμα QR» "
+                                "→ σκανάρετε το QR δεξιά. Τέλος."))
         h = QHBoxLayout()
         apk = f"https://github.com/{GITHUB_REPO}/releases/latest"
         url = urls[0] if urls else ""
@@ -8410,7 +8488,8 @@ class MainWindow(QMainWindow):
         self.table.doubleClicked.connect(lambda *_: self.edit_task())
         from PyQt6.QtWidgets import QSplitter
         self.parts = PartsPanel(self)
-        sp1 = QSplitter(Qt.Orientation.Horizontal)
+        sp1 = self.sp_tasks = QSplitter(Qt.Orientation.Horizontal)
+        sp1.setChildrenCollapsible(False)
         sp1.addWidget(self.table)
         sp1.addWidget(self.parts)
         sp1.setStretchFactor(0, 3)
@@ -8751,6 +8830,12 @@ class MainWindow(QMainWindow):
         self.cur_pid = self.project["id"]
         self._fill_units()
         self.refresh()
+
+    def fit_layout(self):
+        """Αρχικά μεγέθη ανάλογα με την οθόνη (μικρό laptop ή μεγάλη οθόνη)."""
+        W = self.width()
+        side = 300 if W < 1150 else (360 if W < 1500 else 440)
+        self.sp_tasks.setSizes([max(400, W - side - 40), side])
 
     # ── στήλες πίνακα εργασιών: να χωράει πάντα το όνομα της εργασίας
     def _fit_task_cols(self, auto=False):
@@ -10322,8 +10407,11 @@ def main():
     app.setApplicationName(APP_NAME)
     apply_theme(app, load_config().get("theme", "auto"))
     app.setFont(QFont("Segoe UI", 10))
+    app._uifix = UiFix(app)
+    app.installEventFilter(app._uifix)
     w = MainWindow()
     w.show()
+    QTimer.singleShot(0, w.fit_layout)
     code = app.exec()
     if not w.readonly:
         remove_lock(w.store.dir, w.me)
