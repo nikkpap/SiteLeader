@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.17.1"
+APP_VERSION = "1.17.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -11197,6 +11197,11 @@ class MainWindow(QMainWindow):
         self.viewer = MspViewer(self)
         self.tab_msp = self.viewer
         self.tabs.addTab(self.viewer, "📅 Χρονοδιάγραμμα")
+        # προς το παρόν κρυφές (ο κώδικας μένει): «Ανάλυση έργου» και «Θεμέλια» – η ανάλυση και οι ομάδες
+        # θεμελίων φαίνονται ήδη μέσα στον πίνακα Εργασίες. Επαναφορά: "show_all_tabs": true στο config.
+        if not load_config().get("show_all_tabs", False):
+            for w_ in (self.bd, self.tab_units):
+                self.tabs.setTabVisible(self.tabs.indexOf(w_), False)
 
         self.setStatusBar(QStatusBar())
         self.btn_sync = QPushButton("📴 Χωρίς server")
