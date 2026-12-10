@@ -98,7 +98,8 @@ case "${1:-status}" in
     T=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$T" ] && { [ $((T/1000)) -lt 75 ] && okk "CPU temp" "$((T/1000))°C" || wrn "CPU temp" "$((T/1000))°C (hot)"; }
     if [ -f "$UH/.siteleader-default-password" ]; then wrn "password" "factory default ($(tr '\n' ' ' < "$UH/.siteleader-default-password" | sed "s/user/$U/")) → siteleader password"
     else okk "password" "changed (not the factory default)"; fi
-    DBS=$(du -h $DATA/siteleader_data.json 2>/dev/null | awk '{print $1}'); [ -n "$DBS" ] && okk "data" "$DBS ($DATA) · photos: $(find $DATA/photos -type f 2>/dev/null | wc -l)"
+    DBS=$(du -sh $DATA/projects 2>/dev/null | awk '{print $1}'); NDB=$(ls $DATA/projects/*.sqlite 2>/dev/null | wc -l)
+    [ -n "$DBS" ] && okk "data" "$NDB project DBs, $DBS ($DATA/projects) · photos: $(find $DATA/photos -type f 2>/dev/null | wc -l)"
     D_FREE=$(df -h / | awk 'NR==2{print $4" free of "$2}'); okk "SD card" "$D_FREE"
 
     sec "Last messages"
@@ -127,7 +128,7 @@ case "${1:-status}" in
   wifi)     if [ -x /usr/local/bin/siteleader-wifi ]; then shift; sudo /usr/local/bin/siteleader-wifi "$@"
             else echo "WiFi tool: Raspberry Pi (NetworkManager) only — this board uses Ethernet"; fi ;;
   backup)   OUT="$UH/siteleader-backup-$(date +%Y%m%d-%H%M).tar.gz"
-            sudo tar czf "$OUT" -C "$DATA" siteleader_data.json server.json photos 2>/dev/null; sudo chown "$U": "$OUT" 2>/dev/null
+            sudo tar czf "$OUT" -C "$DATA" siteleader_data.json server.json projects photos 2>/dev/null; sudo chown "$U": "$OUT" 2>/dev/null
             echo "✔ $OUT  ($(du -h "$OUT" | cut -f1))  — copy it with WinSCP / scp" ;;
   password|passwd)
             echo "🔑 Change the password of «$(id -un)» (current first, then the new one twice):"

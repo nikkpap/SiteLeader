@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.9.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -302,14 +302,118 @@ def migrate_library(lib):
     return lib
 
 
+PROJ_DIR = "projects"            # μία βάση SQLite για κάθε έργο: projects/<id>.sqlite
+KV_KEYS = ("weather",)           # λεξικά με πολλές εγγραφές → μία γραμμή ανά ημερομηνία
+
+
+def _jd(v):
+    return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def proj_rows(p):
+    """Έργο → γραμμές βάσης {(kind, coll, id): (ord, json)}.
+    m = πεδίο έργου · i = στοιχείο λίστας με id (εργασίες, θεμέλια, ημερολόγιο…) · k = εγγραφή λεξικού (καιρός)."""
+    rows = {}
+    for k, v in p.items():
+        if (isinstance(v, list) and v and all(isinstance(x, dict) and "id" in x for x in v)
+                and len({str(x["id"]) for x in v}) == len(v)):
+            rows[("m", k, "")] = (0, '"__items__"')
+            for i, x in enumerate(v):
+                rows[("i", k, str(x["id"]))] = (i, _jd(x))
+        elif k in KV_KEYS and isinstance(v, dict) and v:
+            rows[("m", k, "")] = (0, '"__kv__"')
+            for kk, vv in v.items():
+                rows[("k", k, str(kk))] = (0, _jd(vv))
+        else:
+            rows[("m", k, "")] = (0, _jd(v))
+    return rows
+
+
+def proj_from_rows(rows):
+    p, items, kvs = {}, {}, {}
+    for kind, coll, id_, ord_, data in rows:
+        try:
+            v = json.loads(data)
+        except Exception:
+            continue
+        if kind == "m":
+            if v == "__items__":
+                items.setdefault(coll, [])
+            elif v == "__kv__":
+                kvs.setdefault(coll, {})
+            else:
+                p[coll] = v
+        elif kind == "i":
+            items.setdefault(coll, []).append((ord_ or 0, v))
+        elif kind == "k":
+            kvs.setdefault(coll, {})[id_] = v
+    for coll, L in items.items():
+        p[coll] = [v for _o, v in sorted(L, key=lambda x: x[0])]
+    p.update(kvs)
+    return p
+
+
+def _db_open(path):
+    import sqlite3
+    con = sqlite3.connect(path, timeout=15)
+    con.execute("PRAGMA journal_mode=DELETE")      # ασφαλές και σε κοινόχρηστο φάκελο δικτύου
+    con.execute("PRAGMA synchronous=FULL")
+    con.execute("CREATE TABLE IF NOT EXISTS rows(kind TEXT, coll TEXT, id TEXT, ord INTEGER, data TEXT, "
+                "PRIMARY KEY(kind, coll, id))")
+    con.execute("CREATE TABLE IF NOT EXISTS info(key TEXT PRIMARY KEY, value TEXT)")
+    return con
+
+
+def db_read_project(path):
+    con = _db_open(path)
+    try:
+        rows = con.execute("SELECT kind, coll, id, ord, data FROM rows").fetchall()
+    finally:
+        con.close()
+    return proj_from_rows(rows)
+
+
+def db_write_project(path, p, old_rows=None):
+    """Γράφει μόνο ό,τι άλλαξε (σε μία συναλλαγή). Επιστρέφει τις νέες γραμμές και πόσες άλλαξαν."""
+    new = proj_rows(p)
+    old = old_rows if old_rows is not None else {}
+    up = [(k[0], k[1], k[2], v[0], v[1]) for k, v in new.items() if old.get(k) != v]
+    dl = [k for k in old if k not in new]
+    if not up and not dl and os.path.exists(path):
+        return new, 0
+    con = _db_open(path)
+    try:
+        with con:
+            if old_rows is None:
+                con.execute("DELETE FROM rows")
+            con.executemany("INSERT OR REPLACE INTO rows(kind, coll, id, ord, data) VALUES(?,?,?,?,?)", up)
+            con.executemany("DELETE FROM rows WHERE kind=? AND coll=? AND id=?", dl)
+            con.executemany("INSERT OR REPLACE INTO info(key, value) VALUES(?,?)",
+                            [("app", f"{APP_NAME} v{APP_VERSION}"), ("project", p.get("name", "")),
+                             ("id", p.get("id", "")), ("saved", dt.datetime.now().isoformat(timespec="seconds"))])
+    finally:
+        con.close()
+    return new, len(up) + len(dl)
+
+
 class Store:
+    """Δεδομένα εφαρμογής: siteleader_data.json (βιβλιοθήκη, σειρά έργων, ρυθμίσεις)
+    + μία βάση SQLite για κάθε έργο στον φάκελο projects/ (αποθήκευση αμέσως, μόνο ό,τι άλλαξε)."""
+
     def __init__(self, data_dir, create_default=True):
         self.dir = data_dir
         self.create_default = create_default
         self.lock = threading.RLock()
         os.makedirs(data_dir, exist_ok=True)
         self.file = os.path.join(data_dir, DATA_NAME)
+        self.pdir = os.path.join(data_dir, PROJ_DIR)
+        os.makedirs(self.pdir, exist_ok=True)
         self.mtime = 0
+        self.sig = None
+        self.last_saved = None
+        self.last_changes = 0
+        self._rows = {}
+        self._main_json = None
         old = os.path.join(data_dir, OLD_DATA_NAME)
         if not os.path.exists(self.file) and os.path.exists(old):
             try:
@@ -318,25 +422,79 @@ class Store:
                 pass
         self.load()
 
-    def load(self):
-        self.data = {"library": copy.deepcopy(DEFAULT_LIBRARY), "projects": [], "last_project": None,
-                     "first_run": True}
-        if os.path.exists(self.file):
+    def db_path(self, pid):
+        return os.path.join(self.pdir, f"{pid}.sqlite")
+
+    def _disk_sig(self):
+        sig = []
+        for f in [self.file] + sorted(os.path.join(self.pdir, x) for x in os.listdir(self.pdir) if x.endswith(".sqlite")):
             try:
-                with open(self.file, "r", encoding="utf-8") as f:
-                    self.data.update(json.load(f))
-                self.mtime = os.path.getmtime(self.file)
+                sig.append((f, os.path.getmtime(f), os.path.getsize(f)))
             except Exception:
-                shutil.copy(self.file, self.file + f".corrupt_{int(time.time())}.bak")
-        migrate_library(self.data["library"])
-        for p in self.data["projects"]:
-            migrate_project(p)
-        if not self.data["projects"] and self.create_default:
-            p = new_project("Το έργο μου")
-            p["_placeholder"] = True          # δεν στέλνεται στον server όσο είναι άδειο
-            self.data["projects"].append(p)
-        stamp(None, self.data)
-        self.snapshot = copy.deepcopy(self.data)
+                pass
+        return tuple(sig)
+
+    def load(self):
+        with self.lock:
+            self.data = {"library": copy.deepcopy(DEFAULT_LIBRARY), "projects": [], "last_project": None,
+                         "first_run": True}
+            legacy = None
+            if os.path.exists(self.file):
+                try:
+                    with open(self.file, "r", encoding="utf-8") as f:
+                        d = json.load(f)
+                    legacy = d.pop("projects", None)       # παλιά μορφή: όλα τα έργα μέσα στο json
+                    self.data.update(d)
+                    self.mtime = os.path.getmtime(self.file)
+                except Exception:
+                    shutil.copy(self.file, self.file + f".corrupt_{int(time.time())}.bak")
+            order = list(self.data.pop("project_order", []) or [])
+            projects, self._rows = [], {}
+            have = {}
+            for fn in os.listdir(self.pdir):
+                if fn.endswith(".sqlite"):
+                    have[fn[:-7]] = os.path.join(self.pdir, fn)
+            for pid in order + sorted(k for k in have if k not in order):
+                path = have.get(pid)
+                if not path:
+                    continue
+                try:
+                    p = db_read_project(path)
+                except Exception:
+                    try:
+                        os.replace(path, path + f".corrupt_{int(time.time())}")
+                    except Exception:
+                        pass
+                    continue
+                if not p.get("id"):
+                    continue
+                projects.append(p)
+                self._rows[p["id"]] = proj_rows(p)
+            if legacy:
+                # μεταφορά από v1.x: κάθε έργο στη δική του βάση (το παλιό αρχείο μένει ως αντίγραφο)
+                known = {p["id"] for p in projects}
+                for p in legacy:
+                    if p.get("id") and p["id"] not in known:
+                        projects.append(p)
+                try:
+                    bak = self.file + ".before_v1.9.bak"
+                    if not os.path.exists(bak):
+                        shutil.copy2(self.file, bak)
+                except Exception:
+                    pass
+            self.data["projects"] = projects
+            migrate_library(self.data["library"])
+            for p in self.data["projects"]:
+                migrate_project(p)
+            if not self.data["projects"] and self.create_default:
+                p = new_project("Το έργο μου")
+                p["_placeholder"] = True          # δεν στέλνεται στον server όσο είναι άδειο
+                self.data["projects"].append(p)
+            stamp(None, self.data)
+            self.snapshot = copy.deepcopy(self.data)
+            if legacy:
+                self.save(stamp_changes=False)
+            self.sig = self._disk_sig()
 
     def save(self, stamp_changes=True):
         with self.lock:
@@ -345,18 +503,64 @@ class Store:
             for p in self.data.get("projects", []):
                 if p.get("_placeholder") and (p["tasks"] or len(p["units"]) > 1):
                     p.pop("_placeholder", None)
-            tmp = self.file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.file)
+            main = {k: v for k, v in self.data.items() if k != "projects"}
+            main["project_order"] = [p["id"] for p in self.data["projects"]]
+            main["storage"] = "sqlite-per-project"
+            js = json.dumps(main, ensure_ascii=False, indent=1)
+            if js != self._main_json or not os.path.exists(self.file):
+                tmp = self.file + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(js)
+                os.replace(tmp, self.file)
+                self._main_json = js
+            n = 0
+            alive = set()
+            for p in self.data["projects"]:
+                pid = p["id"]
+                alive.add(pid)
+                path = self.db_path(pid)
+                old = self._rows.get(pid) if os.path.exists(path) else None
+                self._rows[pid], c = db_write_project(path, p, old)
+                n += c
+            for pid in [k for k in self._rows if k not in alive]:
+                # διαγραμμένο έργο: η βάση του φυλάγεται στο projects/_deleted
+                src = self.db_path(pid)
+                if os.path.exists(src):
+                    dd = os.path.join(self.pdir, "_deleted")
+                    os.makedirs(dd, exist_ok=True)
+                    try:
+                        os.replace(src, os.path.join(dd, f"{pid}_{int(time.time())}.sqlite"))
+                    except Exception:
+                        pass
+                self._rows.pop(pid, None)
             self.mtime = os.path.getmtime(self.file)
+            self.sig = self._disk_sig()
+            self.last_saved = dt.datetime.now()
+            self.last_changes = n
             self.snapshot = copy.deepcopy(self.data)
 
     def changed_on_disk(self):
         try:
-            return os.path.getmtime(self.file) != self.mtime
+            return self._disk_sig() != self.sig
         except Exception:
             return False
+
+    def import_db(self, path, as_copy=False):
+        """📥 Άνοιγμα βάσης έργου (.sqlite) από αλλού – ως νέο έργο ή αντικατάσταση του ίδιου έργου."""
+        p = db_read_project(path)
+        if not p.get("id") or not isinstance(p.get("tasks"), list):
+            raise ValueError("Το αρχείο δεν είναι βάση έργου SiteLeader")
+        migrate_project(p)
+        if as_copy:
+            p["id"] = new_id()
+            p["name"] = p.get("name", "Έργο") + " (αντίγραφο)"
+        cur = [i for i, x in enumerate(self.data["projects"]) if x["id"] == p["id"]]
+        if cur:
+            self.data["projects"][cur[0]] = p
+        else:
+            self.data["projects"].append(p)
+        self._rows.pop(p["id"], None)
+        return p
 
     def photo_dir(self, pid):
         d = os.path.join(self.dir, "photos", pid)
@@ -1683,7 +1887,7 @@ def cli_main(argv):
         return 0
     store = Store(data_dir, create_default=False)
     if "--status" in argv:
-        print(f"{APP_NAME} v{APP_VERSION} · δεδομένα: {store.file}")
+        print(f"{APP_NAME} v{APP_VERSION} · δεδομένα: {store.file} · βάσεις έργων: {store.pdir}")
         for p in store.projects:
             c = Calc(p)
             print(f"  ✔ {p['name']}: {c.overall(p['tasks']):.1f}% · {len(p['tasks'])} εργασίες · "
@@ -7937,6 +8141,9 @@ HELP_HTML = f"""
 <p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια
 ανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,
 διπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>
+<h3>🗄 Αποθήκευση</h3>
+<p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>
+(<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>
 <h3>📅 Χρονοδιάγραμμα MS Project</h3>
 <p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θεμέλια/ζώνες,
 ημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.
@@ -8117,6 +8324,11 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "Εξαγωγή έργου (.json)…", self.export_json)
         self._act(m, "Εισαγωγή έργου (.json)…", self.import_json, True)
+        m.addSeparator()
+        mdb = m.addMenu("🗄 Βάση έργου (SQLite)")
+        self._act(mdb, "📤 Αντίγραφο της βάσης του έργου…", self.db_export)
+        self._act(mdb, "📥 Άνοιγμα βάσης έργου από αρχείο…", self.db_import, True)
+        self._act(mdb, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
         m.addSeparator()
         self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
@@ -8354,8 +8566,14 @@ class MainWindow(QMainWindow):
         self.btn_sync.setToolTip("Συγχρονισμός με server / κινητά – πατήστε για ρυθμίσεις")
         self.btn_sync.clicked.connect(self.settings)
         self.statusBar().addPermanentWidget(self.btn_sync)
+        self.lbl_saved = QLabel()
+        self.lbl_saved.setStyleSheet(f"color:{T['muted']};")
+        self.statusBar().addPermanentWidget(self.lbl_saved)
         self.lbl_mode = QLabel()
         self.statusBar().addPermanentWidget(self.lbl_mode)
+        self._autosave = QTimer(self)
+        self._autosave.timeout.connect(self._autosave_tick)
+        self._autosave.start(15000)
         cr = QLabel(f"{CREDIT} · {TEAM}"); cr.setStyleSheet(f"color:{T['faint']};")
         self.statusBar().addPermanentWidget(cr)
 
@@ -8410,7 +8628,89 @@ class MainWindow(QMainWindow):
             self.undo_stack.append(prev)
             del self.undo_stack[:-40]
         self._last_state = cur
+        self._show_saved()
         self.sync_soon()
+
+    def _show_saved(self):
+        st = self.store
+        if not getattr(self, "lbl_saved", None) or not st.last_saved:
+            return
+        self.lbl_saved.setText(f"💾 {st.last_saved:%H:%M:%S}")
+        try:
+            path = st.db_path(self.project["id"])
+            kb = os.path.getsize(path) / 1024
+        except Exception:
+            path, kb = "", 0
+        self.lbl_saved.setToolTip(f"Αποθηκεύτηκε αυτόματα {st.last_saved:%d/%m/%Y %H:%M:%S}"
+                                  f" ({st.last_changes} αλλαγές)\nΒάση του έργου: {path} ({kb:.0f} KB)")
+
+    def _autosave_tick(self):
+        """Δίχτυ ασφαλείας: αν κάτι άλλαξε χωρίς να σωθεί, σώζεται μόνο του."""
+        if self.readonly or QApplication.activeModalWidget() is not None:
+            return
+        try:
+            cur = json.dumps(self.store.data, sort_keys=True, default=str)
+        except Exception:
+            return
+        if cur != self._last_state:
+            self._save()
+
+    def db_export(self):
+        p = self.project
+        self._save()
+        src = self.store.db_path(p["id"])
+        safe = "".join(ch for ch in " ".join(p["name"].split())[:60] if ch not in '\\/:*?"<>|').strip() or "έργο"
+        f, _ = QFileDialog.getSaveFileName(self, "Αντίγραφο βάσης έργου", self._docs(f"{safe}_{dt.date.today():%Y%m%d}.sqlite"),
+                                           "Βάση έργου SiteLeader (*.sqlite)")
+        if not f:
+            return
+        f = f if f.lower().endswith(".sqlite") else f + ".sqlite"
+        try:
+            import sqlite3
+            a, b = sqlite3.connect(src), sqlite3.connect(f)
+            with b:
+                a.backup(b)
+            a.close()
+            b.close()
+        except Exception as ex:
+            QMessageBox.critical(self, "Βάση έργου", f"Σφάλμα:\n{ex}")
+            return
+        QMessageBox.information(self, "Βάση έργου", f"✔ Αντίγραφο της βάσης:\n{f}\n\n"
+                                "Ανοίγει σε άλλον υπολογιστή από «Αρχείο → Βάση έργου → Άνοιγμα βάσης έργου». "
+                                "(Οι φωτογραφίες δεν περιλαμβάνονται.)")
+
+    def db_import(self):
+        if self._ro():
+            return
+        f, _ = QFileDialog.getOpenFileName(self, "Άνοιγμα βάσης έργου", self._docs(""), "Βάση έργου SiteLeader (*.sqlite)")
+        if not f:
+            return
+        try:
+            p0 = db_read_project(f)
+        except Exception as ex:
+            QMessageBox.critical(self, "Βάση έργου", f"Δεν διαβάζεται:\n{ex}")
+            return
+        if not p0.get("id") or not isinstance(p0.get("tasks"), list):
+            QMessageBox.warning(self, "Βάση έργου", "Το αρχείο δεν είναι βάση έργου SiteLeader.")
+            return
+        as_copy = False
+        if any(x["id"] == p0["id"] for x in self.store.projects):
+            b = QMessageBox.question(self, "Βάση έργου",
+                                     f"Το έργο «{p0.get('name', '')}» υπάρχει ήδη.\n\n"
+                                     "Ναι = αντικατάσταση με αυτό το αρχείο\nΌχι = να μπει ως νέο αντίγραφο",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No |
+                                     QMessageBox.StandardButton.Cancel)
+            if b == QMessageBox.StandardButton.Cancel:
+                return
+            as_copy = b == QMessageBox.StandardButton.No
+        try:
+            p = self.store.import_db(f, as_copy)
+        except Exception as ex:
+            QMessageBox.critical(self, "Βάση έργου", f"Σφάλμα:\n{ex}")
+            return
+        self._save()
+        self._fill_projects(next(i for i, x in enumerate(self.store.projects) if x is p))
+        self.statusBar().showMessage(f"📥 Άνοιξε η βάση «{p['name']}»", 6000)
 
     def open_file(self, path):
         try:
@@ -9566,7 +9866,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Φάκελος", "Ο φάκελος έχει ήδη δεδομένα SiteLeader – θα χρησιμοποιηθούν αυτά.")
             elif ask(self, "Φάκελος", "Ο νέος φάκελος είναι κενός.\nΝα αντιγραφούν εκεί τα τρέχοντα δεδομένα και οι φωτογραφίες;"):
                 try:
+                    self._save()
                     shutil.copy2(self.store.file, target)
+                    shutil.copytree(self.store.pdir, os.path.join(new["data_dir"], PROJ_DIR), dirs_exist_ok=True)
                     src_ph = os.path.join(old_dir, "photos")
                     if os.path.isdir(src_ph):
                         shutil.copytree(src_ph, os.path.join(new["data_dir"], "photos"), dirs_exist_ok=True)
@@ -10003,6 +10305,11 @@ class MainWindow(QMainWindow):
         PhoneDialog(self, urls, pin).exec()
 
     def closeEvent(self, ev):
+        try:
+            if not self.readonly:
+                self._autosave_tick()
+        except Exception:
+            pass
         self._sync_teardown()
         if not self.readonly:
             remove_lock(self.store.dir, self.me)
