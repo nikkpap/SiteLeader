@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.18.1"
+APP_VERSION = "1.18.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -11319,6 +11319,12 @@ class MainWindow(QMainWindow):
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
                          "weather": self.tab_weather, "library": w6, "schedule": self.viewer}
+        # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θεμέλια)
+        #                 · Διαγράμματα · Βιβλιοθήκη
+        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "tasks", "bd", "units", "charts",
+                                  "library")):
+            self.tabs.tabBar().moveTab(self.tabs.indexOf(self._tab_ids[k_]), pos)
+        self.tabs.setCurrentWidget(self.tab_today)
         cfgv = load_config()
         hidden = cfgv.get("tabs_hidden", [] if cfgv.get("show_all_tabs") else ["bd", "units"])
         for k_, w_ in self._tab_ids.items():
@@ -13455,7 +13461,7 @@ class MainWindow(QMainWindow):
         names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θεμέλια",
                  "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
-        for k, w_ in self._tab_ids.items():
+        for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
             chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))
         mt.addSeparator()
         mt.addAction("👁 Εμφάνιση όλων", lambda: [self._tab_show(k, True, sync_menu=mt) for k in self._tab_ids])
@@ -13891,7 +13897,7 @@ class MainWindow(QMainWindow):
         self._save()
         self._fill_units(self.cur_unit())
         self.refresh(made[0] if made else None)
-        self.tabs.setCurrentIndex(1)
+        self.tabs.setCurrentWidget(self.tab_tasks)
         self.statusBar().showMessage(f"📋 Δημιουργήθηκαν {len(made)} εργασίες σε {len(ids)} θεμέλι"
                                      f"{'ο' if len(ids) == 1 else 'α'} – συνδεδεμένες στη σειρά, με ημερομηνίες", 9000)
 
