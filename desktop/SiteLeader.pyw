@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1716,6 +1716,7 @@ from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
+    QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator,
     QLabel, QPushButton, QToolButton, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QTabWidget, QDialog, QDialogButtonBox, QLineEdit, QSpinBox, QDoubleSpinBox,
     QCheckBox, QDateEdit, QSlider, QPlainTextEdit, QProgressBar, QMessageBox, QFileDialog, QMenu,
@@ -5631,299 +5632,851 @@ class PartsCopyDialog(QDialog):
                 if self.lst.item(i).checkState() == Qt.CheckState.Checked]
 
 
-class PartsPanel(QWidget):
-    """🧩 Ανάλυση της επιλεγμένης εργασίας: δέντρο επιπέδων με πρόοδο – καθημερινή δουλειά με ένα κλικ."""
+SORT_ROLE = Qt.ItemDataRole.UserRole + 7
 
-    def __init__(self, win):
-        super().__init__()
-        from PyQt6.QtWidgets import QTreeWidget
+
+def _nat_key(s):
+    """Φυσική ταξινόμηση: «ΦΑΣΗ 2» πριν από «ΦΑΣΗ 10», χωρίς τόνους/κεφαλαία."""
+    import re
+    out = []
+    for part in re.split(r"(\d+)", _norm(s or "")):
+        if not part:
+            continue
+        out.append((0, int(part), "") if part.isdigit() else (1, 0, part))
+    return tuple(out)
+
+
+class SortItem(QTreeWidgetItem):
+    """Γραμμή δέντρου που ταξινομείται σωστά (αριθμοί, ημερομηνίες, ποσοστά)."""
+
+    def __lt__(self, other):
+        tw = self.treeWidget()
+        col = tw.sortColumn() if tw else 0
+        a, b = self.data(col, SORT_ROLE), other.data(col, SORT_ROLE)
+        a = _nat_key(self.text(col)) if a is None else a
+        b = _nat_key(other.text(col)) if b is None else b
+        try:
+            return a < b
+        except TypeError:
+            return str(a) < str(b)
+
+
+class ElideLabel(QLabel):
+    """Ετικέτα που κόβεται με «…» όταν στενεύει το παράθυρο (ολόκληρο το κείμενο στο tooltip)."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(40)
+
+    def setText(self, txt):
+        self._full = txt or ""
+        self.setToolTip(self._full)
+        self._elide()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self):
+        fm = self.fontMetrics()
+        QLabel.setText(self, fm.elidedText(self._full, Qt.TextElideMode.ElideRight, max(20, self.width() - 4)))
+
+
+class _ResizeHook(QObject):
+    def __init__(self, w, fn):
+        super().__init__(w)
+        self.fn = fn
+        w.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == ev.Type.Resize:
+            QTimer.singleShot(0, self.fn)
+        return False
+
+
+class _TreeSorter(QObject):
+    """Ταξινόμηση/πλάτη τύπου Excel για ένα QTreeWidget (QObject-παιδί του δέντρου → σίγουρη διάρκεια ζωής)."""
+
+    def __init__(self, tree, rebuild=None):
+        super().__init__(tree)
+        self.tree, self.rebuild = tree, rebuild
+        hh = tree.header()
+        hh.sectionClicked.connect(self.clicked)
+        hh.sectionHandleDoubleClicked.connect(self.autosize)
+        hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self.menu)
+
+    def apply(self, col, order=None):
+        tree, hh = self.tree, self.tree.header()
+        if col is None or col < 0:
+            tree._sort = None
+            hh.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+            if self.rebuild:
+                self.rebuild()
+            return
+        tree._sort = (col, order)
+        hh.setSortIndicator(col, order)
+        tree.sortItems(col, order)
+
+    def clicked(self, col):
+        QTimer.singleShot(0, lambda: self._cycle(col))
+
+    def _cycle(self, col):
+        cur = getattr(self.tree, "_sort", None)
+        if not cur or cur[0] != col:
+            self.apply(col, Qt.SortOrder.AscendingOrder)
+        elif cur[1] == Qt.SortOrder.AscendingOrder:
+            self.apply(col, Qt.SortOrder.DescendingOrder)
+        else:
+            self.apply(-1)
+
+    def autosize(self, col):
+        self.tree.resizeColumnToContents(col)
+
+    def menu(self, pos):
+        tree, hh = self.tree, self.tree.header()
+        col = hh.logicalIndexAt(pos)
+        m = QMenu(tree)
+        if col >= 0:
+            name = tree.headerItem().text(col)
+            m.addAction(f"🔼 Α → Ω  ({name})", lambda: self.apply(col, Qt.SortOrder.AscendingOrder))
+            m.addAction(f"🔽 Ω → Α  ({name})", lambda: self.apply(col, Qt.SortOrder.DescendingOrder))
+        m.addAction("↩ Αρχική σειρά", lambda: self.apply(-1))
+        m.addSeparator()
+        if col >= 0:
+            m.addAction("↔ Αυτόματο πλάτος στήλης", lambda: tree.resizeColumnToContents(col))
+        m.addAction("↔ Αυτόματο πλάτος σε όλες", lambda: [tree.resizeColumnToContents(i) for i in range(tree.columnCount())])
+        m.addSeparator()
+        m.addAction("⊞ Ανάπτυξη όλων", tree.expandAll)
+        m.addAction("⊟ Σύμπτυξη όλων", tree.collapseAll)
+        m.exec(hh.mapToGlobal(pos))
+
+
+def tree_excel(tree, rebuild=None, stretch=True):
+    """Δέντρο σαν Excel: κλικ στον τίτλο = Α→Ω → Ω→Α → αρχική σειρά · διπλό κλικ στο διαχωριστικό = αυτόματο πλάτος ·
+    δεξί κλικ στους τίτλους = μενού."""
+    tree.setSortingEnabled(False)          # (πρώτα: το setSortingEnabled αλλάζει το «clickable» του τίτλου)
+    hh = tree.header()
+    hh.setSectionsClickable(True)
+    hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+    hh.setStretchLastSection(stretch)
+    hh.setSortIndicatorShown(True)
+    hh.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+    hh.setMinimumSectionSize(36)
+    hh.setToolTip("Κλικ: ταξινόμηση Α→Ω / Ω→Α / αρχική σειρά  ·  διπλό κλικ στο διαχωριστικό: αυτόματο πλάτος  ·  "
+                  "δεξί κλικ: μενού")
+    tree._sort = None
+    tree._sorter = _TreeSorter(tree, rebuild)
+
+
+def tree_resort(tree):
+    """Μετά από ξαναγέμισμα: κρατά την ταξινόμηση που διάλεξε ο χρήστης."""
+    s = getattr(tree, "_sort", None)
+    if s:
+        tree.sortItems(s[0], s[1])
+
+
+def tree_style(tree):
+    tree.setStyleSheet(
+        f"QTreeWidget{{background:{T['surface']};color:{T['text']};border:1px solid {T['border']};border-radius:8px;}}"
+        f"QTreeWidget::item{{height:28px;}}"
+        f"QTreeWidget::item:selected{{background:{T['sel']};color:{T['sel_text']};}}"
+        f"QTreeWidget::item:hover:!selected{{background:{T['surface2']};}}")
+
+
+def _bd_entry_weight(t, x):
+    """Βάρος μιας υπο-εργασίας μέσα στο έργο = βαρύτητα εργασίας × μερίδιο στην εργασία."""
+    if x is None:
+        return float(wgt(t))
+    ps = parts_of(t)
+    tw = sum(max(0.1, float(y.get("weight", 1) or 1)) for y in ps) or 1
+    return float(wgt(t)) * max(0.1, float(x.get("weight", 1) or 1)) / tw
+
+
+def _bd_summary(entries, calc):
+    """entries = [(task, part|None)] → (pct, status, done, n, min_start, max_end)."""
+    if not entries:
+        return 0.0, "todo", 0, 0, None, None
+    tw = sum(_bd_entry_weight(t, x) for t, x in entries) or 1
+    pc = sum(_bd_entry_weight(t, x) * (part_pct(x) if x is not None else calc.progress(t)) for t, x in entries) / tw
+    objs = [x if x is not None else t for t, x in entries]
+    dn = sum(1 for o in objs if o.get("end"))
+    st = "done" if dn == len(objs) else ("progress" if any(o.get("start") for o in objs) else "todo")
+    ss = [parse_date(o.get("start")) for o in objs if parse_date(o.get("start"))]
+    ee = [parse_date(o.get("end")) for o in objs if parse_date(o.get("end"))]
+    return pc, st, dn, len(objs), (min(ss) if ss else None), (max(ee) if ee and dn == len(objs) else None)
+
+
+STATUS_ICON = {"done": "✔", "progress": "◐", "todo": "○"}
+
+
+class BulkPartsDialog(QDialog):
+    """➕ Η ίδια ανάλυση σε πολλές εργασίες μαζί (ή σε όλο το έργο)."""
+
+    def __init__(self, win, preselect=None):
+        super().__init__(win)
         self.win = win
+        self.setWindowTitle("🧩 Ανάλυση σε όλο το έργο")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            f"<b style='font-size:15px'>1. Γράψτε την ανάλυση</b><br><span style='color:{T['muted']}'>"
+            "Κάθε κουτί ένα επίπεδο · πολλά μαζί με <b>κόμμα</b>, π.χ. <b>ΠΥΛΗ 830, ΠΥΛΗ 870</b> › <b>ΖΥΓΟΣ 3</b> › "
+            "<b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b></span>"))
+        all_parts = [x for t in win.project["tasks"] for x in parts_of(t)]
+        self.pe = PathEdit(all_parts, [])
+        self.pe.changed_hook = lambda cb: cb.editTextChanged.connect(self._count)
+        for cb in self.pe.boxes:
+            cb.editTextChanged.connect(self._count)
+        lay.addWidget(self.pe)
+        h = QHBoxLayout()
+        h.addWidget(QLabel("Βάρος κάθε υπο-εργασίας:"))
+        self.sp_w = QDoubleSpinBox()
+        self.sp_w.setRange(0.1, 100)
+        self.sp_w.setDecimals(1)
+        self.sp_w.setValue(1)
+        h.addWidget(self.sp_w)
+        h.addStretch()
+        lay.addLayout(h)
+        lay.addWidget(QLabel("<b style='font-size:15px'>2. Σε ποιες εργασίες;</b>"))
+        self.lst = QListWidget()
+        c = win.calc or Calc(win.project)
+        pre = set(preselect or [])
+        for t in win.project["tasks"]:
+            d, n = parts_counts(t)
+            it = QListWidgetItem(f"{t['name']}   ·   {c.unit_of(t)}" + (f"   🧩 {n}" if n else ""))
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            on = (t["id"] in pre) if pre else not n
+            it.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+            it.setData(Qt.ItemDataRole.UserRole, t["id"])
+            self.lst.addItem(it)
+        self.lst.itemChanged.connect(self._count)
+        lay.addWidget(self.lst, 1)
+        h = QHBoxLayout()
+        for txt, fn in (("✅ Όλες", lambda: self._set(lambda t: True)), ("⬜ Καμία", lambda: self._set(lambda t: False)),
+                        ("🆕 Μόνο όσες δεν έχουν ανάλυση", lambda: self._set(lambda t: not parts_of(t)))):
+            b = QPushButton(txt)
+            b.clicked.connect(fn)
+            h.addWidget(b)
+        h.addStretch()
+        lay.addLayout(h)
+        self.lbl = QLabel()
+        self.lbl.setStyleSheet(f"color:{C_GREEN};font-weight:bold;font-size:14px;")
+        lay.addWidget(self.lbl)
+        h = QHBoxLayout()
+        h.addStretch()
+        c_ = QPushButton("Άκυρο")
+        c_.clicked.connect(self.reject)
+        ok = QPushButton("✔ Εφαρμογή")
+        ok.setStyleSheet(BIG_BTN % (C_GREEN, "#1e8449"))
+        ok.setMinimumHeight(42)
+        ok.clicked.connect(self._ok)
+        h.addWidget(c_)
+        h.addWidget(ok)
+        lay.addLayout(h)
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(900, int(scr.width() * 0.9)), min(680, int(scr.height() * 0.85)))
+        self._count()
+
+    def _set(self, fn):
+        by = {t["id"]: t for t in self.win.project["tasks"]}
+        self.lst.blockSignals(True)
+        for i in range(self.lst.count()):
+            it = self.lst.item(i)
+            it.setCheckState(Qt.CheckState.Checked if fn(by[it.data(Qt.ItemDataRole.UserRole)]) else Qt.CheckState.Unchecked)
+        self.lst.blockSignals(False)
+        self._count()
+
+    def ids(self):
+        return [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())
+                if self.lst.item(i).checkState() == Qt.CheckState.Checked]
+
+    def paths(self):
+        return _multi_paths([cb.currentText() for cb in self.pe.boxes if cb.currentText().strip()])
+
+    def plan(self):
+        by = {t["id"]: t for t in self.win.project["tasks"]}
+        out = []
+        for tid in self.ids():
+            have = {tuple(task_path(x)) for x in parts_of(by[tid])}
+            new = [p for p in self.paths() if tuple(p) not in have]
+            if new:
+                out.append((by[tid], new))
+        return out
+
+    def _count(self, *_):
+        pl = self.plan()
+        n = sum(len(x[1]) for x in pl)
+        self.lbl.setText(f"➕ Θα δημιουργηθούν {n} υπο-εργασίες σε {len(pl)} εργασίες" if n else
+                         "Γράψτε την ανάλυση και τσεκάρετε εργασίες")
+
+    def _ok(self):
+        if not self.plan():
+            QMessageBox.information(self, "Ανάλυση", "Δεν υπάρχει κάτι νέο να προστεθεί.")
+            return
+        if len(self.paths()) > 300:
+            QMessageBox.warning(self, "Ανάλυση", "Πάρα πολλοί συνδυασμοί (>300).")
+            return
+        self.accept()
+
+
+class BreakdownView(QWidget):
+    """🧩 Δέντρο ανάλυσης.
+    compact=True : πάνελ δίπλα στον πίνακα εργασιών (μόνο η επιλεγμένη εργασία).
+    compact=False: καρτέλα «Ανάλυση έργου» – όλο το έργο, με προβολή «Εργασία ▸ Ανάλυση» ή «Ανάλυση ▸ Εργασία»."""
+
+    def __init__(self, win, compact=False):
+        super().__init__()
+        self.win, self.compact = win, compact
         self.t = None
+        self.mode = 0
         v = QVBoxLayout(self)
-        v.setContentsMargins(4, 0, 0, 0)
+        v.setContentsMargins(4 if compact else 8, 0 if compact else 8, 0 if compact else 8, 0 if compact else 8)
+        v.setSpacing(6)
         self.title = QLabel()
         self.title.setWordWrap(True)
         v.addWidget(self.title)
-        g = QGridLayout()
-        g.setSpacing(4)
         self.btns = []
-
-        def btn(txt, fn, r, c_, tip="", main=False):
-            b = QPushButton(txt)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            if main:
-                b.setStyleSheet(BIG_BTN % (C_BLUE, "#1b6fc2"))
-            g.addWidget(b, r, c_)
+        if compact:
+            b = QPushButton("➕  Ανάλυση εργασίας")
+            b.setStyleSheet(BIG_BTN % (C_BLUE, "#1b6fc2"))
+            b.setMinimumHeight(38)
+            b.setToolTip("Σπάστε την εργασία σε κομμάτια, π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α")
+            b.clicked.connect(self.add)
+            v.addWidget(b)
             self.btns.append(b)
-            return b
-        btn("➕ Ανάλυση", self.add, 0, 0, "Νέες υπο-εργασίες (επίπεδα, π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α)", True)
-        btn("▶ Έναρξη", lambda: self.mark("start"), 0, 1, "Ξεκινά σήμερα (σε ομάδα: όλες από κάτω)")
-        btn("✔ Τέλος", lambda: self.mark("end"), 0, 2, "Τελείωσε σήμερα (σε ομάδα: όλες από κάτω)")
-        btn("◐ %", self.set_pct, 0, 3, "Ποσοστό προόδου")
-        btn("📓 Ημέρα", self.log, 1, 0, "Εγγραφή ημερολογίου γι' αυτή την υπο-εργασία")
-        btn("✏ Διόρθωση", self.edit, 1, 1, "Μετονομασία επιπέδου / βάρος")
-        btn("↺", lambda: self.mark("reset"), 1, 2, "Επαναφορά (σβήνει έναρξη/τέλος)")
-        btn("🗑", self.delete, 1, 3, "Διαγραφή")
-        b = QPushButton("📋 Ίδια ανάλυση σε άλλες εργασίες…")
-        b.clicked.connect(self.copy_to)
-        g.addWidget(b, 2, 0, 1, 4)
-        self.btns.append(b)
-        v.addLayout(g)
+            row = QHBoxLayout()
+            row.setSpacing(3)
+            for txt, tip, fn in self._actions():
+                bb = QPushButton(txt.split(" ", 1)[0])
+                bb.setToolTip(f"<b>{_h(txt)}</b><br>{_h(tip)}")
+                bb.setMinimumWidth(34)
+                bb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                bb.clicked.connect(fn)
+                row.addWidget(bb)
+                self.btns.append(bb)
+            v.addLayout(row)
+        else:
+            row = QHBoxLayout()
+            b = QPushButton("➕  Ανάλυση σε πολλές εργασίες")
+            b.setStyleSheet(BIG_BTN % (C_BLUE, "#1b6fc2"))
+            b.setMinimumHeight(40)
+            b.clicked.connect(self.add)
+            row.addWidget(b)
+            self.btns.append(b)
+            for txt, tip, fn in self._actions():
+                bb = QPushButton(txt)
+                bb.setToolTip(tip)
+                bb.setMinimumHeight(40)
+                bb.clicked.connect(fn)
+                row.addWidget(bb)
+                self.btns.append(bb)
+            row.addStretch()
+            v.addLayout(row)
+            row2 = QHBoxLayout()
+            row2.addWidget(QLabel("Προβολή:"))
+            self.cb_mode = QComboBox()
+            self.cb_mode.addItems(["📋 Εργασία ▸ Ανάλυση", "🧩 Ανάλυση ▸ Εργασία (π.χ. όλη η ΠΥΛΗ 830)"])
+            self.cb_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            self.cb_mode.currentIndexChanged.connect(lambda i: (setattr(self, "mode", i), self.refresh()))
+            row2.addWidget(self.cb_mode)
+            self.ed_find = QLineEdit()
+            self.ed_find.setPlaceholderText("🔍 Αναζήτηση (π.χ. ΦΑΣΗ Α)…")
+            self.ed_find.setClearButtonEnabled(True)
+            self.ed_find.setMaximumWidth(300)
+            self.ed_find.textChanged.connect(self._filter)
+            row2.addWidget(self.ed_find)
+            self.cb_hide = QCheckBox("Κρύψε τα ολοκληρωμένα")
+            self.cb_hide.toggled.connect(lambda *_: self.refresh())
+            row2.addWidget(self.cb_hide)
+            for txt, fn in (("⊞", lambda: self.tree.expandAll()), ("⊟", lambda: self._collapse())):
+                bb = QPushButton(txt)
+                bb.setToolTip("Ανάπτυξη όλων" if txt == "⊞" else "Σύμπτυξη σε 1ο επίπεδο")
+                bb.clicked.connect(fn)
+                row2.addWidget(bb)
+            row2.addStretch()
+            v.addLayout(row2)
+        from PyQt6.QtWidgets import QTreeWidget
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Ανάλυση", "Κατάσταση", "%", "Έναρξη", "Τέλος"])
+        heads = ["Ανάλυση" if compact else "Εργασία / ανάλυση", "Πρόοδος", "Έναρξη", "Τέλος"] + ([] if compact else ["Υπο-εργ."])
+        self.tree.setHeaderLabels(heads)
         self.tree.setIndentation(16)
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.tree.setStyleSheet(
-            f"QTreeWidget{{background:{T['surface']};color:{T['text']};border:1px solid {T['border']};border-radius:8px;}}"
-            f"QTreeWidget::item{{height:26px;}}"
-            f"QTreeWidget::item:selected{{background:{T['sel']};color:{T['sel_text']};}}")
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        tree_style(self.tree)
+        tree_excel(self.tree, self.refresh, stretch=compact)
         self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
         v.addWidget(self.tree, 1)
         self.empty = QLabel()
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(self.empty)
-        self.setMinimumWidth(330)
+        self.summary = QLabel()
+        self.summary.setStyleSheet(f"color:{T['muted']};")
+        if not compact:
+            v.addWidget(self.summary)
+        self.setMinimumWidth(300 if compact else 400)
+        self._widths = None
 
-    # ── εμφάνιση
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.compact:
+            w = self.width()
+            self.tree.setColumnHidden(3, w < 440)
+            self.tree.setColumnHidden(2, w < 340)
+
+    def _actions(self):
+        return [("▶ Έναρξη", "Ξεκινά σήμερα (σε ομάδα: όλες από κάτω)", lambda: self.mark("start")),
+                ("✔ Τέλος", "Τελείωσε σήμερα (σε ομάδα: όλες από κάτω)", lambda: self.mark("end")),
+                ("◐ %", "Ποσοστό προόδου", self.set_pct),
+                ("📓 Ημέρα", "Εγγραφή ημερολογίου", self.log),
+                ("✏ Διόρθωση", "Μετονομασία / βάρος (ή διπλό κλικ)", self.edit),
+                ("↺ Επαναφορά", "Σβήνει έναρξη / τέλος / πρόοδο", lambda: self.mark("reset")),
+                ("🗑 Διαγραφή", "Διαγραφή υπο-εργασιών (οι εργασίες μένουν)", self.delete)] + (
+            [("📋 Αντιγραφή", "Η ίδια ανάλυση και σε άλλες εργασίες", self.copy_to)] if self.compact else [])
+
+    # ── γέμισμα δέντρου
     def show_task(self, t):
         self.t = t
-        c = self.win.calc
+        self.refresh()
+
+    def _entries(self):
+        if self.compact:
+            return [(self.t, x) for x in parts_of(self.t)] if self.t else []
+        out = []
+        for t in self.win.filtered():
+            ps = parts_of(t)
+            out += [(t, x) for x in ps] if ps else [(t, None)]
+        if not self.compact and getattr(self, "cb_hide", None) and self.cb_hide.isChecked():
+            out = [(t, x) for t, x in out if not (x if x is not None else t).get("end")]
+        return out
+
+    def _node(self, parent, name, entries, info, bold=False):
+        c = self.win.calc or Calc(self.win.project)
+        pc, st, dn, n, s, e = _bd_summary(entries, c)
+        vals = [name, f"{STATUS_ICON[st]} {pc:.0f}%", f"{s:%d/%m/%y}" if s else "", f"{e:%d/%m/%y}" if e else ""]
+        if not self.compact:
+            vals.append(f"{dn}/{n}" if n > 1 or info.get("kind") != "part" else "")
+        it = SortItem(parent, vals)
+        info = dict(info)
+        info["targets"] = [(t["id"], x["id"] if x is not None else None) for t, x in entries]
+        it.setData(0, Qt.ItemDataRole.UserRole, info)
+        it.setData(1, SORT_ROLE, pc)
+        it.setData(2, SORT_ROLE, s.isoformat() if s else "9999")
+        it.setData(3, SORT_ROLE, e.isoformat() if e else "9999")
+        if not self.compact:
+            it.setData(4, SORT_ROLE, (dn / n if n else 0, n))
+        col = QColor(STATUS_COLOR[st])
+        it.setForeground(1, QBrush(col))
+        if bold:
+            f = it.font(0)
+            f.setBold(True)
+            it.setFont(0, f)
+        for k in range(1, len(vals)):
+            it.setTextAlignment(k, int(Qt.AlignmentFlag.AlignCenter))
+        it.setToolTip(0, info.get("tip") or name)
+        return it
+
+    def refresh(self):
+        c = self.win.calc or Calc(self.win.project)
         ro = self.win.readonly
-        for b in self.btns:
-            b.setEnabled(bool(t) and not ro)
-        if not t:
-            self.title.setText(f"<span style='color:{T['muted']}'>🧩 <b>Ανάλυση εργασίας</b><br>Διαλέξτε μια εργασία "
-                               "από τον πίνακα.</span>")
-            self.tree.clear()
-            self.tree.hide()
-            self.empty.hide()
-            return
-        d, n = parts_counts(t)
-        pct = c.progress(t) if c else 0
-        self.title.setText(f"<span style='font-size:14px;color:{T['text']}'>🧩 <b>{_h(t['name'])}</b></span><br>"
-                           f"<span style='color:{T['muted']}'>{_h(c.unit_of(t) if c else '')}"
-                           + (f"  ·  ✔ {d}/{n} υπο-εργασίες  ·  <b style='color:{T['text']}'>{pct}%</b>" if n else "")
-                           + "</span>")
-        sel = {tuple(x) for x in self.selected_paths()}
+        if self.compact:
+            for b in self.btns:
+                b.setEnabled(bool(self.t) and not ro)
+        else:
+            for b in self.btns:
+                b.setEnabled(not ro)
+        sel = {tuple(map(tuple, (it.data(0, Qt.ItemDataRole.UserRole) or {}).get("targets", [])))
+               for it in self.tree.selectedItems()}
+        expanded_off = set()
+        it_ = QTreeWidgetItemIterator(self.tree)
+        while it_.value():
+            x = it_.value()
+            if x.childCount() and not x.isExpanded():
+                expanded_off.add((x.data(0, Qt.ItemDataRole.UserRole) or {}).get("key"))
+            it_ += 1
+        first = self.tree.topLevelItemCount() == 0
         self.tree.clear()
-        if not n:
+        entries = self._entries()
+        if self.compact:
+            t = self.t
+            if not t:
+                self.title.setText(f"<span style='color:{T['muted']}'>🧩 <b>Ανάλυση εργασίας</b> · διαλέξτε μια εργασία "
+                                   "από τον πίνακα</span>")
+                self.tree.hide()
+                self.empty.hide()
+                return
+            d, n = parts_counts(t)
+            self.title.setText(f"<span style='font-size:14px;color:{T['text']}'>🧩 <b>{_h(t['name'])}</b></span>"
+                               + (f"<br><span style='color:{T['muted']}'>✔ {d}/{n}  ·  <b style='color:{T['text']}'>"
+                                  f"{c.progress(t)}%</b></span>" if n else ""))
+            if not n:
+                self.tree.hide()
+                self.empty.setText(f"<span style='color:{T['muted']}'>Χωρίς ανάλυση ακόμα.<br><br>Πατήστε <b>➕ Ανάλυση "
+                                   "εργασίας</b>, π.χ.<br><b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b><br><br>ή <b>📋</b> για να "
+                                   "πάρετε έτοιμη ανάλυση σε πολλές εργασίες από την καρτέλα <b>🧩 Ανάλυση έργου</b>.</span>")
+                self.empty.show()
+                return
+        elif not entries:
+            self.title.setText("")
             self.tree.hide()
-            self.empty.setText(f"<span style='color:{T['muted']}'>Η εργασία δεν έχει ανάλυση ακόμα.<br><br>"
-                               "Πατήστε <b>➕ Ανάλυση</b> για να τη σπάσετε σε κομμάτια, π.χ.<br>"
-                               "<b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b><br><br>Η πρόοδος της εργασίας θα βγαίνει "
-                               "αυτόματα από αυτά.</span>")
+            self.empty.setText(f"<span style='color:{T['muted']};font-size:14px'>Δεν υπάρχουν εργασίες.</span>")
             self.empty.show()
             return
         self.empty.hide()
         self.tree.show()
-        from PyQt6.QtWidgets import QTreeWidgetItem
-        nodes = {}
-        bold = QFont()
-        bold.setBold(True)
-        exact = {}
-        for x in parts_of(t):
-            exact.setdefault(tuple(task_path(x)), x)
-        for key, _ in path_tree(parts_of(t)):
-            under = parts_under(t, key)
-            part = exact.get(key)
-            tw = sum(max(0.1, float(x.get("weight", 1) or 1)) for x in under) or 1
-            pc = sum(part_pct(x) * max(0.1, float(x.get("weight", 1) or 1)) for x in under) / tw
-            if part and len(under) == 1:
-                st = task_status(part)
-                stt = {"done": "✔ Τέλος", "progress": "◐ Σε εξέλιξη", "todo": "○"}[st]
-                vals = [key[-1], stt, f"{pc:.0f}%", fmt_short(part.get("start")), fmt_short(part.get("end"))]
-            else:
-                dn = sum(1 for x in under if x.get("end"))
-                st = "done" if dn == len(under) else ("progress" if any(x.get("start") for x in under) else "todo")
-                ss = [parse_date(x.get("start")) for x in under if parse_date(x.get("start"))]
-                ee = [parse_date(x.get("end")) for x in under if parse_date(x.get("end"))]
-                vals = [key[-1], f"{dn}/{len(under)}", f"{pc:.0f}%", f"{min(ss):%d/%m/%y}" if ss else "",
-                        f"{max(ee):%d/%m/%y}" if ee and dn == len(under) else ""]
-            it = QTreeWidgetItem(nodes.get(key[:-1], self.tree), vals)
-            it.setData(0, Qt.ItemDataRole.UserRole, list(key))
-            col = QColor(STATUS_COLOR[st])
-            it.setForeground(1, QBrush(col))
-            it.setForeground(2, QBrush(col))
-            if not (part and len(under) == 1):
-                it.setFont(0, bold)
-            for k in (1, 2, 3, 4):
-                it.setTextAlignment(k, int(Qt.AlignmentFlag.AlignCenter))
-            it.setToolTip(0, PATH_SEP.join(key))
-            nodes[key] = it
-            if key in sel:
-                it.setSelected(True)
-        self.tree.expandAll()
-        self.tree.resizeColumnToContents(0)
-        self.tree.setColumnWidth(0, min(max(self.tree.columnWidth(0), 140), 260))
-        for k in (1, 2, 3, 4):
-            self.tree.resizeColumnToContents(k)
+        self.tree.setUpdatesEnabled(False)
+        if self.compact:
+            self._build_paths(self.tree, entries, ("t", self.t["id"]))
+        elif self.mode == 0:
+            multi = len(self.win.project["units"]) > 1 and not self.win.cur_unit()
+            groups = {}
+            for t, x in entries:
+                groups.setdefault(t.get("unit") if multi else "", []).append((t, x))
+            for uid, ents in groups.items():
+                parent = self.tree
+                if multi:
+                    un = next((u["name"] for u in self.win.project["units"] if u["id"] == uid), "")
+                    parent = self._node(self.tree, "🧱 " + un, ents, {"kind": "unit", "key": ("u", uid)}, True)
+                by_t = {}
+                for t, x in ents:
+                    by_t.setdefault(t["id"], (t, []))[1].append((t, x))
+                for tid, (t, tents) in by_t.items():
+                    has = any(x is not None for _, x in tents)
+                    tn = self._node(parent, ("🧩 " if has else "") + t["name"], tents,
+                                    {"kind": "task", "tid": tid, "key": ("t", tid),
+                                     "tip": f"{t['name']}\n{c.unit_of(t)}"}, has)
+                    if has:
+                        self._build_paths(tn, [e for e in tents if e[1] is not None], ("t", tid))
+        else:
+            with_p = [(t, x) for t, x in entries if x is not None]
+            without = [(t, x) for t, x in entries if x is None]
+            self._build_paths(self.tree, with_p, ("all",), leaf_tasks=True)
+            if without:
+                g = self._node(self.tree, "— χωρίς ανάλυση", without, {"kind": "none", "key": ("none",)}, True)
+                for t, x in without:
+                    self._node(g, t["name"], [(t, None)], {"kind": "task", "tid": t["id"], "key": ("nt", t["id"]),
+                                                          "tip": f"{t['name']}\n{c.unit_of(t)}"})
+        # επαναφορά ανάπτυξης/επιλογής
+        it_ = QTreeWidgetItemIterator(self.tree)
+        while it_.value():
+            x = it_.value()
+            inf = x.data(0, Qt.ItemDataRole.UserRole) or {}
+            x.setExpanded(inf.get("key") not in expanded_off)
+            if tuple(map(tuple, inf.get("targets", []))) in sel:
+                x.setSelected(True)
+            it_ += 1
+        tree_resort(self.tree)
+        self.tree.setUpdatesEnabled(True)
+        if first or self._widths != self.tree.columnCount():
+            for k in range(self.tree.columnCount()):
+                self.tree.resizeColumnToContents(k)
+            self.tree.setColumnWidth(0, min(max(self.tree.columnWidth(0) + 10, 150), 420 if not self.compact else 240))
+            self._widths = self.tree.columnCount()
+        if not self.compact:
+            pc, st, dn, n, s, e = _bd_summary(entries, c)
+            np_ = sum(1 for t, x in entries if x is not None)
+            nt = len({t["id"] for t, x in entries})
+            self.title.setText(f"<span style='font-size:15px;color:{T['text']}'>🧩 <b>Ανάλυση έργου</b></span>  "
+                               f"<span style='color:{T['muted']}'>· {nt} εργασίες · {np_} υπο-εργασίες · "
+                               f"✔ {dn}/{n} · <b style='color:{T['text']}'>{pc:.1f}%</b></span>")
+            self.summary.setText("💡 Διαλέξτε μία ή πολλές γραμμές (Ctrl/Shift) και πατήστε ▶ / ✔ / ◐ – σε ομάδα εφαρμόζεται "
+                                 "σε όλα από κάτω · δεξί κλικ για μενού · κλικ στους τίτλους για ταξινόμηση")
+            self._filter(self.ed_find.text())
 
-    def selected_paths(self):
-        return [it.data(0, Qt.ItemDataRole.UserRole) for it in self.tree.selectedItems()]
+    def _build_paths(self, parent, entries, keybase, leaf_tasks=False):
+        """Δέντρο από τις διαδρομές των υπο-εργασιών. leaf_tasks: στο τέλος κάθε διαδρομής, μία γραμμή ανά εργασία."""
+        c = self.win.calc or Calc(self.win.project)
+        nodes = {}
+        order = []
+        for t, x in entries:
+            pth = tuple(task_path(x))
+            for i in range(1, len(pth) + 1):
+                if pth[:i] not in nodes:
+                    nodes[pth[:i]] = []
+                    order.append(pth[:i])
+                nodes[pth[:i]].append((t, x))
+        items = {}
+        for key in order:
+            ents = nodes[key]
+            par = items.get(key[:-1], parent)
+            exact = [(t, x) for t, x in ents if tuple(task_path(x)) == key]
+            is_leaf = not leaf_tasks and len(ents) == 1 and len(exact) == 1
+            info = {"kind": "part" if is_leaf else "path", "path": list(key), "key": keybase + key,
+                    "tip": PATH_SEP.join(key)}
+            if is_leaf:
+                info["tid"], info["pid"] = ents[0][0]["id"], ents[0][1]["id"]
+            items[key] = self._node(par, key[-1], ents, info, bold=not is_leaf)
+            if leaf_tasks and exact:
+                multi = len(self.win.project["units"]) > 1
+                for t, x in exact:
+                    un = c.unit_of(t).split(" › ")[0] if multi else ""
+                    self._node(items[key], t["name"] + (f"   · {un}" if un else ""), [(t, x)],
+                               {"kind": "part", "tid": t["id"], "pid": x["id"], "key": keybase + key + (t["id"],),
+                                "path": list(key), "tip": f"{t['name']}\n{c.unit_of(t)}\n{PATH_SEP.join(key)}"})
+
+    def _collapse(self):
+        """Δείχνει μόνο το 1ο επίπεδο (θεμέλια ή εργασίες / ομάδες)."""
+        self.tree.collapseAll()
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            if (top.data(0, Qt.ItemDataRole.UserRole) or {}).get("kind") == "unit":
+                top.setExpanded(True)
+
+    def _filter(self, txt):
+        q = _norm(txt or "")
+
+        def walk(it, anc_hit):
+            hit = bool(q) and q in _norm(it.text(0))
+            kids = False
+            for k in range(it.childCount()):
+                kids = walk(it.child(k), anc_hit or hit) or kids
+            show = not q or hit or kids or anc_hit
+            it.setHidden(not show)
+            return hit or kids
+        for k in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(k), False)
+        if q:
+            self.tree.expandAll()
+
+    # ── επιλογή → στόχοι
+    def _sel_infos(self):
+        return [it.data(0, Qt.ItemDataRole.UserRole) or {} for it in self.tree.selectedItems()]
 
     def _targets(self):
-        """Υπο-εργασίες που αφορά η επιλογή (ομάδα = όλες από κάτω)."""
-        out = []
-        for pth in self.selected_paths():
-            for x in parts_under(self.t, pth):
-                if x not in out:
-                    out.append(x)
+        by = {t["id"]: t for t in self.win.project["tasks"]}
+        out, seen = [], set()
+        for inf in self._sel_infos():
+            for tid, pid in inf.get("targets", []):
+                if (tid, pid) in seen or tid not in by:
+                    continue
+                t = by[tid]
+                x = next((y for y in parts_of(t) if y["id"] == pid), None) if pid else None
+                if pid and x is None:
+                    continue
+                seen.add((tid, pid))
+                out.append((t, x))
         return out
 
     def _need(self):
-        if not self.t:
-            return []
         xs = self._targets()
         if not xs:
-            QMessageBox.information(self, "Ανάλυση", "Διαλέξτε πρώτα μια υπο-εργασία (ή μια ομάδα) από τη λίστα.")
+            QMessageBox.information(self, "Ανάλυση", "Διαλέξτε πρώτα μία ή περισσότερες γραμμές από το δέντρο.")
         return xs
 
-    def _commit(self, msg=""):
-        sync_parts(self.t)
+    def _commit(self, tasks, msg=""):
+        for t in {id(t): t for t in tasks}.values():
+            sync_parts(t)
         w = self.win
         w._save()
-        w.refresh(self.t)
+        w.refresh(self.t if self.compact else None)
+        if not self.compact:
+            self.refresh()
         if msg:
             w.statusBar().showMessage(msg, 6000)
 
     # ── ενέργειες
     def add(self):
-        if not self.t or self.win._ro():
+        w = self.win
+        if w._ro():
             return
-        sel = self.selected_paths()
-        d = PartDialog(self.win, self.t, tuple(sel[0]) if len(sel) == 1 else ())
-        if not d.exec():
-            return
-        have = {tuple(task_path(x)) for x in parts_of(self.t)}
-        self.t.setdefault("parts", [])
+        if self.compact:
+            if not self.t:
+                return
+            infos = self._sel_infos()
+            pref = tuple(infos[0].get("path", [])) if len(infos) == 1 else ()
+            d = PartDialog(w, self.t, pref)
+            if not d.exec():
+                return
+            plan = [(self.t, d.paths())]
+            wv = d.sp_w.value()
+        else:
+            pre = list({tid for tid, _ in (tg for inf in self._sel_infos() for tg in inf.get("targets", []))})
+            d = BulkPartsDialog(w, pre)
+            if not d.exec():
+                return
+            plan = d.plan()
+            wv = d.sp_w.value()
         n = 0
-        for pth in d.paths():
-            if tuple(pth) in have:
-                continue
-            self.t["parts"].append({"id": new_id(), "path": pth, "weight": d.sp_w.value(), "start": "", "end": "",
-                                    "progress": 0})
-            have.add(tuple(pth))
-            n += 1
-        if self.t.get("end") and n:
-            self.t["end"] = ""
-        self._commit(f"➕ {n} υπο-εργασίες στην «{self.t['name']}»")
+        for t, paths in plan:
+            have = {tuple(task_path(x)) for x in parts_of(t)}
+            t.setdefault("parts", [])
+            for pth in paths:
+                if tuple(pth) in have:
+                    continue
+                t["parts"].append({"id": new_id(), "path": list(pth), "weight": wv, "start": "", "end": "", "progress": 0})
+                have.add(tuple(pth))
+                n += 1
+            if t.get("end") and not all(x.get("end") for x in t["parts"]):
+                t["end"] = ""
+        self._commit([t for t, _ in plan], f"➕ {n} υπο-εργασίες σε {len(plan)} εργασί{'α' if len(plan) == 1 else 'ες'}")
 
     def edit(self):
-        if not self.t or self.win._ro():
+        w = self.win
+        if w._ro():
             return
-        sel = self.selected_paths()
-        if len(sel) != 1:
+        infos = self._sel_infos()
+        if len(infos) != 1:
             return
-        key = tuple(sel[0])
-        exact = [x for x in parts_of(self.t) if tuple(task_path(x)) == key]
-        if exact and len(parts_under(self.t, key)) == 1:
-            x = exact[0]
-            d = PartDialog(self.win, self.t, part=x)
+        inf = infos[0]
+        by = {t["id"]: t for t in w.project["tasks"]}
+        if inf.get("kind") == "task":
+            t = by.get(inf.get("tid"))
+            if t:
+                w._edit(t)
+                self.refresh()
+            return
+        if inf.get("kind") == "part":
+            t = by.get(inf["tid"])
+            x = next((y for y in parts_of(t) if y["id"] == inf["pid"]), None) if t else None
+            if x is None:
+                return
+            d = PartDialog(w, t, part=x)
             if d.exec() and d.paths():
                 x["path"] = d.paths()[0]
                 x["weight"] = d.sp_w.value()
-                self._commit()
+                self._commit([t], "✏ Διορθώθηκε")
             return
-        new, ok = QInputDialog.getText(self, "Μετονομασία ομάδας", f"Νέο όνομα για «{key[-1]}»:", text=key[-1])
-        new = " ".join((new or "").split())
-        if ok and new and new != key[-1]:
-            for x in parts_under(self.t, key):
+        if inf.get("kind") == "path":
+            key = inf["path"]
+            new, ok = QInputDialog.getText(self, "Μετονομασία", f"Νέο όνομα για «{key[-1]}»\n"
+                                                              f"(αλλάζει σε όλες τις υπο-εργασίες από κάτω):", text=key[-1])
+            new = " ".join((new or "").split())
+            if not ok or not new or new == key[-1]:
+                return
+            tasks = []
+            for t, x in self._targets():
+                if x is None:
+                    continue
                 pth = task_path(x)
-                pth[len(key) - 1] = new
-                x["path"] = pth
-            self._commit(f"✏ «{key[-1]}» → «{new}»")
+                if pth[:len(key)] == list(key):
+                    pth[len(key) - 1] = new
+                    x["path"] = pth
+                    tasks.append(t)
+            self._commit(tasks, f"✏ «{key[-1]}» → «{new}»")
 
     def mark(self, what):
-        if self.win._ro():
+        w = self.win
+        if w._ro():
             return
         xs = self._need()
         if not xs:
             return
         today = today_iso()
+        objs = [(t, x) for t, x in xs]
         if what == "end":
-            todo = [x for x in xs if not x.get("end")]
-            if len(todo) > 1 and not ask(self, "Τέλος", f"Να κλείσουν {len(todo)} υπο-εργασίες με ημερομηνία σήμερα;"):
+            todo = [(t, x) for t, x in objs if not (x if x is not None else t).get("end")]
+            if len(todo) > 1 and not ask(self, "Τέλος", f"Να κλείσουν {len(todo)} γραμμές με ημερομηνία σήμερα;"):
                 return
-            for x in todo:
-                x["start"] = x.get("start") or today
-                x["end"] = today
-            self._commit(f"✔ {len(todo)} υπο-εργασίες τελείωσαν")
+            for t, x in todo:
+                if x is not None:
+                    x["start"] = x.get("start") or today
+                    x["end"] = today
+                else:
+                    w.do_finish(t, commit=False)
+            self._commit([t for t, _ in todo], f"✔ {len(todo)} τελείωσαν")
         elif what == "start":
-            todo = [x for x in xs if not x.get("start")]
-            if len(todo) > 1 and not ask(self, "Έναρξη", f"Να ξεκινήσουν {len(todo)} υπο-εργασίες σήμερα;"):
+            todo = [(t, x) for t, x in objs if not (x if x is not None else t).get("start")]
+            if len(todo) > 1 and not ask(self, "Έναρξη", f"Να ξεκινήσουν {len(todo)} γραμμές σήμερα;"):
                 return
-            for x in todo:
-                x["start"] = today
-            self._commit(f"▶ {len(todo)} υπο-εργασίες ξεκίνησαν")
+            for t, x in todo:
+                if x is not None:
+                    x["start"] = today
+                else:
+                    w.do_start(t, commit=False)
+            self._commit([t for t, _ in todo], f"▶ {len(todo)} ξεκίνησαν")
         else:
-            if not ask(self, "Επαναφορά", f"Να σβηστούν έναρξη/τέλος/πρόοδος σε {len(xs)} υπο-εργασίες;"):
+            if not ask(self, "Επαναφορά", f"Να σβηστούν έναρξη / τέλος / πρόοδος σε {len(objs)} γραμμές;"):
                 return
-            for x in xs:
-                x["start"] = x["end"] = ""
-                x["progress"] = 0
-            if not any(x.get("start") for x in parts_of(self.t)):
-                self.t["start"] = ""
-            self._commit("↺ Επαναφορά")
+            for t, x in objs:
+                o = x if x is not None else t
+                o["start"] = o["end"] = ""
+                o["progress"] = 0
+                if x is not None and not any(y.get("start") for y in parts_of(t)):
+                    t["start"] = t["end"] = ""
+            self._commit([t for t, _ in objs], "↺ Επαναφορά")
 
     def set_pct(self):
-        if self.win._ro():
+        w = self.win
+        if w._ro():
             return
         xs = self._need()
         if not xs:
             return
-        cur = int(part_pct(xs[0]))
-        v, ok = QInputDialog.getInt(self, "Πρόοδος", f"Ποσοστό για {len(xs)} υπο-εργασί{'α' if len(xs) == 1 else 'ες'} (0–100):",
+        t0, x0 = xs[0]
+        cur = int(part_pct(x0)) if x0 is not None else (w.calc.progress(t0) if w.calc else 0)
+        v, ok = QInputDialog.getInt(self, "Πρόοδος", f"Ποσοστό για {len(xs)} γραμμ{'ή' if len(xs) == 1 else 'ές'} (0–100):",
                                     cur, 0, 100, 5)
         if not ok:
             return
         today = today_iso()
-        for x in xs:
+        for t, x in xs:
+            o = x if x is not None else t
             if v <= 0:
-                x["progress"] = 0
-                x["end"] = ""
+                o["progress"] = 0
+                o["end"] = ""
             elif v >= 100:
-                x["start"] = x.get("start") or today
-                x["end"] = x.get("end") or today
+                o["start"] = o.get("start") or today
+                o["end"] = o.get("end") or today
             else:
-                x["start"] = x.get("start") or today
-                x["end"] = ""
-                x["progress"] = v
-        self._commit(f"◐ {v}%")
+                o["start"] = o.get("start") or today
+                o["end"] = ""
+                o["progress"] = v
+        self._commit([t for t, _ in xs], f"◐ {v}%")
 
     def log(self):
-        if not self.t or self.win._ro():
+        w = self.win
+        if w._ro():
             return
         xs = self._targets()
-        self.win.log_add(self.t["id"], part_id=xs[0]["id"] if len(xs) == 1 else None)
+        if not xs and self.compact and self.t:
+            xs = [(self.t, None)]
+        if not xs:
+            self._need()
+            return
+        t = xs[0][0]
+        same = all(tt is t for tt, _ in xs)
+        w.log_add(t["id"], part_id=xs[0][1]["id"] if len(xs) == 1 and xs[0][1] is not None and same else None)
+        self.refresh()
 
     def delete(self):
-        if self.win._ro():
+        w = self.win
+        if w._ro():
             return
-        xs = self._need()
-        if not xs or not ask(self, "Διαγραφή", f"Να διαγραφούν {len(xs)} υπο-εργασίες;"):
+        xs = [(t, x) for t, x in self._need() if x is not None]
+        if not xs:
             return
-        ids = {x["id"] for x in xs}
-        self.t["parts"] = [x for x in parts_of(self.t) if x["id"] not in ids]
-        if not self.t["parts"]:
-            self.t.pop("parts")
-        self._commit(f"🗑 {len(xs)} υπο-εργασίες")
+        if not ask(self, "Διαγραφή", f"Να διαγραφούν {len(xs)} υπο-εργασίες;\n(Οι εργασίες του χρονοδιαγράμματος μένουν.)"):
+            return
+        ids = {x["id"] for _, x in xs}
+        tasks = []
+        for t, _ in xs:
+            if t in tasks:
+                continue
+            t["parts"] = [y for y in parts_of(t) if y["id"] not in ids]
+            if not t["parts"]:
+                t.pop("parts")
+            tasks.append(t)
+        self._commit(tasks, f"🗑 {len(xs)} υπο-εργασίες")
 
     def copy_to(self):
-        if not self.t or self.win._ro():
+        w = self.win
+        if not self.t or w._ro():
             return
         if not parts_of(self.t):
             QMessageBox.information(self, "Ανάλυση", "Η εργασία δεν έχει ανάλυση για αντιγραφή.")
             return
-        d = PartsCopyDialog(self.win, self.t)
+        d = PartsCopyDialog(w, self.t)
         if not d.exec():
             return
-        c = self.win.calc
-        n = 0
+        by = {t["id"]: t for t in w.project["tasks"]}
+        done = []
         for tid in d.ids():
-            tt = c.by_id.get(tid)
+            tt = by.get(tid)
             if not tt:
                 continue
             have = {tuple(task_path(x)) for x in parts_of(tt)}
@@ -5934,10 +6487,28 @@ class PartsPanel(QWidget):
                                         "start": "", "end": "", "progress": 0})
             if tt.get("end") and not all(x.get("end") for x in tt["parts"]):
                 tt["end"] = ""
-            sync_parts(tt)
-            n += 1
-        self._commit(f"📋 Η ανάλυση μπήκε σε {n} εργασίες")
+            done.append(tt)
+        self._commit(done + [self.t], f"📋 Η ανάλυση μπήκε σε {len(done)} εργασίες")
 
+    def _menu(self, pos):
+        if not self.tree.itemAt(pos):
+            return
+        m = QMenu(self)
+        for txt, tip, fn in self._actions():
+            a = m.addAction(txt, fn)
+            a.setToolTip(tip)
+            a.setEnabled(not self.win.readonly)
+        m.addSeparator()
+        m.addAction("➕ Ανάλυση εδώ…", self.add).setEnabled(not self.win.readonly)
+        m.addSeparator()
+        m.addAction("⊞ Ανάπτυξη όλων", self.tree.expandAll)
+        m.addAction("⊟ Σύμπτυξη όλων", self.tree.collapseAll)
+        m.exec(self.tree.viewport().mapToGlobal(pos))
+
+
+class PartsPanel(BreakdownView):
+    def __init__(self, win):
+        super().__init__(win, compact=True)
 
 
 class _ProgSig(QObject):
@@ -6431,8 +7002,11 @@ class MspViewer(QWidget):
             f"QTreeWidget::item:selected{{background:{T['sel']};color:{T['sel_text']};}}")
         self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.gantt = GanttView(self)
+        tree_excel(self.tree, lambda: self.s and self.show_schedule(self.s, self.path))
+        self.tree.header().sortIndicatorChanged.connect(self._gupd)
+        self.tree.header().sectionClicked.connect(self._gupd_later)
         sb = self.tree.verticalScrollBar()
-        sb.valueChanged.connect(lambda *_: self.gantt.update())
+        sb.valueChanged.connect(self._gupd)
         self.tree.itemExpanded.connect(lambda *_: self.gantt.update())
         self.tree.itemCollapsed.connect(lambda *_: self.gantt.update())
         self.tree.itemSelectionChanged.connect(self.gantt.update)
@@ -6452,6 +7026,12 @@ class MspViewer(QWidget):
         self.setAcceptDrops(True)
         self._sig = _ProgSig(self)
         self._sig.msg.connect(lambda m, _p: self.info.setText("⏳ " + m))
+
+    def _gupd(self, *_):
+        self.gantt.update()
+
+    def _gupd_later(self, *_):
+        QTimer.singleShot(0, self.gantt.update)
 
     # ── φόρτωμα
     def open_dialog(self):
@@ -6524,7 +7104,15 @@ class MspViewer(QWidget):
                 vals.append("" if not lt else {"done": "✔ Τέλος", "progress": f"◐ {self.win.calc.progress(lt) if self.win.calc else 0}%",
                                                  "todo": "○"}[task_status(lt)])
             par = next((nodes[u] for u in reversed(t["parents"]) if u in nodes), None)
-            it = QTreeWidgetItem(par or self.tree, vals)
+            it = SortItem(par or self.tree, vals)
+            try:
+                it.setData(0, SORT_ROLE, int(t.get("id") or 0))
+            except ValueError:
+                pass
+            it.setData(2, SORT_ROLE, float(t.get("days") or 0))
+            it.setData(3, SORT_ROLE, t["start"].isoformat() if t.get("start") else "9999")
+            it.setData(4, SORT_ROLE, t["finish"].isoformat() if t.get("finish") else "9999")
+            it.setData(5, SORT_ROLE, float(pct or 0))
             it.setData(0, Qt.ItemDataRole.UserRole, t)
             it.setToolTip(1, t["name"] + (f"\n\n{t['notes']}" if t.get("notes") else ""))
             if t["summary"]:
@@ -6543,7 +7131,7 @@ class MspViewer(QWidget):
                     tw = sum(max(0.1, float(x.get("weight", 1) or 1)) for x in under) or 1
                     pc = sum(part_pct(x) * max(0.1, float(x.get("weight", 1) or 1)) for x in under) / tw
                     dn = sum(1 for x in under if x.get("end"))
-                    ch = QTreeWidgetItem(pn.get(key[:-1], it), ["", "🧩 " + key[-1], "", "", "", f"{pc:.0f}%"] +
+                    ch = SortItem(pn.get(key[:-1], it), ["", "🧩 " + key[-1], "", "", "", f"{pc:.0f}%"] +
                                          [""] * (len(heads) - 7) + [f"{dn}/{len(under)}"])
                     ch.setData(0, Qt.ItemDataRole.UserRole, None)
                     for k_ in range(len(heads)):
@@ -6551,6 +7139,7 @@ class MspViewer(QWidget):
                     pn[key] = ch
                     self.items.append(ch)
         self.tree.expandAll()
+        tree_resort(self.tree)
         hdr = self.tree.header()
         for c in range(len(heads)):
             self.tree.resizeColumnToContents(c)
@@ -7095,6 +7684,9 @@ HELP_HTML = f"""
 <b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.
 Πολλά μαζί με κόμμα: «ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ». Μετά ▶ / ✔ / % σε κάθε υπο-εργασία (ή σε ολόκληρη ομάδα).
 Η πρόοδος της εργασίας βγαίνει αυτόματα από την ανάλυση · 📋 η ίδια ανάλυση περνάει με ένα κλικ και σε άλλες εργασίες.</p>
+<p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια
+ανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,
+διπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>
 <h3>📅 Χρονοδιάγραμμα MS Project</h3>
 <p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θεμέλια/ζώνες,
 ημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.
@@ -7293,7 +7885,7 @@ class MainWindow(QMainWindow):
         self.cb_proj = QComboBox(); self.cb_proj.setMinimumWidth(300); self.cb_proj.setMaximumWidth(520)
         self.cb_proj.setStyleSheet("font-size:14px;")
         self.cb_proj.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_proj.setMinimumContentsLength(32)
+        self.cb_proj.setMinimumContentsLength(22)
         self.cb_proj.currentIndexChanged.connect(self._project_changed)
         l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet(f"font-weight:bold;color:{T['text']};")
         self.cb_unit = QComboBox(); self.cb_unit.setMinimumWidth(180)
@@ -7302,7 +7894,7 @@ class MainWindow(QMainWindow):
         self.cb_proj.view().setMinimumWidth(700)
         hp.addWidget(l); hp.addWidget(self.cb_proj, 3); hp.addSpacing(16); hp.addWidget(l2); hp.addWidget(self.cb_unit)
         hp.addSpacing(14)
-        self.lbl_info = QLabel(); self.lbl_info.setStyleSheet(f"color:{T['muted']};")
+        self.lbl_info = ElideLabel(); self.lbl_info.setStyleSheet(f"color:{T['muted']};")
         hp.addWidget(self.lbl_info, 1)
         v.addLayout(hp)
 
@@ -7341,10 +7933,18 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(9, QHeaderView.ResizeMode.Fixed)
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hh.setStretchLastSection(False)
+        hh.setMinimumSectionSize(30)
         self.table.setColumnWidth(9, 130)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setWordWrap(False)
+        hh.sectionHandleDoubleClicked.connect(self.table.resizeColumnToContents)
+        hh.setToolTip("Διπλό κλικ στο διαχωριστικό: αυτόματο πλάτος · δεξί κλικ: εμφάνιση/απόκρυψη στηλών")
+        hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self._cols_menu)
+        self._cols_fit_key = None
+        self._tbl_hook = _ResizeHook(self.table, self._fit_task_cols)
         self.table.doubleClicked.connect(lambda *_: self.edit_task())
         from PyQt6.QtWidgets import QSplitter
         self.parts = PartsPanel(self)
@@ -7371,6 +7971,9 @@ class MainWindow(QMainWindow):
         l1.addWidget(sm)
         self.tab_tasks = w1
         self.tabs.addTab(w1, "📋 Εργασίες")
+        self.bd = BreakdownView(self, compact=False)
+        self.tab_bd = self.bd
+        self.tabs.addTab(self.bd, "🧩 Ανάλυση έργου")
 
         # ── Tab θεμέλια
         w2 = QWidget(); l2 = QVBoxLayout(w2)
@@ -7599,6 +8202,54 @@ class MainWindow(QMainWindow):
         self._fill_units()
         self.refresh()
 
+    # ── στήλες πίνακα εργασιών: να χωράει πάντα το όνομα της εργασίας
+    def _fit_task_cols(self, auto=False):
+        if getattr(self, "calc", None) is None or not hasattr(self, "row_tasks"):
+            return
+        tb = self.table
+        if not hasattr(self, "_hidden_cols"):
+            self._hidden_cols = set(load_config().get("hidden_cols", []))
+        hidden = self._hidden_cols
+        for k in range(tb.columnCount()):
+            if k != 1:
+                tb.setColumnHidden(k, k in hidden and k not in (0, 2))
+        key = (self.project["id"], len(self.row_tasks), tb.viewport().width() // 40)
+        if auto and key == self._cols_fit_key:
+            return
+        self._cols_fit_key = key
+        for k in range(tb.columnCount()):
+            if k not in (2, 9) and not tb.isColumnHidden(k):
+                tb.resizeColumnToContents(k)
+        if not tb.isColumnHidden(1):
+            tb.setColumnWidth(1, min(tb.columnWidth(1), 210))
+        others = sum(tb.columnWidth(k) for k in range(tb.columnCount()) if k != 2 and not tb.isColumnHidden(k))
+        free = tb.viewport().width() - others - 2
+        tb.setColumnWidth(2, max(260, free))
+
+    def _cols_menu(self, pos):
+        hidden = getattr(self, "_hidden_cols", set())
+        m = QMenu(self)
+        m.addAction("↔ Αυτόματο πλάτος σε όλες", lambda: (setattr(self, "_cols_fit_key", None), self._fit_task_cols()))
+        m.addSeparator()
+        for k, name in enumerate(COLS):
+            if k in (0, 1, 2):
+                continue
+            a = m.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(k not in hidden)
+            a.toggled.connect(lambda on, k=k: self._toggle_col(k, on))
+        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _toggle_col(self, k, on):
+        cfg = load_config()
+        hidden = set(cfg.get("hidden_cols", []))
+        (hidden.discard if on else hidden.add)(k)
+        cfg["hidden_cols"] = sorted(hidden)
+        save_config(cfg)
+        self._hidden_cols = hidden
+        self._cols_fit_key = None
+        self._fit_task_cols()
+
     def selected_task(self, quiet=False):
         r = self.table.currentRow()
         if r < 0 or r >= len(self.row_tasks):
@@ -7692,6 +8343,7 @@ class MainWindow(QMainWindow):
                 self.table.setItem(r, col, it)
         if sel_row is not None:
             self.table.selectRow(sel_row)
+        self._fit_task_cols(auto=True)
         self.parts.show_task(self.selected_task(quiet=True))
 
         pct = c.overall(tasks)
@@ -7735,6 +8387,8 @@ class MainWindow(QMainWindow):
             self.refresh_weather()
         elif w is getattr(self, "tab_msp", None):
             self.viewer.auto_load()
+        elif w is getattr(self, "tab_bd", None):
+            self.bd.refresh()
 
     # ── πίνακας θεμελίων
     def refresh_matrix(self):
