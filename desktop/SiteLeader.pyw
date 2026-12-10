@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.19.0"
+APP_VERSION = "1.20.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4074,6 +4074,891 @@ def build_full_pdf(path, store, p, opts):
             story.append(grid)
 
     k.build(path, story, f"Αναφορά προόδου – {p['name']}")
+
+
+# ════════════════════════════════════════════════════════════════════
+#  📄 ΗΜΕΡΗΣΙΟ ΦΥΛΛΟ ΗΜΕΡΟΛΟΓΙΟΥ (όπως το SiteDiary): στοιχεία έργου, καιρός, προσωπικό ανά ειδικότητα,
+#  μηχανήματα, εργασίες που εκτελέστηκαν / επόμενης ημέρας, υπογραφές, φωτογραφίες – σε 7 γλώσσες,
+#  με αυτόματη μετάφραση των δεδομένων (γλωσσάρι → online) και ενσωματωμένα δεδομένα για εισαγωγή.
+# ════════════════════════════════════════════════════════════════════
+import re
+_re_greek = re.compile("[Ͱ-Ͽἀ-῿]")
+DS_EMBED = "SITELEADER1:"
+SD_EMBED = "SITEDIARY1:"
+DS_TEXT_KEYS = ("works", "planned", "materials", "instructions", "incidents", "visitors", "remarks")
+
+DS_LBL = {
+    "el": dict(title="ΗΜΕΡΟΛΟΓΙΟ ΕΡΓΟΥ", project="Έργο:", sheet="Αρ. φύλλου:", loc="Θέση:", date="Ημερομηνία:",
+               client="Κύριος του έργου:", contract="Αρ. σύμβασης:", contractor="Ανάδοχος:", hours="Ωράριο:",
+               sup="Επιβλέπων:", sm="Εργοταξιάρχης:", wam="Καιρός πρωί:", wpm="Καιρός απόγευμα:",
+               temp="Θερμοκρασία:", staff="ΠΡΟΣΩΠΙΚΟ", trade="Ειδικότητα", persons="Άτομα", total="Σύνολο",
+               equip="ΜΗΧΑΝΗΜΑΤΑ", machine="Μηχάνημα", qty="Τεμ.", hrs="Ώρες", works="ΕΡΓΑΣΙΕΣ ΠΟΥ ΕΚΤΕΛΕΣΤΗΚΑΝ",
+               planned="ΕΡΓΑΣΙΕΣ ΕΠΟΜΕΝΗΣ ΗΜΕΡΑΣ", materials="ΠΑΡΑΛΑΒΕΣ ΥΛΙΚΩΝ",
+               instructions="ΕΝΤΟΛΕΣ / ΟΔΗΓΙΕΣ ΕΠΙΒΛΕΨΗΣ", incidents="ΣΥΜΒΑΝΤΑ / ΚΑΘΥΣΤΕΡΗΣΕΙΣ / ΑΣΦΑΛΕΙΑ",
+               visitors="ΕΠΙΣΚΕΠΤΕΣ", remarks="ΠΑΡΑΤΗΡΗΣΕΙΣ", photos="ΦΩΤΟΓΡΑΦΙΕΣ ΕΡΓΟΤΑΞΙΟΥ",
+               photo="Φωτογραφία", page="Σελίδα", sheet_s="Φύλλο", for_con="Για τον Ανάδοχο",
+               for_cli="Για τον Πελάτη", stop="ΔΕΝ ΕΡΓΑΣΤΗΚΑΜΕ"),
+    "en": dict(title="SITE DIARY", project="Project:", sheet="Sheet no.:", loc="Location:", date="Date:",
+               client="Client:", contract="Contract no.:", contractor="Contractor:", hours="Working hours:",
+               sup="Supervisor:", sm="Site manager:", wam="Weather AM:", wpm="Weather PM:", temp="Temperature:",
+               staff="WORKFORCE", trade="Trade", persons="Persons", total="Total", equip="EQUIPMENT",
+               machine="Machine", qty="Qty", hrs="Hours", works="WORK PERFORMED",
+               planned="ACTIVITIES PLANNED FOR TOMORROW", materials="MATERIALS RECEIVED",
+               instructions="SUPERVISION INSTRUCTIONS", incidents="INCIDENTS / DELAYS / SAFETY", visitors="VISITORS",
+               remarks="REMARKS", photos="SITE PHOTOS", photo="Photo", page="Page", sheet_s="Sheet",
+               for_con="For the Contractor", for_cli="For the Client", stop="NO WORK"),
+    "ro": dict(title="JURNAL DE ȘANTIER", project="Proiect:", sheet="Nr. fișă:", loc="Locație:", date="Data:",
+               client="Beneficiar:", contract="Nr. contract:", contractor="Antreprenor:", hours="Program:",
+               sup="Diriginte:", sm="Șef de șantier:", wam="Vreme dimineața:", wpm="Vreme după-amiaza:",
+               temp="Temperatură:", staff="PERSONAL", trade="Specialitate", persons="Persoane", total="Total",
+               equip="UTILAJE", machine="Utilaj", qty="Buc.", hrs="Ore", works="LUCRĂRI EXECUTATE",
+               planned="LUCRĂRI PENTRU ZIUA URMĂTOARE", materials="MATERIALE RECEPȚIONATE",
+               instructions="DISPOZIȚII DE ȘANTIER", incidents="INCIDENTE / ÎNTÂRZIERI / SIGURANȚĂ",
+               visitors="VIZITATORI", remarks="OBSERVAȚII", photos="FOTOGRAFII DE ȘANTIER", photo="Fotografia",
+               page="Pagina", sheet_s="Fișa", for_con="Pentru Antreprenor", for_cli="Pentru Beneficiar",
+               stop="NU S-A LUCRAT"),
+    "de": dict(title="BAUTAGEBUCH", project="Projekt:", sheet="Blatt-Nr.:", loc="Ort:", date="Datum:",
+               client="Bauherr:", contract="Vertrags-Nr.:", contractor="Auftragnehmer:", hours="Arbeitszeit:",
+               sup="Bauüberwachung:", sm="Bauleiter:", wam="Wetter vormittags:", wpm="Wetter nachmittags:",
+               temp="Temperatur:", staff="PERSONAL", trade="Gewerk", persons="Personen", total="Summe",
+               equip="GERÄTE", machine="Gerät", qty="Stk.", hrs="Std.", works="AUSGEFÜHRTE ARBEITEN",
+               planned="GEPLANTE ARBEITEN FÜR MORGEN", materials="MATERIALEINGANG",
+               instructions="ANWEISUNGEN DER BAUÜBERWACHUNG", incidents="VORFÄLLE / VERZÖGERUNGEN / SICHERHEIT",
+               visitors="BESUCHER", remarks="BEMERKUNGEN", photos="BAUSTELLENFOTOS", photo="Foto", page="Seite",
+               sheet_s="Blatt", for_con="Für den Auftragnehmer", for_cli="Für den Bauherrn", stop="KEINE ARBEIT"),
+    "fr": dict(title="JOURNAL DE CHANTIER", project="Projet :", sheet="N° de feuille :", loc="Lieu :",
+               date="Date :", client="Maître d'ouvrage :", contract="N° de contrat :", contractor="Entreprise :",
+               hours="Horaires :", sup="Maître d'œuvre :", sm="Chef de chantier :", wam="Météo matin :",
+               wpm="Météo après-midi :", temp="Température :", staff="EFFECTIFS", trade="Métier",
+               persons="Personnes", total="Total", equip="ENGINS", machine="Engin", qty="Qté", hrs="Heures",
+               works="TRAVAUX RÉALISÉS", planned="TRAVAUX PRÉVUS POUR DEMAIN", materials="MATÉRIAUX REÇUS",
+               instructions="INSTRUCTIONS DE LA MAÎTRISE D'ŒUVRE", incidents="INCIDENTS / RETARDS / SÉCURITÉ",
+               visitors="VISITEURS", remarks="REMARQUES", photos="PHOTOS DU CHANTIER", photo="Photo",
+               page="Page", sheet_s="Feuille", for_con="Pour l'Entreprise", for_cli="Pour le Client",
+               stop="PAS DE TRAVAIL"),
+    "es": dict(title="DIARIO DE OBRA", project="Proyecto:", sheet="N.º de hoja:", loc="Ubicación:", date="Fecha:",
+               client="Promotor:", contract="N.º de contrato:", contractor="Contratista:", hours="Horario:",
+               sup="Supervisor:", sm="Jefe de obra:", wam="Tiempo mañana:", wpm="Tiempo tarde:",
+               temp="Temperatura:", staff="PERSONAL", trade="Oficio", persons="Personas", total="Total",
+               equip="MAQUINARIA", machine="Máquina", qty="Ud.", hrs="Horas", works="TRABAJOS REALIZADOS",
+               planned="TRABAJOS PREVISTOS PARA MAÑANA", materials="MATERIALES RECIBIDOS",
+               instructions="INSTRUCCIONES DE LA SUPERVISIÓN", incidents="INCIDENCIAS / RETRASOS / SEGURIDAD",
+               visitors="VISITANTES", remarks="OBSERVACIONES", photos="FOTOS DE OBRA", photo="Foto",
+               page="Página", sheet_s="Hoja", for_con="Por el Contratista", for_cli="Por el Cliente",
+               stop="SIN TRABAJO"),
+    "it": dict(title="GIORNALE DEI LAVORI", project="Progetto:", sheet="N. foglio:", loc="Località:", date="Data:",
+               client="Committente:", contract="N. contratto:", contractor="Appaltatore:", hours="Orario:",
+               sup="Direttore lavori:", sm="Capocantiere:", wam="Meteo mattina:", wpm="Meteo pomeriggio:",
+               temp="Temperatura:", staff="PERSONALE", trade="Mansione", persons="Persone", total="Totale",
+               equip="MEZZI", machine="Mezzo", qty="N.", hrs="Ore", works="LAVORI ESEGUITI",
+               planned="LAVORI PREVISTI PER DOMANI", materials="MATERIALI RICEVUTI",
+               instructions="ORDINI DI SERVIZIO / DISPOSIZIONI DL", incidents="EVENTI / RITARDI / SICUREZZA",
+               visitors="VISITATORI", remarks="OSSERVAZIONI", photos="FOTO DEL CANTIERE", photo="Foto",
+               page="Pagina", sheet_s="Foglio", for_con="Per l'Appaltatore", for_cli="Per il Committente",
+               stop="NESSUN LAVORO"),
+}
+
+# Γλωσσάρι εργοταξίου (από το SiteDiary) – αγγλικά ↔ ελληνικά
+GLOSSARY_EN_EL = {
+    "Project Manager": "Διευθυντής Έργου", "Site Manager": "Εργοταξιάρχης", "Site Engineer": "Μηχανικός Εργοταξίου",
+    "Technical Engineer": "Τεχνικός Μηχανικός", "QA/QC Engineer": "Μηχανικός Ποιοτικού Ελέγχου (QA/QC)",
+    "Safety Manager": "Υπεύθυνος Ασφάλειας", "Safety officer": "Τεχνικός Ασφάλειας",
+    "Safety Officer assistants": "Βοηθοί Τεχνικού Ασφάλειας", "Surveyor": "Τοπογράφος",
+    "Surveyor Asst": "Βοηθός Τοπογράφου", "Guards": "Φύλακες", "Carpenter": "Ξυλουργός ξυλοτύπων",
+    "Carpenter Helper": "Βοηθός ξυλουργού", "Steel Fixer": "Σιδεράς", "Steel Fixer Helper": "Βοηθός σιδερά",
+    "Plumber": "Υδραυλικός", "Mech. Technical": "Τεχνίτης Η/Μ (μηχανολογικά)",
+    "Electrical Technical": "Ηλεκτροτεχνίτης", "Operator": "Χειριστής μηχανημάτων", "Rigger": "Ξαρτιστής",
+    "Labourers": "Εργάτες", "Mason": "Κτίστης", "Driver": "Οδηγός", "Painter": "Ελαιοχρωματιστής",
+    "Welder": "Ηλεκτροσυγκολλητής", "Electrician": "Ηλεκτρολόγος", "Foreman": "Αρχιεργάτης",
+    "Steel fixers": "Σιδεράδες", "Formwork carpenters": "Καλουπατζήδες", "Concrete workers": "Μπετατζήδες",
+    "Machine operators": "Χειριστές μηχανημάτων", "Truck drivers": "Οδηγοί φορτηγών", "Workers": "Εργάτες",
+    "Electricians": "Ηλεκτρολόγοι", "Plumbers": "Υδραυλικοί", "Welders": "Ηλεκτροσυγκολλητές",
+    "Surveyors": "Τοπογράφοι", "Loader": "Φορτωτής", "Excavator": "Εκσκαφέας",
+    "Backhoe Loader": "Τσάπα-φορτωτής (JCB)", "Crane": "Γερανός", "Mobile Crane": "Αυτοκινούμενος γερανός",
+    "Tipper": "Ανατρεπόμενο φορτηγό", "Water Bowser": "Υδροφόρα", "Truck": "Φορτηγό",
+    "Forklift": "Περονοφόρο (κλαρκ)", "Bus": "Λεωφορείο", "Concrete Mixer": "Μπετονιέρα",
+    "Concrete Pump": "Αντλία σκυροδέματος", "Level Instrument": "Χωροβάτης", "Total Station": "Γεωδαιτικός σταθμός",
+    "Bulldozer": "Προωθητής (μπουλντόζα)", "Roller Compactor": "Οδοστρωτήρας", "Grader": "Ισοπεδωτής (γκρέιντερ)",
+    "Stone Crusher": "Σπαστήρας", "Water Pump": "Αντλία νερού", "Skid Steer Loader": "Μικροφορτωτής (Bobcat)",
+    "Hydraulic hammer": "Υδραυλική σφύρα", "Generator": "Γεννήτρια", "Plate Compactor": "Δονητική πλάκα",
+    "Vibrator": "Δονητής σκυροδέματος", "Telehandler": "Τηλεσκοπικός φορτωτής",
+    "BESS Platform": "Πλατφόρμα BESS", "Site housekeeping": "Καθαριότητα εργοταξίου",
+    "Stripping of topsoil": "Απομάκρυνση φυτικής γης", "Formwork installation": "Τοποθέτηση ξυλοτύπων",
+    "Steel reinforcement installation": "Τοποθέτηση οπλισμού", "Backfilling": "Επιχώσεις",
+    "Compaction": "Συμπύκνωση", "Concrete casting": "Σκυροδέτηση", "Formwork removal": "Αφαίρεση ξυλοτύπων",
+    "Curing of concrete": "Συντήρηση σκυροδέματος", "Cable pipes installation": "Τοποθέτηση σωλήνων καλωδίων",
+}
+DS_WEATHER = {  # κωδικός WMO → (el, en, ro, de, fr, es, it)
+    "clear": ("Αίθριος", "Clear", "Senin", "Klar", "Dégagé", "Despejado", "Sereno"),
+    "partly": ("Λίγα σύννεφα", "Partly cloudy", "Parțial noros", "Teilweise bewölkt", "Partiellement nuageux",
+               "Parcialmente nublado", "Parzialmente nuvoloso"),
+    "overcast": ("Συννεφιά", "Overcast", "Înnorat", "Bedeckt", "Couvert", "Cubierto", "Coperto"),
+    "fog": ("Ομίχλη", "Fog", "Ceață", "Nebel", "Brouillard", "Niebla", "Nebbia"),
+    "drizzle": ("Ψιχάλα", "Drizzle", "Burniță", "Nieselregen", "Bruine", "Llovizna", "Pioviggine"),
+    "rain": ("Βροχή", "Rain", "Ploaie", "Regen", "Pluie", "Lluvia", "Pioggia"),
+    "snow": ("Χιόνι", "Snow", "Ninsoare", "Schnee", "Neige", "Nieve", "Neve"),
+    "showers": ("Μπόρες", "Showers", "Averse", "Schauer", "Averses", "Chubascos", "Rovesci"),
+    "storm": ("Καταιγίδα", "Thunderstorm", "Furtună", "Gewitter", "Orage", "Tormenta", "Temporale"),
+}
+_DS_LANGS = ("el", "en", "ro", "de", "fr", "es", "it")
+
+
+def ds_weather_key(code):
+    if code is None:
+        return ""
+    c = int(code)
+    return ("clear" if c == 0 else "partly" if c in (1, 2) else "overcast" if c == 3 else "fog" if c in (45, 48)
+            else "drizzle" if 51 <= c <= 57 else "rain" if 61 <= c <= 67 else "snow" if 71 <= c <= 77 or c in (85, 86)
+            else "showers" if 80 <= c <= 82 else "storm" if c >= 95 else "")
+
+
+def ds_fold(s):
+    s = unicodedata.normalize("NFD", str(s or "").lower())
+    return " ".join("".join(ch for ch in s if not unicodedata.combining(ch)).replace(".", ". ").split())
+
+
+def ds_staff_rank(name):
+    """Ιεραρχία ειδικοτήτων: 0 διοίκηση · 1 μηχανικοί · 2 τεχνίτες · 3 εργάτες/βοηθοί · 4 HSE/υποστήριξη."""
+    f = ds_fold(name)
+
+    def has(*subs):
+        return any(s in f for s in subs)
+    if has("ασφαλει", "hse", "νοσηλ", "ιατρ", "γιατρ", "συμβουλ", "safety", "nurse"):
+        return 4
+    if has("εργοταξιαρχ", "διευθ", "manager", "επιβλεπ", "προισταμ", "εργοδηγ", "foreman"):
+        return 0
+    if has("μηχανικ", "μηχ.", "μηχανολ", "engineer"):
+        return 1
+    if has("εργατ", "βοηθ", "ανειδικ", "labour", "labor", "helper", "worker"):
+        return 3
+    return 2
+
+
+def ds_num(v):
+    try:
+        return float(str(v).replace(",", "."))
+    except Exception:
+        return 0.0
+
+
+def ds_order_staff(rows):
+    acc, order = {}, []
+    for r in rows or []:
+        if not r or not str(r[0]).strip():
+            continue
+        k = ds_fold(r[0])
+        n = ds_num(r[1]) if len(r) > 1 else 0
+        if k in acc:
+            acc[k][1] = max(acc[k][1], n)
+        else:
+            acc[k] = [str(r[0]).strip(), n]
+            order.append(k)
+    out = [[acc[k][0], f"{acc[k][1]:g}"] for k in order]
+    out.sort(key=lambda x: (ds_staff_rank(x[0]), -ds_num(x[1]), ds_fold(x[0])))
+    return out
+
+
+
+
+def ds_parse_machines(txt):
+    """«2 JCB, φορτηγό x3, Αντλία» → [(όνομα, τεμ.)]"""
+    import re
+    out = []
+    for part in re.split(r"[,;\n+]", str(txt or "")):
+        part = " ".join(part.split())
+        if not part:
+            continue
+        m = re.match(r"^(\d+)\s*(?:[x×χ]\s*)?(.+)$", part, re.I) or None
+        if m and not re.match(r"^\d+\s*(?:m|t|kg|τ)\b", part, re.I):
+            out.append((m.group(2).strip(), int(m.group(1))))
+            continue
+        m = re.match(r"^(.+?)\s*[x×χ]\s*(\d+)$", part, re.I) or re.match(r"^(.+?)\s*\((\d+)\)$", part)
+        if m:
+            out.append((m.group(1).strip(), int(m.group(2))))
+        else:
+            out.append((part, 1))
+    return out
+
+
+def ds_sheet_no(p, d):
+    """Αρ. φύλλου: ορισμένος για την ημέρα, αλλιώς από το «πρώτο φύλλο» του έργου (+1 ανά ημερολογιακή ημέρα)."""
+    o = (p.get("daily") or {}).get(d.isoformat()) or {}
+    if o.get("sheet_no"):
+        return int(ds_num(o["sheet_no"]))
+    base_no, base_d = int(ds_num(p.get("sheet_base_no") or 0)), parse_date(p.get("sheet_base_date"))
+    if base_no and base_d:
+        return base_no + (d - base_d).days
+    days = sorted({parse_date(x.get("date")) for x in p.get("log", []) if parse_date(x.get("date"))} | {d})
+    return days.index(d) + 1
+
+
+def ds_next_work_day(p, d):
+    stops = plan_holidays(p) if "plan_holidays" in globals() else set()
+    mode = max(1, int(p.get("day_mode", 0)))          # ποτέ Κυριακή
+    n = d + dt.timedelta(days=1)
+    for _ in range(14):
+        if is_work(n, mode, stops):
+            return n
+        n += dt.timedelta(days=1)
+    return d + dt.timedelta(days=1)
+
+
+def ds_auto(p, d, store=None):
+    """Αυτόματο φύλλο μιας ημέρας από το ημερολόγιο, το χρονοδιάγραμμα και τον καιρό (χωρίς τις διορθώσεις)."""
+    c = Calc(p)
+    iso = d.isoformat()
+    es = [x for x in p.get("log", []) if x.get("date") == iso]
+    staff = {}
+    for x in es:
+        for y in crew_lines(x):
+            k = (y.get("trade") or y.get("sub") or "Εργάτες").strip()
+            staff[k] = staff.get(k, 0) + int(y.get("n") or 0)
+    mach = {}
+    for x in es:
+        for name, q in ds_parse_machines(x.get("machines")):
+            key = ds_fold(name)
+            if key not in mach or q > mach[key][1]:
+                mach[key] = [name, q]
+    hrs = f"{work_hours(p, d):g}"
+    works, seen = {}, set()
+    for x in es:
+        t = c.by_id.get(x.get("task"))
+        if not t:
+            continue
+        part = next((y for y in parts_of(t) if y["id"] == x.get("part")), None) if x.get("part") else None
+        name = t["name"] + (f" – {path_str(part)}" if part else "")
+        line = name
+        note = (x.get("notes") or "").strip()
+        if note and not x.get("auto"):
+            line += f": {' '.join(note.split())}"
+        if ds_num(x.get("qty")):
+            line += f" — {ds_num(x['qty']):g} {t.get('uom', '')}".rstrip()
+        u = c.unit_of(t)
+        if (u, line) in seen:
+            continue
+        seen.add((u, line))
+        works.setdefault(u, []).append(line)
+    nd = ds_next_work_day(p, d)
+    planned = {}
+    for t in p["tasks"]:
+        if t.get("end") and parse_date(t["end"]) <= d:
+            continue
+        ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+        running = t.get("start") and not t.get("end")
+        if running or (ps and pe and ps <= nd <= pe):
+            planned.setdefault(c.unit_of(t), []).append(t["name"])
+    w = (p.get("weather") or {}).get(iso) or {}
+    wk = ds_weather_key(w.get("code")) if w else ""
+    temp = f"{w.get('tmin', 0):.0f}–{w.get('tmax', 0):.0f} °C" if w else ""
+    stop = next((s.get("reason", "") or "—" for s in p.get("stop_days", []) if s.get("date") == iso), None)
+    photos = []
+    for t in p["tasks"]:
+        for ph in t.get("photos", []):
+            if ph.get("date") == iso and ph.get("file"):
+                photos.append({"file": ph["file"], "caption": ph.get("caption") or t["name"]})
+    for ph in ((p.get("daily") or {}).get(iso) or {}).get("photos", []):
+        photos.append(dict(ph))
+
+    def block(groups):
+        multi = len(groups) > 1 or (groups and next(iter(groups)) not in ("", p.get("name")))
+        out = []
+        for u, lines in groups.items():
+            if multi and u:
+                out.append(f"**{u}**")
+            out += [f"{i}. {ln}" for i, ln in enumerate(lines, 1)]
+        return "\n".join(out)
+    return {"sheet_no": ds_sheet_no(p, d),
+            "hours": p.get("sheet_hours") or f"{work_hours_cfg(p)['start']} – {work_hours_cfg(p)['end']}",
+            "weather_key": wk, "weather_am": "", "weather_pm": "", "temp": temp,
+            "staff": ds_order_staff([[k, v] for k, v in staff.items()]),
+            "equipment": sorted([[v[0], f"{v[1]:g}", hrs] for v in mach.values()], key=lambda r: -ds_num(r[1])),
+            "texts": {"works": block(works), "planned": block(planned),
+                      "incidents": (f"⛔ {stop}" if stop is not None else "")},
+            "photos": photos, "stop": stop}
+
+
+def ds_day(p, d, store=None):
+    """Φύλλο ημέρας = αυτόματο + ό,τι έχει διορθωθεί/εισαχθεί για την ημέρα (p["daily"][ημ/νία])."""
+    a = ds_auto(p, d, store)
+    o = (p.get("daily") or {}).get(d.isoformat()) or {}
+    for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
+        if o.get(k) not in (None, ""):
+            a[k] = o[k]
+    for k in ("staff", "equipment"):
+        if o.get(k):
+            a[k] = o[k] if k == "equipment" else ds_order_staff(o[k])
+    tx = dict(a["texts"])
+    for k, v in (o.get("texts") or {}).items():
+        if v is not None:
+            tx[k] = v
+    a["texts"] = tx
+    a["edited"] = bool(o)
+    return a
+
+
+# ── μετάφραση δεδομένων: γλωσσάρι χρήστη → έτοιμο γλωσσάρι → κείμενα εφαρμογής → online (Google / MyMemory)
+class DataTranslator:
+    def __init__(self, store, lang, online=True):
+        self.store, self.lang, self.online = store, lang, online
+        self.errors = []
+        g = store.data.setdefault("glossary", {}) if store is not None else {}
+        self.g = g.setdefault(lang, {})
+        self.builtin = {}
+        if lang == "en":
+            for en, el in GLOSSARY_EN_EL.items():
+                self.builtin[ds_fold(el)] = en
+        elif lang == "el":
+            for en, el in GLOSSARY_EN_EL.items():
+                self.builtin[ds_fold(en)] = el
+        rows = globals().get("_I18N_ROWS") or []
+        if lang in _DS_LANGS[1:]:
+            col = 1 + _DS_LANGS.index(lang)
+            for r in rows:
+                if "{" not in r[0] and len(r) > col and r[col]:
+                    self.builtin.setdefault(ds_fold(r[0]), r[col])
+        for key, vals in DS_WEATHER.items():
+            for v in vals:
+                self.builtin.setdefault(ds_fold(v), vals[_DS_LANGS.index(lang)])
+
+    def needs(self, s):
+        s = (s or "").strip()
+        if not s:
+            return False
+        gr = len(_re_greek.findall(s))
+        la = len(re.findall(r"[A-Za-zÀ-ÿĂăÂâÎîȘșȚț]", s))
+        if gr + la == 0:
+            return False
+        is_el = gr >= la * 0.4
+        return (not is_el) if self.lang == "el" else is_el
+
+    def lookup(self, s):
+        k = ds_fold(s)
+        v = self.g.get(k)
+        if v:
+            return v.get("t") if isinstance(v, dict) else v
+        return self.builtin.get(k)
+
+    def get(self, s):
+        if not self.needs(s):
+            return s
+        r = self.lookup(s)
+        return r if r else s
+
+    def line(self, ln):
+        """«3. Κείμενο — 12 m³» / «**Ομάδα**» → μεταφράζει μόνο το κείμενο."""
+        m = re.match(r"^(\s*(?:\d+[.)]|[-•–])?\s*)(\*\*)?(.*?)(\*\*)?$", ln)
+        pre, b1, body, b2 = m.group(1), m.group(2) or "", m.group(3), m.group(4) or ""
+        suf = ""
+        if " — " in body:
+            body, rest = body.split(" — ", 1)
+            suf = " — " + rest
+        if ": " in body and not self.lookup(body):
+            a, b = body.split(": ", 1)
+            return pre + b1 + self.get(a) + ": " + self.get(b) + b2 + suf
+        return pre + b1 + self.get(body) + b2 + suf
+
+    def strings(self, day):
+        out = [r[0] for r in day["staff"]] + [r[0] for r in day["equipment"]]
+        for txt in day["texts"].values():
+            for ln in (txt or "").splitlines():
+                m = re.match(r"^(\s*(?:\d+[.)]|[-•–])?\s*)(\*\*)?(.*?)(\*\*)?$", ln)
+                body = m.group(3).split(" — ", 1)[0]
+                out.append(body)
+                if ": " in body:
+                    out += body.split(": ", 1)
+        out += [ph.get("caption", "") for ph in day.get("photos", [])]
+        return out
+
+    def prepare(self, strings, progress=None):
+        need, seen = [], set()
+        for s in strings:
+            s = (s or "").strip()
+            k = ds_fold(s)
+            if k in seen or not self.needs(s) or self.lookup(s):
+                continue
+            seen.add(k)
+            need.append(s)
+        if not need or not self.online:
+            return len(need)
+        src = "en" if self.lang == "el" else "el"
+        batches, cur, size = [], [], 0
+        for s in need:
+            if cur and (size + len(s) > 1500 or len(cur) >= 40):
+                batches.append(cur); cur, size = [], 0
+            cur.append(s); size += len(s) + 1
+        if cur:
+            batches.append(cur)
+        for i, b in enumerate(batches):
+            if progress and progress(i, len(batches)) is False:
+                break
+            try:
+                res = self._online(b, src, self.lang)
+            except Exception as e:
+                self.errors.append(str(e))
+                break
+            for s, t_ in zip(b, res):
+                t_ = (t_ or "").strip()
+                if t_ and ds_fold(t_) != ds_fold(s):
+                    self.g[ds_fold(s)] = {"s": s, "t": t_, "k": "auto"}
+        return len(need)
+
+    def _online(self, lines, src, dst):
+        try:
+            out = self._google("\n".join(lines), src, dst).split("\n")
+            if len(out) == len(lines):
+                return out
+            return [self._google(x, src, dst) for x in lines]
+        except Exception:
+            return [self._mymemory(x, src, dst) for x in lines]
+
+    @staticmethod
+    def _google(text, src, dst):
+        url = ("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&"
+               + urllib.parse.urlencode({"sl": src, "tl": dst}))
+        req = urllib.request.Request(url, data=urllib.parse.urlencode({"q": text}).encode(),
+                                     headers={"User-Agent": "Mozilla/5.0 SiteLeader"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        return "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
+
+    @staticmethod
+    def _mymemory(text, src, dst):
+        q = urllib.parse.urlencode({"q": text[:480], "langpair": f"{src}|{dst}"})
+        with urllib.request.urlopen("https://api.mymemory.translated.net/get?" + q, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return (d.get("responseData") or {}).get("translatedText") or text
+
+    def day(self, day):
+        nd = copy.deepcopy(day)
+        nd["staff"] = [[self.get(r[0])] + list(r[1:]) for r in day["staff"]]
+        nd["equipment"] = [[self.get(r[0])] + list(r[1:]) for r in day["equipment"]]
+        nd["texts"] = {k: "\n".join(self.line(ln) for ln in (v or "").splitlines()) for k, v in day["texts"].items()}
+        for ph in nd.get("photos", []):
+            ph["caption"] = self.get(ph.get("caption", ""))
+        for k in ("weather_am", "weather_pm"):
+            nd[k] = self.get(nd.get(k, ""))
+        return nd
+
+
+
+
+def ds_weather_text(day, lang):
+    if day.get("weather_key"):
+        return DS_WEATHER[day["weather_key"]][_DS_LANGS.index(lang)]
+    return ""
+
+
+def _ds_md(txt):
+    """**έντονα** + αλλαγές γραμμής → reportlab"""
+    s = str(txt or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+    return s.replace("\n", "<br/>")
+
+
+def ds_embed(obj):
+    import zlib, base64
+    return DS_EMBED + base64.b64encode(zlib.compress(json.dumps(obj, ensure_ascii=False, default=str)
+                                                     .encode("utf-8"), 9)).decode("ascii")
+
+
+def ds_unembed(subj):
+    import zlib, base64
+    subj = str(subj or "")
+    for pre in (DS_EMBED, SD_EMBED):
+        if subj.startswith(pre):
+            try:
+                return pre, json.loads(zlib.decompress(base64.b64decode(subj[len(pre):])).decode("utf-8"))
+            except Exception:
+                return None, None
+    return None, None
+
+
+def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
+    """📄 Ημερήσια φύλλα ημερολογίου (ένα ή περισσότερα σε ένα PDF) – μορφή SiteDiary."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.utils import ImageReader
+    from reportlab.platypus import (SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak,
+                                    KeepTogether, Image)
+    from reportlab.pdfbase import pdfmetrics
+    _register_fonts()
+    F, FB = "DejaVu", "DejaVu-Bold"
+    L = DS_LBL.get(lang, DS_LBL["el"])
+    s_norm = ParagraphStyle("n", fontName=F, fontSize=8.5, leading=10.4)
+    s_lbl = ParagraphStyle("l", fontName=FB, fontSize=8.2, leading=10)
+    s_title = ParagraphStyle("t", fontName=FB, fontSize=15, leading=18, alignment=TA_CENTER)
+    s_sub = ParagraphStyle("st", fontName=F, fontSize=9.5, leading=12, alignment=TA_CENTER)
+    s_head = ParagraphStyle("h", fontName=FB, fontSize=9.5, leading=12, textColor=colors.white)
+    s_th = ParagraphStyle("th", fontName=FB, fontSize=8.2, leading=10)
+    s_c = ParagraphStyle("c", parent=s_norm, alignment=TA_CENTER)
+    tight = [("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8)]
+    accent, grid, light = colors.HexColor("#1F3A5F"), colors.HexColor("#9AA5B1"), colors.HexColor("#E8EDF3")
+    W = A4[0] - 30 * mm
+
+    def P(t, st):
+        return Paragraph(_ds_md(t if t not in (None, "") else ""), st)
+
+    def img_path(rel):
+        if not rel:
+            return None
+        pth = store.photo_path(rel) if store is not None else rel
+        return pth if pth and os.path.exists(pth) else None
+
+    def logo(rel, mw, mh, kind="logo"):
+        pth = img_path(rel)
+        if not pth:
+            return ""
+        try:
+            buf = None
+            from PIL import Image as PILImage, ImageOps
+            im = ImageOps.exif_transpose(PILImage.open(pth)).convert("RGBA")
+            im.thumbnail((900, 900))
+            if kind == "sig":          # λευκό φόντο → διάφανο (σκαναρισμένη υπογραφή)
+                px = im.load()
+                for yy in range(im.size[1]):
+                    for xx in range(im.size[0]):
+                        r_, g_, b_, a_ = px[xx, yy]
+                        if r_ > 225 and g_ > 225 and b_ > 225:
+                            px[xx, yy] = (255, 255, 255, 0)
+            bb = im.getbbox()
+            if bb:
+                im = im.crop(bb)
+            buf = io.BytesIO(); im.save(buf, "PNG"); buf.seek(0)
+            iw, ih = im.size
+            k = min(mw / iw, mh / ih)
+            return Image(buf, width=iw * k, height=ih * k)
+        except Exception:
+            return ""
+
+    sig = p.get("sig") or {}
+
+    def sig_side(side):
+        d0 = {"left": {"title": L["for_con"], "company": p.get("contractor", ""), "name": p.get("site_manager", ""),
+                       "role": ""},
+              "right": {"title": L["for_cli"], "company": p.get("client", ""), "name": p.get("supervisor", ""),
+                        "role": ""}}[side]
+        x = dict(d0)
+        x.update({k: v for k, v in (sig.get(side) or {}).items() if v})
+        std = {"Για τον Ανάδοχο": L["for_con"], "For the Contractor": L["for_con"],
+               "Για τον Πελάτη": L["for_cli"], "For the Client": L["for_cli"]}
+        x["title"] = std.get(x.get("title", ""), x.get("title", ""))
+        return x
+
+    story = []
+    footers = {}
+    for di, d in enumerate(days):
+        day = ds_day(p, d, store)
+        if tr_ is not None:
+            day = tr_.day(day)
+        wtxt = ds_weather_text(day, lang)
+        wam = day.get("weather_am") or wtxt
+        wpm = day.get("weather_pm") or wtxt or wam
+        if di:
+            story.append(PageBreak())
+        start_marker = Spacer(1, 0.1)
+        start_marker._ds_day = (d, day["sheet_no"])
+        story.append(start_marker)
+        lw, lh = 42 * mm, 22 * mm
+        hdr = Table([[logo(p.get("logo"), lw, lh), [P(L["title"], s_title), Spacer(1, 2), P(p.get("name"), s_sub)],
+                      logo(p.get("client_logo"), lw, lh)]],
+                    colWidths=[lw + 4 * mm, W - 2 * (lw + 4 * mm), lw + 4 * mm], rowHeights=[lh + 4 * mm])
+        hdr.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
+                                 ("ALIGN", (2, 0), (2, 0), "RIGHT"), ("LINEBELOW", (0, 0), (-1, 0), 1.5, accent),
+                                 ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+        story += [hdr, Spacer(1, 4 * mm)]
+
+        def kv(a, b):
+            return [P(a, s_lbl), P(b, s_norm)]
+        info = Table([kv(L["project"], p.get("name")) + kv(L["sheet"], str(day["sheet_no"])),
+                      kv(L["loc"], p.get("location")) + kv(L["date"], f"{d:%d/%m/%Y}"),
+                      kv(L["client"], p.get("client")) + kv(L["contract"], p.get("contract_no")),
+                      kv(L["contractor"], p.get("contractor")) + kv(L["hours"], day.get("hours")),
+                      kv(L["sup"], p.get("supervisor")) + kv(L["sm"], p.get("site_manager") or p.get("manager"))],
+                     colWidths=[38 * mm, W * 0.58 - 38 * mm, 34 * mm, W * 0.42 - 34 * mm])
+        info.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, grid), ("BACKGROUND", (0, 0), (0, -1), light),
+                                  ("BACKGROUND", (2, 0), (2, -1), light), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]
+                                 + tight))
+        story += [info, Spacer(1, 2.5 * mm)]
+        wt = Table([[P(L["wam"], s_lbl), P(wam, s_norm), P(L["wpm"], s_lbl), P(wpm, s_norm),
+                     P(L["temp"], s_lbl), P(day.get("temp"), s_norm)]],
+                   colWidths=[30 * mm, W / 3 - 30 * mm, 36 * mm, W / 3 - 36 * mm, 30 * mm, W / 3 - 30 * mm])
+        wt.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, grid), ("BACKGROUND", (0, 0), (0, 0), light),
+                                ("BACKGROUND", (2, 0), (2, 0), light), ("BACKGROUND", (4, 0), (4, 0), light),
+                                ("VALIGN", (0, 0), (-1, -1), "MIDDLE")] + tight))
+        story += [wt, Spacer(1, 3 * mm)]
+
+        def bar(title, width=W):
+            tb = Table([[P(title, s_head)]], colWidths=[width])
+            tb.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), accent), ("TOPPADDING", (0, 0), (-1, -1), 2.2),
+                                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.4)]))
+            return tb
+
+        def dtable(headers, rows, widths, total_col=None, total_value=None):
+            body = [[P(h, s_th) for h in headers]]
+            for r in rows:
+                body.append([P(r[0], s_norm)] + [P(c_, s_c) for c_ in r[1:]])
+            if not rows and total_value is None:
+                body.append([P("—", s_norm)] + [P("", s_c) for _ in headers[1:]])
+            show = total_col is not None and (total_value is not None or rows)
+            if show:
+                tv = total_value if total_value is not None else sum(ds_num(r[total_col]) for r in rows)
+                row = [P(L["total"], s_lbl)] + [P("", s_c) for _ in headers[1:]]
+                row[total_col] = P(f"{tv:g}", ParagraphStyle("b", parent=s_c, fontName=FB))
+                body.append(row)
+            tb = Table(body, colWidths=widths, repeatRows=1)
+            st = [("GRID", (0, 0), (-1, -1), 0.5, grid), ("BACKGROUND", (0, 0), (-1, 0), light),
+                  ("VALIGN", (0, 0), (-1, -1), "MIDDLE")] + tight
+            if show:
+                st.append(("BACKGROUND", (0, -1), (-1, -1), light))
+            tb.setStyle(TableStyle(st))
+            return tb
+        half = (W - 4 * mm) / 2
+
+        def section(title, headers, rows, kind, total_col=None):
+            wh_ = [half - 20 * mm, 20 * mm] if kind == "staff" else [half - 32 * mm, 14 * mm, 18 * mm]
+            wf = [W - 24 * mm, 24 * mm] if kind == "staff" else [W - 44 * mm, 20 * mm, 24 * mm]
+            if len(rows) < 8:
+                return [bar(title), dtable(headers, rows, wf, total_col)]
+            grand = sum(ds_num(r[total_col]) for r in rows) if total_col is not None else None
+            h = (len(rows) + 1) // 2
+            cols = Table([[dtable(headers, rows[:h], wh_), "",
+                           dtable(headers, rows[h:], wh_, total_col, grand)]], colWidths=[half, 4 * mm, half])
+            cols.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                      ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0)]))
+            return [bar(title), cols]
+        story += section(L["staff"], [L["trade"], L["persons"]], day["staff"], "staff", 1)
+        story += [Spacer(1, 2.5 * mm)]
+        story += section(L["equip"], [L["machine"], L["qty"], L["hrs"]], day["equipment"], "equip")
+        story += [Spacer(1, 3 * mm)]
+
+        def tbox(txt, width):
+            bx = Table([[P(txt or "—", s_norm)]], colWidths=[width])
+            bx.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.5, grid), ("TOPPADDING", (0, 0), (-1, -1), 3),
+                                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+            return bx
+        tx = day["texts"]
+        if day.get("stop") is not None and not (tx.get("works") or "").strip():
+            tx = dict(tx); tx["works"] = f"⛔ {L['stop']}"
+        wk, pl = (tx.get("works") or "").strip(), (tx.get("planned") or "").strip()
+        if wk and pl:
+            pair = Table([[[bar(L["works"], half), tbox(wk, half)], "", [bar(L["planned"], half), tbox(pl, half)]]],
+                         colWidths=[half, 4 * mm, half])
+            pair.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                      ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
+                                      ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+            story += [pair, Spacer(1, 2.5 * mm)]
+        for key in DS_TEXT_KEYS:
+            txt = (tx.get(key) or "").strip()
+            if wk and pl and key in ("works", "planned"):
+                continue
+            if not txt and key != "works":
+                continue
+            story += [KeepTogether([bar(L[key]), tbox(txt, W)]), Spacer(1, 2.5 * mm)]
+        # υπογραφές
+        story.append(Spacer(1, 3 * mm))
+        s_sig_t = ParagraphStyle("sgt", parent=s_c, fontName=FB, fontSize=9.5)
+        s_sig_r = ParagraphStyle("sgr", parent=s_c, fontSize=8.5, textColor=colors.HexColor("#444444"))
+
+        def sig_col(side):
+            x = sig_side(side)
+            im = logo(x.get("img"), 55 * mm, 17 * mm, "sig")
+            holder = Table([[im]], colWidths=[W / 2 - 14], rowHeights=[18 * mm])
+            holder.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+            return [P(x.get("title"), s_sig_t), P(x.get("company"), s_sig_r), holder, P("_" * 34, s_c),
+                    P(x.get("name"), s_sig_t), P(x.get("role"), s_sig_r)]
+        sg = Table([[sig_col("left"), sig_col("right")]], colWidths=[W / 2, W / 2])
+        sg.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        story.append(KeepTogether(sg))
+        # φωτογραφίες (2 ανά σελίδα)
+        phs = [ph for ph in day.get("photos", []) if img_path(ph.get("file"))]
+        if phs:
+            story += [PageBreak(), bar(L["photos"]), Spacer(1, 3 * mm)]
+            s_cap = ParagraphStyle("cap", parent=s_c, fontSize=8.5, textColor=colors.HexColor("#444444"))
+            for i, ph in enumerate(phs, 1):
+                try:
+                    buf, (iw, ih) = _thumb(img_path(ph["file"]), 1600)
+                    k = min(W / iw, 112 * mm / ih)
+                    story += [KeepTogether([Image(buf, width=iw * k, height=ih * k), Spacer(1, 1.5 * mm),
+                                            P(ph.get("caption") or f"{L['photo']} {i}", s_cap)]), Spacer(1, 5 * mm)]
+                except Exception:
+                    continue
+
+    state = {"d": days[0] if days else dt.date.today(), "n": ""}
+
+    class _Doc(SimpleDocTemplate):
+        def afterFlowable(self, fl):
+            if hasattr(fl, "_ds_day"):
+                state["d"], state["n"] = fl._ds_day
+
+        def afterPage(self):                     # υποσέλιδο στο τέλος της σελίδας (σωστό φύλλο/ημέρα)
+            on_page(self.canv, self)
+
+    def on_page(canv, doc):
+        canv.saveState()
+        canv.setFont(F, 7.5)
+        canv.setFillColor(colors.HexColor("#666666"))
+        right = f"{L['page']} {doc.page}"
+        tail = f"  •  {L['sheet_s']} {state['n']}  •  {state['d']:%d/%m/%Y}"
+        name = p.get("name") or ""
+        room = A4[0] - 30 * mm - pdfmetrics.stringWidth(right, F, 7.5) - 8 * mm
+        txt = name + tail
+        while name and pdfmetrics.stringWidth(txt, F, 7.5) > room:
+            name = name[:-1]
+            txt = name.rstrip() + "…" + tail
+        canv.drawString(15 * mm, 9 * mm, txt)
+        canv.drawRightString(A4[0] - 15 * mm, 9 * mm, right)
+        canv.restoreState()
+    embed = {"v": 1, "app": APP_NAME, "version": APP_VERSION, "lang": lang,
+             "project": {k: p.get(k, "") for k in ("name", "location", "client", "contractor", "contract_no",
+                                                   "supervisor", "site_manager")},
+             "days": {d.isoformat(): {k: v for k, v in ds_day(p, d, store).items() if k != "photos"} for d in days}}
+    doc = _Doc(path, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=12 * mm, bottomMargin=16 * mm,
+               title=f"{L['title']} - {', '.join(f'{d:%d/%m/%Y}' for d in days[:3])}",
+               author=p.get("contractor") or "", creator=f"{APP_NAME} {APP_VERSION}", keywords="SiteLeader SiteDiary",
+               subject=ds_embed(embed))
+    doc.build(story)
+    return path
+
+
+def ds_import_payload(p, payload, kind):
+    """Δεδομένα SiteDiary / SiteLeader (από PDF ή βάση) → διορθώσεις ημερών του έργου. Επιστρέφει πλήθος ημερών."""
+    daily = p.setdefault("daily", {})
+    n = 0
+    if kind == SD_EMBED:                 # ένα φύλλο SiteDiary
+        days = {payload.get("day"): dict(payload.get("diary") or {}, sheet_no=payload.get("sheet_no"))}
+        proj = payload.get("project") or {}
+        proj = {"name": proj.get("project_name"), "location": proj.get("location"), "client": proj.get("client"),
+                "contractor": proj.get("contractor"), "contract_no": proj.get("contract_no"),
+                "supervisor": proj.get("supervisor"), "site_manager": proj.get("site_manager")}
+    else:
+        days = payload.get("days") or {}
+        proj = payload.get("project") or {}
+    for k, v in proj.items():
+        if v and not p.get(k) and k != "name":
+            p[k] = v
+    for iso, dd in days.items():
+        if not parse_date(iso):
+            continue
+        o = daily.setdefault(iso, {})
+        for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
+            if dd.get(k) not in (None, ""):
+                o[k] = dd[k]
+        for k in ("staff", "equipment"):
+            if dd.get(k):
+                o[k] = dd[k]
+        tx = dict(o.get("texts") or {})
+        for k, v in (dd.get("texts") or {}).items():
+            if (v or "").strip():
+                tx[k] = v
+        if tx:
+            o["texts"] = tx
+        o["src"] = kind.rstrip(":")
+        n += 1
+    return n
+
+
+def sitediary_db_paths():
+    cands = []
+    for base in (os.environ.get("APPDATA"), os.path.expanduser("~/Library/Application Support"),
+                 os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")):
+        if base:
+            f = os.path.join(base, "SiteDiary", "site_diary.db")
+            if os.path.exists(f) and f not in cands:
+                cands.append(f)
+    return cands
+
+
+def sitediary_projects(db_path):
+    import sqlite3
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return [(r[0], r[1], r[2]) for r in con.execute(
+            "SELECT p.id, p.name, (SELECT COUNT(*) FROM diaries d WHERE d.project_id=p.id) FROM projects p "
+            "ORDER BY p.id DESC")]
+    finally:
+        con.close()
+
+
+def sitediary_import(store, p, db_path, sd_pid):
+    """📥 Όλο ένα έργο του SiteDiary: στοιχεία, λογότυπα, υπογραφές, φύλλα, φωτογραφίες, γλωσσάρι."""
+    import sqlite3
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        r = con.execute("SELECT name, data FROM projects WHERE id=?", (sd_pid,)).fetchone()
+        pd_ = json.loads(r["data"] or "{}") if r else {}
+        for k_sd, k_sl in (("location", "location"), ("client", "client"), ("contractor", "contractor"),
+                           ("contract_no", "contract_no"), ("supervisor", "supervisor"),
+                           ("site_manager", "site_manager")):
+            if pd_.get(k_sd) and not p.get(k_sl):
+                p[k_sl] = pd_[k_sd]
+        if pd_.get("hours") and not p.get("sheet_hours"):
+            p["sheet_hours"] = pd_["hours"]
+        sig = p.setdefault("sig", {})
+        for side in ("left", "right"):
+            s = sig.setdefault(side, {})
+            for k in ("title", "company", "name", "role"):
+                v = pd_.get(f"sig_{side}_{k}")
+                if v and not s.get(k):
+                    s[k] = v
+        pdir = store.photo_dir(p["id"])
+        for row in con.execute("SELECT slot, filename, data FROM images WHERE project_id=?", (sd_pid,)):
+            if not row["data"]:
+                continue
+            ext = os.path.splitext(row["filename"] or "")[1].lower() or ".png"
+            name = f"sd_{row['slot']}_{new_id()}{ext}"
+            with open(os.path.join(pdir, name), "wb") as f:
+                f.write(bytes(row["data"]))
+            rel = f"photos/{p['id']}/{name}"
+            if row["slot"] == "contractor_logo" and not p.get("logo"):
+                p["logo"] = rel
+            elif row["slot"] == "client_logo" and not p.get("client_logo"):
+                p["client_logo"] = rel
+            elif row["slot"] in ("sig_left_img", "sig_right_img"):
+                side = row["slot"].split("_")[1]
+                if not sig[side].get("img"):
+                    sig[side]["img"] = rel
+        n = 0
+        for row in con.execute("SELECT day, sheet_no, data FROM diaries WHERE project_id=? ORDER BY day", (sd_pid,)):
+            dd = json.loads(row["data"] or "{}")
+            dd["sheet_no"] = row["sheet_no"]
+            n += ds_import_payload(p, {"days": {row["day"]: dd}}, "SITEDIARY:")
+        daily = p.setdefault("daily", {})
+        for row in con.execute("SELECT day, filename, caption, data FROM photos WHERE project_id=? ORDER BY day, idx, id",
+                               (sd_pid,)):
+            o = daily.setdefault(row["day"], {})
+            name = f"sd_{new_id()}.jpg"
+            with open(os.path.join(pdir, name), "wb") as f:
+                f.write(bytes(row["data"]))
+            o.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "caption": row["caption"] or ""})
+        g = store.data.setdefault("glossary", {})
+        try:
+            for row in con.execute("SELECT src_norm, lang, src, dst, kind FROM glossary"):
+                gl = g.setdefault(row["lang"], {})
+                k = ds_fold(row["src"] or row["src_norm"])
+                if k not in gl or row["kind"] == "user":
+                    gl[k] = {"s": row["src"] or row["src_norm"], "t": row["dst"], "k": row["kind"]}
+        except Exception:
+            pass
+        return n
+    finally:
+        con.close()
+
+
+def ds_read_pdf(path):
+    """Ενσωματωμένα δεδομένα από PDF του SiteDiary ή του SiteLeader → (είδος, δεδομένα)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        _pip_install(["pypdf"])
+        from pypdf import PdfReader
+    meta = PdfReader(path).metadata or {}
+    return ds_unembed(meta.get("/Subject") or "")
+
 
 
 def build_weekly_pdf(path, store, p, d1, d2, opts):
@@ -11154,6 +12039,582 @@ class ChartBox(QFrame):
         self.canvas.draw_idle()
 
 
+class DsSetupDialog(QDialog):
+    """⚙ Στοιχεία του ημερήσιου φύλλου: σύμβαση, επιβλέπων, εργοταξιάρχης, αρίθμηση, λογότυπα, υπογραφές."""
+
+    def __init__(self, win, p):
+        super().__init__(win)
+        self.win, self.p, self.store = win, p, win.store
+        self.setWindowTitle("⚙ Στοιχεία ημερήσιου φύλλου")
+        self.setMinimumWidth(720)
+        lay = QVBoxLayout(self)
+        g = QGroupBox("📄 Στοιχεία έργου στο φύλλο")
+        f = QFormLayout(g)
+        self.ed = {}
+        for k, lbl, ph in (("contract_no", "Αρ. σύμβασης:", ""), ("supervisor", "Επιβλέπων:", "π.χ. Ιωάννης Χαντζής"),
+                           ("site_manager", "Εργοταξιάρχης:", "π.χ. Νικόλαος Παρίδης"),
+                           ("sheet_hours", "Ωράριο στο φύλλο:", "π.χ. 08:00 – 16:00 (κενό = από το ωράριο του έργου)")):
+            e = QLineEdit(str(p.get(k, "") or "")); e.setPlaceholderText(ph); self.ed[k] = e
+            f.addRow(lbl, e)
+        h = QHBoxLayout()
+        self.sp_no = QSpinBox(); self.sp_no.setRange(0, 99999); self.sp_no.setValue(int(ds_num(p.get("sheet_base_no") or 0)))
+        self.sp_no.setSpecialValueText("αυτόματα")
+        self.de_no = make_date_edit(p.get("sheet_base_date") or today_iso())
+        h.addWidget(self.sp_no); h.addWidget(QLabel("την ημέρα")); h.addWidget(self.de_no); h.addStretch()
+        f.addRow("Αρ. φύλλου:", h)
+        lay.addWidget(g)
+        g2 = QGroupBox("🖼 Λογότυπα && ✍ υπογραφές")
+        gl = QGridLayout(g2)
+        self.imgs = {"logo": p.get("logo", ""), "client_logo": p.get("client_logo", "")}
+        sig = copy.deepcopy(p.get("sig") or {})
+        self.sig = {s: dict(sig.get(s) or {}) for s in ("left", "right")}
+        self.lbl_img = {}
+
+        def img_row(r, key, lbl):
+            gl.addWidget(QLabel(lbl), r, 0)
+            lb = QLabel(); lb.setFixedSize(150, 48); lb.setStyleSheet(f"border:1px solid {T['border']};background:white;")
+            lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.lbl_img[key] = lb
+            gl.addWidget(lb, r, 1)
+            b1 = QPushButton("📂 Επιλογή…"); b1.clicked.connect(lambda: self._pick(key))
+            b2 = QPushButton("✕"); b2.setFixedWidth(34); b2.clicked.connect(lambda: self._set_img(key, ""))
+            gl.addWidget(b1, r, 2); gl.addWidget(b2, r, 3)
+        img_row(0, "logo", "Λογότυπο αναδόχου (αριστερά):")
+        img_row(1, "client_logo", "Λογότυπο κυρίου του έργου (δεξιά):")
+        lay.addWidget(g2)
+        hs = QHBoxLayout()
+        self.sig_ed = {}
+        for side, title in (("left", "✍ Υπογραφή αριστερά (ανάδοχος)"), ("right", "✍ Υπογραφή δεξιά (πελάτης)")):
+            gb = QGroupBox(title); fl = QFormLayout(gb)
+            dflt = {"left": ("Για τον Ανάδοχο", p.get("contractor", ""), p.get("site_manager", ""), "Civil Site Manager"),
+                    "right": ("Για τον Πελάτη", p.get("client", ""), p.get("supervisor", ""), "Site Manager")}[side]
+            for i, (k, lbl) in enumerate((("title", "Τίτλος:"), ("company", "Εταιρεία:"), ("name", "Όνομα:"),
+                                          ("role", "Ιδιότητα:"))):
+                e = QLineEdit(self.sig[side].get(k, "")); e.setPlaceholderText(dflt[i])
+                self.sig_ed[(side, k)] = e
+                fl.addRow(lbl, e)
+            key = f"sig_{side}"
+            self.imgs[key] = self.sig[side].get("img", "")
+            lb = QLabel(); lb.setFixedSize(170, 52); lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lb.setStyleSheet(f"border:1px solid {T['border']};background:white;")
+            self.lbl_img[key] = lb
+            hb = QHBoxLayout(); hb.addWidget(lb)
+            b1 = QPushButton("📂"); b1.setToolTip("Σκαναρισμένη υπογραφή (το λευκό γίνεται διάφανο)")
+            b1.clicked.connect(lambda _=False, k_=key: self._pick(k_))
+            b2 = QPushButton("✕"); b2.setFixedWidth(34); b2.clicked.connect(lambda _=False, k_=key: self._set_img(k_, ""))
+            hb.addWidget(b1); hb.addWidget(b2); hb.addStretch()
+            fl.addRow("Υπογραφή:", hb)
+            hs.addWidget(gb)
+        lay.addLayout(hs)
+        for k, v in self.imgs.items():
+            self._set_img(k, v)
+        bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
+
+    def _pick(self, key):
+        f, _ = QFileDialog.getOpenFileName(self, "Εικόνα", "", "Εικόνες (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg *.tif *.tiff)")
+        if not f:
+            return
+        try:
+            self._set_img(key, prepare_logo(f, self.store, self.p["id"]))
+        except Exception as ex:
+            QMessageBox.warning(self, "Εικόνα", f"Η εικόνα δεν ανοίγει:\n{ex}")
+
+    def _set_img(self, key, rel):
+        self.imgs[key] = rel
+        lb = self.lbl_img[key]
+        pth = self.store.photo_path(rel) if rel else ""
+        if pth and os.path.exists(pth):
+            lb.setPixmap(QPixmap(pth).scaled(lb.width() - 6, lb.height() - 6, Qt.AspectRatioMode.KeepAspectRatio,
+                                             Qt.TransformationMode.SmoothTransformation))
+        else:
+            lb.clear(); lb.setText("—")
+
+    def _ok(self):
+        for k, e in self.ed.items():
+            self.p[k] = e.text().strip()
+        self.p["sheet_base_no"] = self.sp_no.value() or ""
+        self.p["sheet_base_date"] = self.de_no.date().toString(Qt.DateFormat.ISODate) if self.sp_no.value() else ""
+        self.p["logo"] = self.imgs["logo"]
+        self.p["client_logo"] = self.imgs["client_logo"]
+        sig = {}
+        for side in ("left", "right"):
+            sig[side] = {k: self.sig_ed[(side, k)].text().strip() for k in ("title", "company", "name", "role")}
+            sig[side]["img"] = self.imgs[f"sig_{side}"]
+        self.p["sig"] = sig
+        self.accept()
+
+
+class DsGlossaryDialog(QDialog):
+    """📖 Γλωσσάρι μεταφράσεων δεδομένων (δικές σου διορθώσεις υπερισχύουν)."""
+
+    def __init__(self, win, lang="en"):
+        super().__init__(win)
+        self.win, self.store = win, win.store
+        self.setWindowTitle("📖 Γλωσσάρι μεταφράσεων")
+        self.resize(820, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Διπλό κλικ στη «Μετάφραση» για διόρθωση. Οι δικές σου διορθώσεις χρησιμοποιούνται σε κάθε "
+                             "νέα εξαγωγή."))
+        top = QHBoxLayout()
+        self.cb = QComboBox()
+        for k, n in LANGS:
+            self.cb.addItem(n, k)
+        self.cb.setCurrentIndex(max(0, self.cb.findData(lang)))
+        self.cb.currentIndexChanged.connect(lambda _i: self.load())
+        self.q = QLineEdit(); self.q.setPlaceholderText("🔍 Αναζήτηση…"); self.q.textChanged.connect(lambda _t: self.load())
+        top.addWidget(QLabel("Γλώσσα:")); top.addWidget(self.cb); top.addWidget(self.q, 1)
+        lay.addLayout(top)
+        self.tbl = QTableWidget(0, 3)
+        self.tbl.setHorizontalHeaderLabels(["Πρωτότυπο", "Μετάφραση", "Πηγή"])
+        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.itemChanged.connect(self._edited)
+        lay.addWidget(self.tbl, 1)
+        h = QHBoxLayout()
+        b = QPushButton("➕ Νέος όρος"); b.clicked.connect(self._add); h.addWidget(b)
+        b = QPushButton("🗑 Διαγραφή"); b.clicked.connect(self._del); h.addWidget(b)
+        h.addStretch()
+        b = QPushButton("Κλείσιμο"); b.clicked.connect(self.accept); h.addWidget(b)
+        lay.addLayout(h)
+        self.load()
+
+    def _g(self):
+        return self.store.data.setdefault("glossary", {}).setdefault(self.cb.currentData(), {})
+
+    def load(self):
+        g = self._g()
+        q = ds_fold(self.q.text())
+        self.tbl.blockSignals(True)
+        self.tbl.setRowCount(0)
+        for k, v in sorted(g.items(), key=lambda kv: kv[0]):
+            v = v if isinstance(v, dict) else {"s": k, "t": v, "k": "user"}
+            if q and q not in k and q not in ds_fold(v.get("t")):
+                continue
+            r = self.tbl.rowCount(); self.tbl.insertRow(r)
+            a = QTableWidgetItem(v.get("s") or k); a.setFlags(a.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            a.setData(Qt.ItemDataRole.UserRole, k)
+            self.tbl.setItem(r, 0, a)
+            self.tbl.setItem(r, 1, QTableWidgetItem(v.get("t", "")))
+            c_ = QTableWidgetItem("✍ δική σου" if v.get("k") == "user" else "🌐 αυτόματη")
+            c_.setFlags(c_.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.tbl.setItem(r, 2, c_)
+        self.tbl.blockSignals(False)
+
+    def _edited(self, it):
+        if it.column() != 1:
+            return
+        k = self.tbl.item(it.row(), 0).data(Qt.ItemDataRole.UserRole)
+        g = self._g()
+        src = self.tbl.item(it.row(), 0).text()
+        g[k] = {"s": src, "t": it.text().strip(), "k": "user"}
+        self.win._save()
+        self.load()
+
+    def _add(self):
+        s, ok = QInputDialog.getText(self, "Νέος όρος", "Πρωτότυπο:")
+        if not ok or not s.strip():
+            return
+        t_, ok = QInputDialog.getText(self, "Νέος όρος", "Μετάφραση:")
+        if not ok or not t_.strip():
+            return
+        self._g()[ds_fold(s)] = {"s": s.strip(), "t": t_.strip(), "k": "user"}
+        self.win._save()
+        self.load()
+
+    def _del(self):
+        rows = sorted({i.row() for i in self.tbl.selectedIndexes()}, reverse=True)
+        g = self._g()
+        for r in rows:
+            g.pop(self.tbl.item(r, 0).data(Qt.ItemDataRole.UserRole), None)
+        if rows:
+            self.win._save()
+        self.load()
+
+
+class DailySheetDialog(QDialog):
+    """📄 Ημερήσιο φύλλο ημερολογίου: γεμίζει μόνο του από το ημερολόγιο· διορθώνεις ό,τι θέλεις και βγάζεις PDF
+    σε όποια γλώσσα θέλεις (με αυτόματη μετάφραση εργασιών, ειδικοτήτων, μηχανημάτων)."""
+
+    TEXTS = (("works", "🛠 Εργασίες που εκτελέστηκαν"), ("planned", "📅 Εργασίες επόμενης ημέρας"),
+             ("materials", "🚚 Παραλαβές υλικών"), ("instructions", "📋 Εντολές / οδηγίες επίβλεψης"),
+             ("incidents", "⚠ Συμβάντα / καθυστερήσεις / ασφάλεια"), ("visitors", "👥 Επισκέπτες"),
+             ("remarks", "📝 Παρατηρήσεις"))
+
+    def __init__(self, win, d=None):
+        super().__init__(win)
+        self.win, self.p, self.store = win, win.project, win.store
+        self.setWindowTitle("📄 Ημερήσιο φύλλο ημερολογίου")
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1060, int(scr.width() * 0.92)), min(760, int(scr.height() * 0.9)))
+        self._loading = False
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        b = QPushButton("◀"); b.setFixedWidth(36); b.setToolTip("Προηγούμενη ημέρα"); b.clicked.connect(lambda: self._step(-1))
+        top.addWidget(QLabel("<b>Ημέρα:</b>")); top.addWidget(b)
+        self.de = make_date_edit(d or today_iso())
+        self.de.dateChanged.connect(lambda _d: self._load())
+        top.addWidget(self.de)
+        b = QPushButton("▶"); b.setFixedWidth(36); b.setToolTip("Επόμενη ημέρα"); b.clicked.connect(lambda: self._step(1))
+        top.addWidget(b)
+        top.addSpacing(12)
+        top.addWidget(QLabel("Αρ. φύλλου:"))
+        self.sp_no = QSpinBox(); self.sp_no.setRange(0, 99999)
+        top.addWidget(self.sp_no)
+        self.lbl_state = QLabel()
+        top.addWidget(self.lbl_state, 1)
+        b = QPushButton("⚙ Στοιχεία φύλλου…"); b.clicked.connect(self._setup); top.addWidget(b)
+        lay.addLayout(top)
+        w = QHBoxLayout()
+        self.ed_w = {}
+        for k, lbl in (("weather_am", "Καιρός πρωί:"), ("weather_pm", "Καιρός απόγευμα:"), ("temp", "Θερμοκρασία:"),
+                       ("hours", "Ωράριο:")):
+            e = QLineEdit(); self.ed_w[k] = e
+            w.addWidget(QLabel(lbl)); w.addWidget(e, 1)
+        lay.addLayout(w)
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs, 1)
+        self.t_staff = self._grid(["Ειδικότητα", "Άτομα"])
+        self.tabs.addTab(self._wrap(self.t_staff), "👷 Προσωπικό")
+        self.t_eq = self._grid(["Μηχάνημα", "Τεμ.", "Ώρες"])
+        self.tabs.addTab(self._wrap(self.t_eq), "🚜 Μηχανήματα")
+        self.txt = {}
+        for k, lbl in self.TEXTS[:2]:
+            e = QPlainTextEdit(); e.setPlaceholderText("1. …\n2. …   (**έντονα** για τίτλο ομάδας)")
+            self.txt[k] = e
+            self.tabs.addTab(e, lbl)
+        other = QWidget(); fo = QFormLayout(other)
+        for k, lbl in self.TEXTS[2:]:
+            e = QPlainTextEdit(); e.setFixedHeight(64); self.txt[k] = e
+            fo.addRow(lbl.split(" ", 1)[1] + ":", e)
+        self.tabs.addTab(other, "📝 Λοιπά")
+        self.lst_ph = QListWidget()
+        self.tabs.addTab(self.lst_ph, "📷 Φωτογραφίες")
+        bar = QHBoxLayout()
+        b = QPushButton("↺ Αυτόματα από το ημερολόγιο"); b.setToolTip("Σβήνει τις διορθώσεις της ημέρας")
+        b.clicked.connect(self._reset); bar.addWidget(b)
+        b = QPushButton("📖 Γλωσσάρι…"); b.clicked.connect(lambda: DsGlossaryDialog(self.win, self.cb_lang.currentData()).exec())
+        bar.addWidget(b)
+        bar.addStretch()
+        b = QPushButton("💾 Αποθήκευση"); b.clicked.connect(lambda: (self._store(), self._load())); bar.addWidget(b)
+        lay.addLayout(bar)
+        gb = QGroupBox("📄 PDF")
+        g = QGridLayout(gb)
+        g.addWidget(QLabel("Γλώσσα PDF:"), 0, 0)
+        self.cb_lang = QComboBox()
+        for k, n in LANGS:
+            self.cb_lang.addItem(n, k)
+        self.cb_lang.setCurrentIndex(max(0, self.cb_lang.findData(self.p.get("sheet_lang") or LANG)))
+        g.addWidget(self.cb_lang, 0, 1)
+        self.ck_tr = QCheckBox("🌐 Μετάφραση δεδομένων (εργασίες, ειδικότητες, μηχανήματα) στη γλώσσα του PDF")
+        self.ck_tr.setChecked(True)
+        self.ck_tr.setToolTip("Μόνο για το PDF – τα αποθηκευμένα δεν αλλάζουν. Γλωσσάρι → online (Google / MyMemory)")
+        g.addWidget(self.ck_tr, 0, 2, 1, 3)
+        self.ck_on = QCheckBox("online")
+        self.ck_on.setChecked(bool(self.win.cfg.get("online_translate", True)))
+        g.addWidget(self.ck_on, 0, 5)
+        self.r_one = QRadioButton("Αυτή η ημέρα"); self.r_one.setChecked(True)
+        self.r_rng = QRadioButton("Από:")
+        g.addWidget(self.r_one, 1, 0); g.addWidget(self.r_rng, 1, 1)
+        self.d1 = make_date_edit(); self.d2 = make_date_edit()
+        days = sorted({x.get("date") for x in self.p.get("log", []) if x.get("date")})
+        if days:
+            self.d1.setDate(qdate(days[0])); self.d2.setDate(qdate(days[-1]))
+        g.addWidget(self.d1, 1, 2); g.addWidget(QLabel("έως:"), 1, 3); g.addWidget(self.d2, 1, 4)
+        self.ck_each = QCheckBox("ένα PDF ανά ημέρα")
+        g.addWidget(self.ck_each, 1, 5)
+        b = QPushButton("📄 Δημιουργία PDF"); b.setStyleSheet(f"font-weight:bold;background:{T['primary']};color:white;")
+        b.clicked.connect(self._pdf)
+        g.addWidget(b, 0, 6, 2, 1)
+        lay.addWidget(gb)
+        h = QHBoxLayout(); h.addStretch()
+        b = QPushButton("Κλείσιμο"); b.clicked.connect(self.accept); h.addWidget(b)
+        lay.addLayout(h)
+        self._load()
+
+    # ── βοηθητικά
+    def _grid(self, heads):
+        t = QTableWidget(0, len(heads))
+        t.setHorizontalHeaderLabels(heads)
+        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for i in range(1, len(heads)):
+            t.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+        t.verticalHeader().setVisible(False)
+        return t
+
+    def _wrap(self, t):
+        w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(4, 4, 4, 4); v.addWidget(t, 1)
+        h = QHBoxLayout()
+        b = QPushButton("➕ Γραμμή"); b.clicked.connect(lambda: t.insertRow(t.rowCount())); h.addWidget(b)
+        b = QPushButton("🗑 Αφαίρεση"); b.clicked.connect(lambda: [t.removeRow(r) for r in sorted(
+            {i.row() for i in t.selectedIndexes()}, reverse=True)]); h.addWidget(b)
+        h.addStretch(); v.addLayout(h)
+        return w
+
+    def _day(self):
+        return self.de.date().toPyDate()
+
+    def _step(self, n):
+        self._store()
+        self.de.setDate(qdate(self._day() + dt.timedelta(days=n)))
+
+    def _fill(self, t, rows):
+        t.setRowCount(0)
+        for r in rows:
+            i = t.rowCount(); t.insertRow(i)
+            for c_, v in enumerate(r):
+                t.setItem(i, c_, QTableWidgetItem(str(v)))
+
+    def _rows(self, t):
+        out = []
+        for r in range(t.rowCount()):
+            vals = [(t.item(r, c_).text().strip() if t.item(r, c_) else "") for c_ in range(t.columnCount())]
+            if vals[0]:
+                out.append(vals)
+        return out
+
+    def _load(self):
+        self._loading = True
+        d = self._day()
+        self._auto = ds_auto(self.p, d, self.store)
+        day = ds_day(self.p, d, self.store)
+        self.sp_no.setValue(int(ds_num(day["sheet_no"])))
+        wtxt = ds_weather_text(day, "el")
+        for k, e in self.ed_w.items():
+            e.setText(str(day.get(k) or ""))
+            if k.startswith("weather"):
+                e.setPlaceholderText(wtxt or "—")
+        self._fill(self.t_staff, day["staff"])
+        self._fill(self.t_eq, day["equipment"])
+        for k, e in self.txt.items():
+            e.setPlainText(day["texts"].get(k) or "")
+        self.lst_ph.clear()
+        for ph in day.get("photos", []):
+            self.lst_ph.addItem(f"📷 {ph.get('caption') or os.path.basename(ph.get('file', ''))}")
+        n = len([x for x in self.p.get("log", []) if x.get("date") == d.isoformat()])
+        src = ((self.p.get("daily") or {}).get(d.isoformat()) or {}).get("src")
+        self.lbl_state.setText(("✏ με διορθώσεις" if day.get("edited") else "⚡ αυτόματο από το ημερολόγιο")
+                               + f"  ·  {n} εγγραφές" + (f"  ·  📥 {src}" if src else ""))
+        self._loading = False
+
+    def _store(self):
+        """Κρατά μόνο ό,τι διαφέρει από το αυτόματο – το υπόλοιπο ακολουθεί δυναμικά το ημερολόγιο."""
+        if self._loading:
+            return
+        d = self._day()
+        a = self._auto
+        o = dict((self.p.get("daily") or {}).get(d.isoformat()) or {})
+        keep = {k: o[k] for k in ("photos", "src") if o.get(k)}
+        if self.sp_no.value() and self.sp_no.value() != int(ds_num(a["sheet_no"])):
+            keep["sheet_no"] = self.sp_no.value()
+        for k, e in self.ed_w.items():
+            v = e.text().strip()
+            if v and v != str(a.get(k) or ""):
+                keep[k] = v
+        st, eq = self._rows(self.t_staff), self._rows(self.t_eq)
+        if st != [list(map(str, r)) for r in a["staff"]]:
+            keep["staff"] = st
+        if eq != [list(map(str, r)) for r in a["equipment"]]:
+            keep["equipment"] = eq
+        tx = {k: e.toPlainText().strip() for k, e in self.txt.items()
+              if e.toPlainText().strip() != (a["texts"].get(k) or "").strip()}
+        if tx:
+            keep["texts"] = tx
+        daily = self.p.setdefault("daily", {})
+        if keep != o:
+            if keep:
+                daily[d.isoformat()] = keep
+            else:
+                daily.pop(d.isoformat(), None)
+            self.win._save()
+
+    def _reset(self):
+        d = self._day().isoformat()
+        o = (self.p.get("daily") or {}).get(d) or {}
+        keep = {k: o[k] for k in ("photos", "src") if o.get(k)}
+        if keep:
+            self.p["daily"][d] = keep
+        else:
+            (self.p.get("daily") or {}).pop(d, None)
+        self.win._save()
+        self._load()
+
+    def _setup(self):
+        self._store()
+        if DsSetupDialog(self.win, self.p).exec():
+            self.win._save()
+            self._load()
+
+    def done(self, r):
+        self._store()
+        super().done(r)
+
+    def _days(self):
+        if self.r_one.isChecked():
+            return [self._day()]
+        a, b = self.d1.date().toPyDate(), self.d2.date().toPyDate()
+        have = {x.get("date") for x in self.p.get("log", [])} | set((self.p.get("daily") or {}).keys()) | \
+            {s.get("date") for s in self.p.get("stop_days", [])}
+        out, d = [], a
+        while d <= b:
+            if d.isoformat() in have:
+                out.append(d)
+            d += dt.timedelta(days=1)
+        return out
+
+    def _pdf(self):
+        self._store()
+        days = self._days()
+        if not days:
+            QMessageBox.information(self, "PDF", "Δεν υπάρχουν εγγραφές στο διάστημα.")
+            return
+        lang = self.cb_lang.currentData()
+        self.p["sheet_lang"] = lang
+        self.win.cfg["online_translate"] = self.ck_on.isChecked()
+        cfg = load_config(); cfg["online_translate"] = self.ck_on.isChecked(); save_config(cfg)
+        tr_ = None
+        if self.ck_tr.isChecked():
+            tr_ = DataTranslator(self.store, lang, online=self.ck_on.isChecked())
+            strings = []
+            for d in days:
+                strings += tr_.strings(ds_day(self.p, d, self.store))
+            from PyQt6.QtWidgets import QProgressDialog
+            pd_ = QProgressDialog("Μετάφραση φράσεων…", "Άκυρο", 0, 1, self)
+            pd_.setWindowModality(Qt.WindowModality.WindowModal); pd_.setMinimumDuration(400)
+
+            def prog(i, n):
+                pd_.setMaximum(max(1, n)); pd_.setValue(i)
+                QApplication.processEvents()
+                return not pd_.wasCanceled()
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                tr_.prepare(strings, prog)
+            finally:
+                QApplication.restoreOverrideCursor()
+                pd_.close()
+            self.win._save()
+            if tr_.errors:
+                QMessageBox.warning(self, "Μετάφραση", "Η online μετάφραση δεν ήταν διαθέσιμη· χρησιμοποιήθηκε μόνο το "
+                                                       "γλωσσάρι.\n" + tr_.errors[0][:300])
+        safe = self.win._safe(self.p["name"])[:60]
+        tag = "Hmerologio" if lang == "el" else "SiteDiary"
+        if self.ck_each.isChecked() and len(days) > 1:
+            folder = QFileDialog.getExistingDirectory(self, "Φάκελος για τα PDF", self.win._docs(""))
+            if not folder:
+                return
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                for d in days:
+                    f = os.path.join(folder, f"{tag}_{safe}_{d.isoformat()}_{ds_sheet_no(self.p, d):03d}.pdf")
+                    build_daily_pdf(f, self.store, self.p, [d], lang, tr_)
+            except Exception as ex:
+                QApplication.restoreOverrideCursor()
+                QMessageBox.critical(self, "PDF", f"Σφάλμα δημιουργίας PDF:\n{ex}")
+                return
+            QApplication.restoreOverrideCursor()
+            self.win.open_file(folder)
+            return
+        d0 = days[0]
+        name = (f"{tag}_{safe}_{d0.isoformat()}_{ds_sheet_no(self.p, d0):03d}.pdf" if len(days) == 1
+                else f"{tag}_{safe}_{d0.isoformat()}_{days[-1].isoformat()}.pdf")
+        f, _ = QFileDialog.getSaveFileName(self, "Αποθήκευση PDF", self.win._docs(name), "PDF (*.pdf)")
+        if not f:
+            return
+        f = f if f.lower().endswith(".pdf") else f + ".pdf"
+        self.win._run_pdf(f, lambda: build_daily_pdf(f, self.store, self.p, days, lang, tr_))
+
+
+class SiteDiaryImportDialog(QDialog):
+    """📥 Εισαγωγή από το SiteDiary: ολόκληρο έργο από τη βάση του (αυτόματη εύρεση) ή φύλλα από PDF."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("📥 Εισαγωγή ημερολογίου (SiteDiary / SiteLeader)")
+        self.setMinimumWidth(640)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"Στο έργο: <b>{_h(win.project['name'])}</b>"))
+        lb = QLabel("Περνούν: στοιχεία έργου, λογότυπα, υπογραφές, φύλλα (προσωπικό, μηχανήματα, εργασίες, "
+                    "καιρός, αρ. φύλλου), φωτογραφίες και το γλωσσάρι. Τίποτα από όσα έχεις δεν σβήνεται.")
+        lb.setWordWrap(True)
+        lay.addWidget(lb)
+        g = QGroupBox("🗄 Από τη βάση του SiteDiary")
+        f = QFormLayout(g)
+        self.cb_db = QComboBox()
+        for x in sitediary_db_paths():
+            self.cb_db.addItem(x, x)
+        h = QHBoxLayout(); h.addWidget(self.cb_db, 1)
+        b = QPushButton("📂…"); b.clicked.connect(self._browse); h.addWidget(b)
+        f.addRow("Βάση:", h)
+        self.cb_prj = QComboBox()
+        f.addRow("Έργο:", self.cb_prj)
+        self.cb_db.currentIndexChanged.connect(lambda _i: self._fill())
+        b = QPushButton("📥 Εισαγωγή έργου"); b.clicked.connect(self._db); f.addRow("", b)
+        lay.addWidget(g)
+        g2 = QGroupBox("📄 Από PDF (φτιαγμένα από SiteDiary ή SiteLeader)")
+        v = QVBoxLayout(g2)
+        b = QPushButton("📄 Επιλογή PDF…"); b.clicked.connect(self._pdfs); v.addWidget(b)
+        lay.addWidget(g2)
+        self.lbl = QLabel(); lay.addWidget(self.lbl)
+        h = QHBoxLayout(); h.addStretch()
+        b = QPushButton("Κλείσιμο"); b.clicked.connect(self.accept); h.addWidget(b)
+        lay.addLayout(h)
+        self._fill()
+
+    def _browse(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Βάση SiteDiary", "", "SiteDiary (*.db *.sqlite);;*.*")
+        if f:
+            self.cb_db.insertItem(0, f, f); self.cb_db.setCurrentIndex(0)
+
+    def _fill(self):
+        self.cb_prj.clear()
+        db = self.cb_db.currentData()
+        if not db:
+            self.lbl.setText("Δεν βρέθηκε βάση SiteDiary σε αυτόν τον υπολογιστή – επιλέξτε τη με 📂.")
+            return
+        try:
+            for pid, name, n in sitediary_projects(db):
+                self.cb_prj.addItem(f"{name}  ({n} φύλλα)", pid)
+            self.lbl.setText("")
+        except Exception as ex:
+            self.lbl.setText(f"✖ {ex}")
+
+    def _db(self):
+        db, pid = self.cb_db.currentData(), self.cb_prj.currentData()
+        if not db or pid is None:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            n = sitediary_import(self.win.store, self.win.project, db, pid)
+        except Exception as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "SiteDiary", f"Δεν διαβάζεται:\n{ex}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.win._save(); self.win.refresh()
+        self.lbl.setText(f"✔ Εισήχθησαν {n} φύλλα.")
+
+    def _pdfs(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "PDF ημερολογίου", "", "PDF (*.pdf)")
+        if not files:
+            return
+        n, bad = 0, []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        for f in files:
+            try:
+                kind, data = ds_read_pdf(f)
+                if not kind:
+                    bad.append(os.path.basename(f)); continue
+                n += ds_import_payload(self.win.project, data, kind)
+            except Exception:
+                bad.append(os.path.basename(f))
+        QApplication.restoreOverrideCursor()
+        if n:
+            self.win._save(); self.win.refresh()
+        self.lbl.setText(f"✔ Εισήχθησαν {n} φύλλα." + (f"\n✖ Χωρίς ενσωματωμένα δεδομένα: {', '.join(bad[:6])}" if bad else ""))
+
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -11459,6 +12920,8 @@ class MainWindow(QMainWindow):
         b_ = self._btn(hb, "📋 Αντιγραφή", self.log_copy, "Αντίγραφο της επιλεγμένης εγγραφής (ίδια εργασία, προσωπικό, "
                        "μηχανήματα) – αλλάζετε ό,τι θέλετε και αποθηκεύετε (Ctrl+D)")
         self._btn(hb, "🗑 Διαγραφή", self.log_delete)
+        self._btn(hb, "📄 Ημερήσιο φύλλο", lambda: self.daily_sheet(), "Ημερήσιο φύλλο ημερολογίου σε PDF (7 γλώσσες) – "
+                  "όπως στο SiteDiary", edit=False, style="QPushButton{padding:7px 12px;font-weight:bold;}")
         hb.addSpacing(20)
         hb.addWidget(QLabel("Από:")); self.log_d1 = make_date_edit(dt.date.today() - dt.timedelta(days=30))
         hb.addWidget(self.log_d1)
@@ -13870,6 +15333,7 @@ class MainWindow(QMainWindow):
 
     def _menu_export(self, m):
         """📤 Όλες οι εξαγωγές σε ένα μενού (μενού και γραμμή εργαλείων)."""
+        self._act(m, "📄 Ημερήσιο φύλλο ημερολογίου…", lambda: self.daily_sheet())
         mp = m.addMenu("📄 PDF Report")
         self._act(mp, "📄 Πλήρης αναφορά έργου…", self.export_pdf)
         self._act(mp, "📅 Εβδομαδιαία αναφορά…", self.export_weekly)
@@ -13890,6 +15354,24 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "🗄 Βάση έργου (SQLite) – άνοιγμα αντιγράφου…", self.db_import, True)
         self._act(m, "🧾 Έργο από JSON…", self.import_json, True)
+        m.addSeparator()
+        self._act(m, "📥 Ημερολόγιο από SiteDiary (βάση / PDF)…", self.import_sitediary, True)
+
+    def daily_sheet(self, d=None):
+        """📄 Ημερήσιο φύλλο ημερολογίου (επιλεγμένη ημέρα του ημερολογίου ή σήμερα)."""
+        if not d:
+            try:
+                r = self.log_tbl.currentRow()
+                it = self.log_tbl.item(r, 0) if r >= 0 else None
+                pd_ = parse_user_date(it.text()) if it else None
+                d = pd_.isoformat() if pd_ else None
+            except Exception:
+                d = None
+        DailySheetDialog(self, d or today_iso()).exec()
+        self.refresh()
+
+    def import_sitediary(self):
+        SiteDiaryImportDialog(self).exec()
 
     def export_gantt(self):
         p = self.project
@@ -14942,6 +16424,99 @@ class Splash(QWidget):
 
 # ── μεταφράσεις: (ελληνικά, είδος, en, ro, de, fr, es, it) – τα μεγάλα κείμενα μόνο en (οι άλλες γλώσσες παίρνουν τα en)
 _I18N_ROWS = [
+    ('Στο έργο: <b>{0}</b>', '', 'To project: <b>{0}</b>', 'În proiectul: <b>{0}</b>', 'In das Projekt: <b>{0}</b>', 'Dans le projet : <b>{0}</b>', 'En el proyecto: <b>{0}</b>', 'Nel progetto: <b>{0}</b>'),
+    ('Περνούν: στοιχεία έργου, λογότυπα, υπογραφές, φύλλα (προσωπικό, μηχανήματα, εργασίες, καιρός, αρ. φύλλου), φωτογραφίες και το γλωσσάρι. Τίποτα από όσα έχεις δεν σβήνεται.', '', 'Imported: project details, logos, signatures, sheets (personnel, machinery, works, weather, sheet no.), photos and the glossary. Nothing you already have is deleted.', 'Se preiau: detalii proiect, logo-uri, semnături, fișe (personal, utilaje, lucrări, vreme, nr. fișă), fotografii și glosarul. Nimic din ce ai nu se șterge.', 'Übernommen werden: Projektdaten, Logos, Unterschriften, Blätter (Personal, Geräte, Arbeiten, Wetter, Blatt-Nr.), Fotos und das Glossar. Nichts Vorhandenes wird gelöscht.', "Sont importés : infos du projet, logos, signatures, feuilles (personnel, engins, travaux, météo, n° de feuille), photos et le glossaire. Rien de ce que vous avez n'est supprimé.", 'Se importan: datos del proyecto, logotipos, firmas, hojas (personal, maquinaria, trabajos, tiempo, n.º de hoja), fotos y el glosario. No se borra nada de lo que ya tiene.', 'Vengono importati: dati del progetto, loghi, firme, fogli (personale, mezzi, lavori, meteo, n. foglio), foto e il glossario. Nulla di ciò che hai viene cancellato.'),
+    ('έως:', '', 'to:', 'până la:', 'bis:', 'au :', 'hasta:', 'a:'),
+    ('⚙ Στοιχεία ημερήσιου φύλλου', '', '⚙ Daily sheet details', '⚙ Detalii fișă zilnică', '⚙ Angaben Tagesblatt', '⚙ Détails de la feuille journalière', '⚙ Datos de la hoja diaria', '⚙ Dati del foglio giornaliero'),
+    ('📄 Στοιχεία έργου στο φύλλο', '', '📄 Project details on the sheet', '📄 Detalii proiect pe fișă', '📄 Projektdaten auf dem Blatt', '📄 Infos du projet sur la feuille', '📄 Datos del proyecto en la hoja', '📄 Dati del progetto sul foglio'),
+    ('Αρ. σύμβασης:', '', 'Contract no.:', 'Nr. contract:', 'Vertrags-Nr.:', 'N° de contrat :', 'N.º de contrato:', 'N. contratto:'),
+    ('Επιβλέπων:', '', 'Supervisor:', 'Diriginte:', 'Bauüberwachung:', "Maître d'œuvre :", 'Supervisor:', 'Direttore lavori:'),
+    ('Εργοταξιάρχης:', '', 'Site manager:', 'Șef de șantier:', 'Bauleiter:', 'Chef de chantier :', 'Jefe de obra:', 'Capocantiere:'),
+    ('Ωράριο στο φύλλο:', '', 'Hours on the sheet:', 'Program pe fișă:', 'Arbeitszeit auf dem Blatt:', 'Horaires sur la feuille :', 'Horario en la hoja:', 'Orario sul foglio:'),
+    ('π.χ. 08:00 – 16:00 (κενό = από το ωράριο του έργου)', '', 'e.g. 08:00 – 16:00 (empty = from the project hours)', 'ex. 08:00 – 16:00 (gol = din programul proiectului)', 'z. B. 08:00 – 16:00 (leer = aus der Projektarbeitszeit)', 'p. ex. 08:00 – 16:00 (vide = horaires du projet)', 'p. ej. 08:00 – 16:00 (vacío = horario del proyecto)', 'es. 08:00 – 16:00 (vuoto = orario del progetto)'),
+    ('την ημέρα', '', 'on the day', 'în ziua', 'am Tag', 'le jour', 'el día', 'il giorno'),
+    ('Αρ. φύλλου:', '', 'Sheet no.:', 'Nr. fișă:', 'Blatt-Nr.:', 'N° de feuille :', 'N.º de hoja:', 'N. foglio:'),
+    ('🖼 Λογότυπα && ✍ υπογραφές', '', '🖼 Logos && ✍ signatures', '🖼 Logo-uri && ✍ semnături', '🖼 Logos && ✍ Unterschriften', '🖼 Logos && ✍ signatures', '🖼 Logotipos && ✍ firmas', '🖼 Loghi && ✍ firme'),
+    ('📂 Επιλογή…', '', '📂 Choose…', '📂 Alege…', '📂 Auswählen…', '📂 Choisir…', '📂 Elegir…', '📂 Scegli…'),
+    ('Λογότυπο αναδόχου (αριστερά):', '', 'Contractor logo (left):', 'Logo antreprenor (stânga):', 'Logo Auftragnehmer (links):', "Logo de l'entreprise (gauche) :", 'Logotipo del contratista (izquierda):', 'Logo appaltatore (sinistra):'),
+    ('Λογότυπο κυρίου του έργου (δεξιά):', '', 'Client logo (right):', 'Logo beneficiar (dreapta):', 'Logo Bauherr (rechts):', "Logo du maître d'ouvrage (droite) :", 'Logotipo del promotor (derecha):', 'Logo committente (destra):'),
+    ('✍ Υπογραφή αριστερά (ανάδοχος)', '', '✍ Left signature (contractor)', '✍ Semnătură stânga (antreprenor)', '✍ Unterschrift links (Auftragnehmer)', '✍ Signature gauche (entreprise)', '✍ Firma izquierda (contratista)', '✍ Firma a sinistra (appaltatore)'),
+    ('✍ Υπογραφή δεξιά (πελάτης)', '', '✍ Right signature (client)', '✍ Semnătură dreapta (beneficiar)', '✍ Unterschrift rechts (Bauherr)', '✍ Signature droite (client)', '✍ Firma derecha (cliente)', '✍ Firma a destra (committente)'),
+    ('Τίτλος:', '', 'Title:', 'Titlu:', 'Titel:', 'Titre :', 'Título:', 'Titolo:'),
+    ('Εταιρεία:', '', 'Company:', 'Companie:', 'Firma:', 'Société :', 'Empresa:', 'Società:'),
+    ('Ιδιότητα:', '', 'Role:', 'Funcție:', 'Funktion:', 'Fonction :', 'Cargo:', 'Ruolo:'),
+    ('Υπογραφή:', '', 'Signature:', 'Semnătură:', 'Unterschrift:', 'Signature :', 'Firma:', 'Firma:'),
+    ('Σκαναρισμένη υπογραφή (το λευκό γίνεται διάφανο)', '', 'Scanned signature (white becomes transparent)', 'Semnătură scanată (albul devine transparent)', 'Gescannte Unterschrift (Weiß wird transparent)', 'Signature scannée (le blanc devient transparent)', 'Firma escaneada (el blanco se vuelve transparente)', 'Firma scansionata (il bianco diventa trasparente)'),
+    ('Για τον Ανάδοχο', '', 'For the Contractor', 'Pentru Antreprenor', 'Für den Auftragnehmer', "Pour l'Entreprise", 'Por el Contratista', "Per l'Appaltatore"),
+    ('Για τον Πελάτη', '', 'For the Client', 'Pentru Beneficiar', 'Für den Bauherrn', 'Pour le Client', 'Por el Cliente', 'Per il Committente'),
+    ('Εικόνα', '', 'Image', 'Imagine', 'Bild', 'Image', 'Imagen', 'Immagine'),
+    ('📖 Γλωσσάρι μεταφράσεων', '', '📖 Translation glossary', '📖 Glosar de traduceri', '📖 Übersetzungsglossar', '📖 Glossaire de traduction', '📖 Glosario de traducciones', '📖 Glossario delle traduzioni'),
+    ('Διπλό κλικ στη «Μετάφραση» για διόρθωση. Οι δικές σου διορθώσεις χρησιμοποιούνται σε κάθε νέα εξαγωγή.', '', 'Double-click "Translation" to correct. Your corrections are used in every new export.', 'Dublu-clic pe „Traducere” pentru corectare. Corecturile tale se folosesc la fiecare export.', 'Doppelklick auf „Übersetzung“ zum Korrigieren. Ihre Korrekturen gelten für jeden neuen Export.', 'Double-cliquez sur « Traduction » pour corriger. Vos corrections servent à chaque nouvel export.', 'Doble clic en «Traducción» para corregir. Sus correcciones se usan en cada nueva exportación.', 'Doppio clic su «Traduzione» per correggere. Le tue correzioni valgono per ogni nuova esportazione.'),
+    ('Γλώσσα:', '', 'Language:', 'Limbă:', 'Sprache:', 'Langue :', 'Idioma:', 'Lingua:'),
+    ('🔍 Αναζήτηση…', '', '🔍 Search…', '🔍 Căutare…', '🔍 Suche…', '🔍 Rechercher…', '🔍 Buscar…', '🔍 Cerca…'),
+    ('Πρωτότυπο', '', 'Original', 'Original', 'Original', 'Original', 'Original', 'Originale'),
+    ('Μετάφραση', '', 'Translation', 'Traducere', 'Übersetzung', 'Traduction', 'Traducción', 'Traduzione'),
+    ('Πηγή', '', 'Source', 'Sursă', 'Quelle', 'Source', 'Fuente', 'Fonte'),
+    ('✍ δική σου', '', '✍ yours', '✍ a ta', '✍ eigene', '✍ la vôtre', '✍ suya', '✍ tua'),
+    ('🌐 αυτόματη', '', '🌐 automatic', '🌐 automată', '🌐 automatisch', '🌐 automatique', '🌐 automática', '🌐 automatica'),
+    ('➕ Νέος όρος', '', '➕ New term', '➕ Termen nou', '➕ Neuer Begriff', '➕ Nouveau terme', '➕ Nuevo término', '➕ Nuovo termine'),
+    ('Νέος όρος', '', 'New term', 'Termen nou', 'Neuer Begriff', 'Nouveau terme', 'Nuevo término', 'Nuovo termine'),
+    ('Πρωτότυπο:', '', 'Original:', 'Original:', 'Original:', 'Original :', 'Original:', 'Originale:'),
+    ('Μετάφραση:', '', 'Translation:', 'Traducere:', 'Übersetzung:', 'Traduction :', 'Traducción:', 'Traduzione:'),
+    ('📄 Ημερήσιο φύλλο ημερολογίου', '', '📄 Daily site diary sheet', '📄 Fișă zilnică de jurnal', '📄 Tagesblatt Bautagebuch', '📄 Feuille journalière du journal', '📄 Hoja diaria del diario', '📄 Foglio giornaliero del giornale'),
+    ('📄 Ημερήσιο φύλλο ημερολογίου…', '', '📄 Daily site diary sheet…', '📄 Fișă zilnică de jurnal…', '📄 Tagesblatt Bautagebuch…', '📄 Feuille journalière du journal…', '📄 Hoja diaria del diario…', '📄 Foglio giornaliero del giornale…'),
+    ('📄 Ημερήσιο φύλλο', '', '📄 Daily sheet', '📄 Fișă zilnică', '📄 Tagesblatt', '📄 Feuille journalière', '📄 Hoja diaria', '📄 Foglio giornaliero'),
+    ('Ημερήσιο φύλλο ημερολογίου σε PDF (7 γλώσσες) – όπως στο SiteDiary', '', 'Daily diary sheet as PDF (7 languages) – as in SiteDiary', 'Fișă zilnică în PDF (7 limbi) – ca în SiteDiary', 'Tagesblatt als PDF (7 Sprachen) – wie in SiteDiary', 'Feuille journalière en PDF (7 langues) – comme dans SiteDiary', 'Hoja diaria en PDF (7 idiomas) – como en SiteDiary', 'Foglio giornaliero in PDF (7 lingue) – come in SiteDiary'),
+    ('Ημέρα:', '', 'Day:', 'Ziua:', 'Tag:', 'Jour :', 'Día:', 'Giorno:'),
+    ('Προηγούμενη ημέρα', '', 'Previous day', 'Ziua precedentă', 'Vorheriger Tag', 'Jour précédent', 'Día anterior', 'Giorno precedente'),
+    ('Επόμενη ημέρα', '', 'Next day', 'Ziua următoare', 'Nächster Tag', 'Jour suivant', 'Día siguiente', 'Giorno successivo'),
+    ('⚙ Στοιχεία φύλλου…', '', '⚙ Sheet details…', '⚙ Detalii fișă…', '⚙ Blattangaben…', '⚙ Détails de la feuille…', '⚙ Datos de la hoja…', '⚙ Dati del foglio…'),
+    ('Καιρός πρωί:', '', 'Weather AM:', 'Vreme dimineața:', 'Wetter vormittags:', 'Météo matin :', 'Tiempo mañana:', 'Meteo mattina:'),
+    ('Καιρός απόγευμα:', '', 'Weather PM:', 'Vreme după-amiaza:', 'Wetter nachmittags:', 'Météo après-midi :', 'Tiempo tarde:', 'Meteo pomeriggio:'),
+    ('Θερμοκρασία:', '', 'Temperature:', 'Temperatură:', 'Temperatur:', 'Température :', 'Temperatura:', 'Temperatura:'),
+    ('Ωράριο:', '', 'Hours:', 'Program:', 'Arbeitszeit:', 'Horaires :', 'Horario:', 'Orario:'),
+    ('Μηχάνημα', '', 'Machine', 'Utilaj', 'Gerät', 'Engin', 'Máquina', 'Mezzo'),
+    ('Τεμ.', '', 'Qty', 'Buc.', 'Stk.', 'Qté', 'Ud.', 'N.'),
+    ('🚜 Μηχανήματα', '', '🚜 Machinery', '🚜 Utilaje', '🚜 Geräte', '🚜 Engins', '🚜 Maquinaria', '🚜 Mezzi'),
+    ('🛠 Εργασίες που εκτελέστηκαν', '', '🛠 Work performed', '🛠 Lucrări executate', '🛠 Ausgeführte Arbeiten', '🛠 Travaux réalisés', '🛠 Trabajos realizados', '🛠 Lavori eseguiti'),
+    ('📅 Εργασίες επόμενης ημέρας', '', '📅 Work planned for tomorrow', '📅 Lucrări pentru ziua următoare', '📅 Arbeiten für morgen', '📅 Travaux prévus demain', '📅 Trabajos para mañana', '📅 Lavori per domani'),
+    ('1. …\n2. …   (**έντονα** για τίτλο ομάδας)', '', '1. …\n2. …   (**bold** for a group title)', '1. …\n2. …   (**îngroșat** pentru titlu de grup)', '1. …\n2. …   (**fett** für Gruppentitel)', '1. …\n2. …   (**gras** pour un titre de groupe)', '1. …\n2. …   (**negrita** para título de grupo)', '1. …\n2. …   (**grassetto** per titolo di gruppo)'),
+    ('Παραλαβές υλικών:', '', 'Materials received:', 'Materiale recepționate:', 'Materialeingang:', 'Matériaux reçus :', 'Materiales recibidos:', 'Materiali ricevuti:'),
+    ('Εντολές / οδηγίες επίβλεψης:', '', 'Supervision instructions:', 'Dispoziții de șantier:', 'Anweisungen der Bauüberwachung:', "Instructions de la maîtrise d'œuvre :", 'Instrucciones de la supervisión:', 'Disposizioni della DL:'),
+    ('Συμβάντα / καθυστερήσεις / ασφάλεια:', '', 'Incidents / delays / safety:', 'Incidente / întârzieri / siguranță:', 'Vorfälle / Verzögerungen / Sicherheit:', 'Incidents / retards / sécurité :', 'Incidencias / retrasos / seguridad:', 'Eventi / ritardi / sicurezza:'),
+    ('Επισκέπτες:', '', 'Visitors:', 'Vizitatori:', 'Besucher:', 'Visiteurs :', 'Visitantes:', 'Visitatori:'),
+    ('Παρατηρήσεις:', '', 'Remarks:', 'Observații:', 'Bemerkungen:', 'Remarques :', 'Observaciones:', 'Osservazioni:'),
+    ('📝 Λοιπά', '', '📝 Other', '📝 Altele', '📝 Sonstiges', '📝 Autres', '📝 Otros', '📝 Altro'),
+    ('📷 Φωτογραφίες', '', '📷 Photos', '📷 Fotografii', '📷 Fotos', '📷 Photos', '📷 Fotos', '📷 Foto'),
+    ('↺ Αυτόματα από το ημερολόγιο', '', '↺ Automatic from the diary', '↺ Automat din jurnal', '↺ Automatisch aus dem Tagebuch', '↺ Automatique depuis le journal', '↺ Automático desde el diario', '↺ Automatico dal giornale'),
+    ('Σβήνει τις διορθώσεις της ημέρας', '', "Clears the day's corrections", 'Șterge corecturile zilei', 'Löscht die Korrekturen des Tages', 'Efface les corrections du jour', 'Borra las correcciones del día', 'Cancella le correzioni del giorno'),
+    ('📖 Γλωσσάρι…', '', '📖 Glossary…', '📖 Glosar…', '📖 Glossar…', '📖 Glossaire…', '📖 Glosario…', '📖 Glossario…'),
+    ('💾 Αποθήκευση', '', '💾 Save', '💾 Salvare', '💾 Speichern', '💾 Enregistrer', '💾 Guardar', '💾 Salva'),
+    ('Γλώσσα PDF:', '', 'PDF language:', 'Limba PDF:', 'PDF-Sprache:', 'Langue du PDF :', 'Idioma del PDF:', 'Lingua del PDF:'),
+    ('🌐 Μετάφραση δεδομένων (εργασίες, ειδικότητες, μηχανήματα) στη γλώσσα του PDF', '', '🌐 Translate data (works, trades, machinery) to the PDF language', '🌐 Traducere date (lucrări, specialități, utilaje) în limba PDF', '🌐 Daten (Arbeiten, Gewerke, Geräte) in die PDF-Sprache übersetzen', '🌐 Traduire les données (travaux, métiers, engins) dans la langue du PDF', '🌐 Traducir datos (trabajos, oficios, maquinaria) al idioma del PDF', '🌐 Traduci i dati (lavori, mansioni, mezzi) nella lingua del PDF'),
+    ('Μόνο για το PDF – τα αποθηκευμένα δεν αλλάζουν. Γλωσσάρι → online (Google / MyMemory)', '', 'PDF only – saved data does not change. Glossary → online (Google / MyMemory)', 'Doar pentru PDF – datele salvate nu se schimbă. Glosar → online (Google / MyMemory)', 'Nur für das PDF – gespeicherte Daten bleiben. Glossar → online (Google / MyMemory)', 'PDF seulement – les données enregistrées ne changent pas. Glossaire → en ligne (Google / MyMemory)', 'Solo para el PDF – los datos guardados no cambian. Glosario → en línea (Google / MyMemory)', 'Solo per il PDF – i dati salvati non cambiano. Glossario → online (Google / MyMemory)'),
+    ('Αυτή η ημέρα', '', 'This day', 'Această zi', 'Dieser Tag', 'Ce jour', 'Este día', 'Questo giorno'),
+    ('ένα PDF ανά ημέρα', '', 'one PDF per day', 'un PDF pe zi', 'ein PDF pro Tag', 'un PDF par jour', 'un PDF por día', 'un PDF per giorno'),
+    ('📄 Δημιουργία PDF', '', '📄 Create PDF', '📄 Creare PDF', '📄 PDF erstellen', '📄 Créer le PDF', '📄 Crear PDF', '📄 Crea PDF'),
+    ('✏ με διορθώσεις', '', '✏ with corrections', '✏ cu corecturi', '✏ mit Korrekturen', '✏ avec corrections', '✏ con correcciones', '✏ con correzioni'),
+    ('⚡ αυτόματο από το ημερολόγιο', '', '⚡ automatic from the diary', '⚡ automat din jurnal', '⚡ automatisch aus dem Tagebuch', '⚡ automatique depuis le journal', '⚡ automático desde el diario', '⚡ automatico dal giornale'),
+    ('Δεν υπάρχουν εγγραφές στο διάστημα.', '', 'There are no entries in the period.', 'Nu există înregistrări în perioadă.', 'Keine Einträge im Zeitraum.', 'Aucune saisie sur la période.', 'No hay entradas en el periodo.', 'Nessuna voce nel periodo.'),
+    ('Μετάφραση φράσεων…', '', 'Translating phrases…', 'Se traduc frazele…', 'Übersetze Ausdrücke…', 'Traduction des phrases…', 'Traduciendo frases…', 'Traduzione delle frasi…'),
+    ('Μετάφραση', '', 'Translation', 'Traducere', 'Übersetzung', 'Traduction', 'Traducción', 'Traduzione'),
+    ('Φάκελος για τα PDF', '', 'Folder for the PDFs', 'Dosar pentru PDF-uri', 'Ordner für die PDFs', 'Dossier pour les PDF', 'Carpeta para los PDF', 'Cartella per i PDF'),
+    ('📥 Εισαγωγή ημερολογίου (SiteDiary / SiteLeader)', '', '📥 Import diary (SiteDiary / SiteLeader)', '📥 Import jurnal (SiteDiary / SiteLeader)', '📥 Tagebuch importieren (SiteDiary / SiteLeader)', '📥 Importer un journal (SiteDiary / SiteLeader)', '📥 Importar diario (SiteDiary / SiteLeader)', '📥 Importa giornale (SiteDiary / SiteLeader)'),
+    ('🗄 Από τη βάση του SiteDiary', '', '🗄 From the SiteDiary database', '🗄 Din baza de date SiteDiary', '🗄 Aus der SiteDiary-Datenbank', '🗄 Depuis la base SiteDiary', '🗄 Desde la base de SiteDiary', '🗄 Dal database di SiteDiary'),
+    ('Βάση:', '', 'Database:', 'Bază:', 'Datenbank:', 'Base :', 'Base:', 'Database:'),
+    ('📥 Εισαγωγή έργου', '', '📥 Import project', '📥 Import proiect', '📥 Projekt importieren', '📥 Importer le projet', '📥 Importar proyecto', '📥 Importa progetto'),
+    ('📄 Από PDF (φτιαγμένα από SiteDiary ή SiteLeader)', '', '📄 From PDF (made by SiteDiary or SiteLeader)', '📄 Din PDF (create de SiteDiary sau SiteLeader)', '📄 Aus PDF (erstellt mit SiteDiary oder SiteLeader)', '📄 Depuis un PDF (créé par SiteDiary ou SiteLeader)', '📄 Desde PDF (creados por SiteDiary o SiteLeader)', '📄 Da PDF (creati da SiteDiary o SiteLeader)'),
+    ('📄 Επιλογή PDF…', '', '📄 Choose PDF…', '📄 Alege PDF…', '📄 PDF wählen…', '📄 Choisir un PDF…', '📄 Elegir PDF…', '📄 Scegli PDF…'),
+    ('Βάση SiteDiary', '', 'SiteDiary database', 'Bază de date SiteDiary', 'SiteDiary-Datenbank', 'Base SiteDiary', 'Base de SiteDiary', 'Database SiteDiary'),
+    ('Δεν βρέθηκε βάση SiteDiary σε αυτόν τον υπολογιστή – επιλέξτε τη με 📂.', '', 'No SiteDiary database found on this computer – choose it with 📂.', 'Nu s-a găsit baza SiteDiary pe acest calculator – alegeți-o cu 📂.', 'Keine SiteDiary-Datenbank auf diesem Computer – mit 📂 auswählen.', 'Aucune base SiteDiary sur cet ordinateur – choisissez-la avec 📂.', 'No se encontró base de SiteDiary en este equipo – elíjala con 📂.', 'Nessun database SiteDiary su questo computer – sceglilo con 📂.'),
+    ('{0}  ({1} φύλλα)', '', '{0}  ({1} sheets)', '{0}  ({1} fișe)', '{0}  ({1} Blätter)', '{0}  ({1} feuilles)', '{0}  ({1} hojas)', '{0}  ({1} fogli)'),
+    ('✔ Εισήχθησαν {0} φύλλα.', '', '✔ {0} sheets imported.', '✔ S-au importat {0} fișe.', '✔ {0} Blätter importiert.', '✔ {0} feuilles importées.', '✔ Se importaron {0} hojas.', '✔ Importati {0} fogli.'),
+    ('PDF ημερολογίου', '', 'Diary PDF', 'PDF jurnal', 'Tagebuch-PDF', 'PDF du journal', 'PDF del diario', 'PDF del giornale'),
+    ('📥 Ημερολόγιο από SiteDiary (βάση / PDF)…', '', '📥 Diary from SiteDiary (database / PDF)…', '📥 Jurnal din SiteDiary (bază / PDF)…', '📥 Tagebuch aus SiteDiary (Datenbank / PDF)…', '📥 Journal depuis SiteDiary (base / PDF)…', '📥 Diario desde SiteDiary (base / PDF)…', '📥 Giornale da SiteDiary (database / PDF)…'),
+    ('online', '', 'online', 'online', 'online', 'en ligne', 'en línea', 'online'),
     ('📅 Χρονοδιάγραμμα {0} – {1} (εκτίμηση {2})', '', '📅 Schedule {0} – {1} (estimate {2})', '📅 Grafic {0} – {1} (estimare {2})', '📅 Zeitplan {0} – {1} (Prognose {2})', '📅 Planning {0} – {1} (estimation {2})', '📅 Cronograma {0} – {1} (estimación {2})', '📅 Cronoprogramma {0} – {1} (stima {2})'),
     ('Η νέα γλώσσα εφαρμόζεται με επανεκκίνηση.\nΝα γίνει επανεκκίνηση τώρα;', '', 'The new language is applied after a restart.\nRestart now?', 'Noua limbă se aplică după repornire.\nRepornire acum?', 'Die neue Sprache wird nach einem Neustart übernommen.\nJetzt neu starten?', "La nouvelle langue s'applique après un redémarrage.\nRedémarrer maintenant ?", 'El nuevo idioma se aplica tras reiniciar.\n¿Reiniciar ahora?', 'La nuova lingua si applica dopo il riavvio.\nRiavviare ora?'),
     ('Θεμελίωση', '', 'Foundations', 'Fundații', 'Gründung', 'Fondations', 'Cimentación', 'Fondazioni'),
