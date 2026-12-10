@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.13.0"
+APP_VERSION = "1.13.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -6483,17 +6483,21 @@ class _TreeDelegate(QStyledItemDelegate):
         ed = super().createEditor(parent, opt, idx)
         if isinstance(ed, QLineEdit):
             ed.setFrame(False)
-            ed.setStyleSheet(f"QLineEdit{{background:{T['input']};color:{T['text']};border:2px solid {T['primary']};"
-                             f"border-radius:3px;padding:0 6px;selection-background-color:{T['primary']};"
-                             "selection-color:white;}")
-            ed.setFont(opt.font)
+            ed.setStyleSheet(f"QLineEdit, QLineEdit:focus{{background:{T['input']};color:{T['text']};"
+                             f"border:2px solid {T['primary']};border-radius:4px;padding:2px 6px;margin:0;"
+                             f"selection-background-color:{T['primary']};selection-color:white;}}")
+            fo = QFont(opt.font)
+            fo.setBold(False)
+            ed.setFont(fo)
         return ed
 
     def updateEditorGeometry(self, ed, opt, idx):
+        # το πεδίο παίρνει όσο ύψος χρειάζεται η γραμματοσειρά (σε κάθε κλίμακα Windows) – ποτέ κομμένα γράμματα
         r = opt.rect
-        fm = opt.fontMetrics
-        h = max(r.height(), fm.height() + 10)
-        ed.setGeometry(r.x(), r.y() + (r.height() - h) // 2, r.width(), h)
+        fm = ed.fontMetrics()
+        h = max(r.height(), ed.sizeHint().height(), fm.height() + 14)
+        ed.setMinimumHeight(h)
+        ed.setGeometry(r.x(), r.y() + (r.height() - h) // 2, max(r.width(), 160), h)
 
     def setEditorData(self, ed, idx):
         super().setEditorData(ed, idx)
