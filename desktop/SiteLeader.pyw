@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.14.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -951,10 +951,8 @@ def sync_parts(t):
         return
     starts = [parse_date(x.get("start")) for x in ps if x.get("start")]
     starts = [d for d in starts if d]
-    if starts:
-        m = min(starts)
-        if not t.get("start") or (parse_date(t["start"]) and parse_date(t["start"]) > m):
-            t["start"] = m.isoformat()
+    if starts:                       # η έναρξη της εργασίας = η πρώτη έναρξη υπο-εργασίας
+        t["start"] = min(starts).isoformat()
     if all(x.get("end") for x in ps):
         ends = [parse_date(x["end"]) for x in ps if parse_date(x.get("end"))]
         if ends:
@@ -8169,6 +8167,88 @@ class TemplateApplyDialog(QDialog):
         self.accept()
 
 
+class PartDatesDialog(QDialog):
+    """📅 Έναρξη / λήξη / πρόοδος για μία φάση (ή για όλες κάτω από ένα επίπεδο)."""
+
+    def __init__(self, win, t, path, under):
+        super().__init__(win)
+        self.t, self.under = t, under
+        one = len(under) == 1
+        self.setWindowTitle("📅 Ημερομηνίες φάσης")
+        self.resize(520, 330)
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel(f"<b style='font-size:15px'>{_h(PATH_SEP.join(path))}</b><br>"
+                                f"{_h(t['name'])} · {_h(win.calc.unit_of(t))}" +
+                                ("" if one else f"<br><span style='color:{T['muted']}'>Ισχύει για όλες τις "
+                                                f"{len(under)} υπο-εργασίες από κάτω</span>")))
+        x = under[0]
+        ss = [parse_date(y.get("start")) for y in under if parse_date(y.get("start"))]
+        ee = [parse_date(y.get("end")) for y in under if parse_date(y.get("end"))]
+        f = QFormLayout()
+        self.ck_s = QCheckBox("Ξεκίνησε στις:")
+        self.ck_s.setChecked(bool(ss))
+        self.de_s = make_date_edit(min(ss).isoformat() if ss else today_iso())
+        h = QHBoxLayout(); h.addWidget(self.ck_s); h.addWidget(self.de_s); h.addStretch()
+        f.addRow("Έναρξη:", h)
+        self.ck_e = QCheckBox("Ολοκληρώθηκε στις:")
+        self.ck_e.setChecked(bool(ee) and len(ee) == len(under))
+        self.de_e = make_date_edit(max(ee).isoformat() if ee else today_iso())
+        h = QHBoxLayout(); h.addWidget(self.ck_e); h.addWidget(self.de_e); h.addStretch()
+        f.addRow("Λήξη:", h)
+        self.sl = QSlider(Qt.Orientation.Horizontal); self.sl.setRange(0, 99)
+        self.sl.setValue(int(x.get("progress", 0) or 0) if one else 0)
+        self.lbl = QLabel()
+        self.lbl.setMinimumWidth(self.lbl.fontMetrics().horizontalAdvance("100%") + 12)
+        self.lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        h = QHBoxLayout(); h.addWidget(self.sl, 1); h.addWidget(self.lbl)
+        f.addRow("Πρόοδος:", h)
+        self.lbl_d = QLabel(); self.lbl_d.setStyleSheet(f"font-weight:bold;color:{T['primary']};")
+        f.addRow("Διάρκεια:", self.lbl_d)
+        lay.addLayout(f)
+        lay.addWidget(WrapLabel(f"<span style='color:{T['muted']}'>Η εργασία παίρνει αυτόματα από την πρώτη έναρξη "
+                                "έως την τελευταία λήξη των φάσεων· ολοκληρώνεται όταν κλείσουν όλες.</span>"))
+        lay.addStretch()
+        bb = ok_cancel(self)
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.mode, self.hol = int(win.project.get("day_mode", 0)), plan_holidays(win.project)
+        for w_ in (self.ck_s, self.ck_e):
+            w_.toggled.connect(self._upd)
+        for w_ in (self.de_s, self.de_e):
+            w_.dateChanged.connect(self._upd)
+        self.sl.valueChanged.connect(self._upd)
+        self._upd()
+
+    def _upd(self, *_):
+        if self.ck_e.isChecked() and not self.ck_s.isChecked():
+            self.ck_s.setChecked(True)
+        self.de_s.setEnabled(self.ck_s.isChecked())
+        self.de_e.setEnabled(self.ck_e.isChecked())
+        self.sl.setEnabled(self.ck_s.isChecked() and not self.ck_e.isChecked())
+        if self.ck_e.isChecked():
+            self.sl.blockSignals(True); self.sl.setValue(99); self.sl.blockSignals(False)
+        self.lbl.setText("100%" if self.ck_e.isChecked() else f"{self.sl.value()}%")
+        s, e = self.de_s.date().toPyDate(), self.de_e.date().toPyDate()
+        if self.ck_s.isChecked():
+            n = count_days(s, e if self.ck_e.isChecked() else dt.date.today(), self.mode, self.hol)
+            self.lbl_d.setText(f"{n} ημέρες" + ("" if self.ck_e.isChecked() else " (μέχρι σήμερα)"))
+        else:
+            self.lbl_d.setText("—")
+
+    def _ok(self):
+        if self.ck_e.isChecked() and self.de_e.date() < self.de_s.date():
+            QMessageBox.information(self, "Ημερομηνίες", "Η λήξη είναι πριν από την έναρξη.")
+            return
+        self.accept()
+
+    def apply(self):
+        s = self.de_s.date().toString(Qt.DateFormat.ISODate) if self.ck_s.isChecked() else ""
+        e = self.de_e.date().toString(Qt.DateFormat.ISODate) if self.ck_e.isChecked() else ""
+        for x in self.under:
+            x["start"], x["end"] = s, e
+            x["progress"] = 100 if e else (self.sl.value() if s else 0)
+
+
 class QcResultDialog(QDialog):
     """🧪 Αποτέλεσμα ποιοτικού ελέγχου: πέρασε / απέτυχε, μέτρηση, όριο, συνημμένα (PDF/φωτογραφίες)."""
 
@@ -10629,6 +10709,30 @@ class MainWindow(QMainWindow):
         for i in range(it.childCount()):
             self._bar(it.child(i))
 
+    def part_dates(self, key):
+        """📅 Ημερομηνίες μιας φάσης (ή όλων κάτω από ένα επίπεδο): έναρξη, λήξη, πρόοδος.
+        Η εργασία παίρνει αυτόματα από την πρώτη έναρξη έως την τελευταία λήξη."""
+        _p, tid, path = key.split(":", 2)
+        t = next((x for x in self.project["tasks"] if x["id"] == tid), None)
+        if t is None:
+            return
+        path = path.split("\u241f")
+        under = [x for x in parts_of(t) if task_path(x)[:len(path)] == path]
+        if not under:
+            return
+        d = PartDatesDialog(self, t, path, under)
+        if not d.exec():
+            return
+        d.apply()
+        sync_parts(t)
+        self._save()
+        self.refresh(t)
+        c = Calc(self.project)
+        self.statusBar().showMessage(
+            f"📅 {PATH_SEP.join(path)}: ενημερώθηκε · {t['name']}: " +
+            (f"{fmt_date(t.get('start'))} – {fmt_date(t.get('end'))} ({c.days(t)} ημ.)" if t.get("end") else
+             f"από {fmt_date(t.get('start'))} · {c.progress(t)}%" if t.get("start") else "δεν ξεκίνησε"), 9000)
+
     def qc_result(self, t):
         """🧪 Καταχώριση/αλλαγή αποτελέσματος ελέγχου."""
         if not t.get("end") and not self.readonly:
@@ -10773,6 +10877,8 @@ class MainWindow(QMainWindow):
                 self.table.editItem(it, col)
                 return
             self.edit_task()
+        elif key.startswith("p:") and not self.readonly and (col != 2 or not it.childCount()):
+            self.part_dates(key)
         elif key.startswith("g:") and col == 2 and not self.readonly:
             self._rename_group(key[2:].split("\u241f"))
         elif it.childCount():
