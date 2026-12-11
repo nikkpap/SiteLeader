@@ -360,11 +360,14 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
         if (vm.pinError) item(span = full) {
             GuideCard("🔒 Ο server ζητά PIN ή το PIN άλλαξε. Ρυθμίσεις → Αλλαγή server.", Color(0xFFFDECEA))
         }
+        vm.lastError?.let { err ->
+            item(span = full) { GuideCard("⚠ $err\n\nΠάτα ⟳ για νέα προσπάθεια.", Color(0xFFFDECEA)) }
+        }
         if (p == null) {
             item(span = full) {
                 if (vm.loading || vm.online == null) Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
-                } else GuideCard("👋 Ο server δεν έχει ακόμα έργο. Στον υπολογιστή: SiteLeader → «🧙 Νέο έργο». " +
+                } else if (vm.online == true && vm.lastError == null) GuideCard("👋 Ο server δεν έχει ακόμα έργο. Στον υπολογιστή: SiteLeader → «🧙 Νέο έργο». " +
                     "Μετά εμφανίζεται εδώ μόνο του.")
             }
             return@LazyVerticalGrid

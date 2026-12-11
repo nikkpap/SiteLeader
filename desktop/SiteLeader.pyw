@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.24.1"
+APP_VERSION = "1.24.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2263,6 +2263,8 @@ def hs_days_text(days):
 def build_view(data, pid=None):
     """Έτοιμη «εικόνα» για το κινητό: ό,τι χρειάζεται για να σχεδιάσει τις οθόνες, χωρίς υπολογισμούς."""
     projects = data.get("projects", [])
+    real = [x for x in projects if not (x.get("_placeholder") and not x.get("tasks"))]
+    projects = real or projects                      # το κενό «Νέο έργο» δεν εμφανίζεται αν υπάρχουν πραγματικά
     p = find_project(data, pid) if pid else None
     p = p or (projects[0] if projects else None)
     out = {"app": APP_NAME, "version": APP_VERSION, "today": today_iso(),
@@ -2312,17 +2314,11 @@ def build_view(data, pid=None):
                   "by": e.get("by", ""), "crew": crew_text(e), "machines": e.get("machines", ""),
                   "workers": entry_workers(e)}
                  for e in recent if e.get("date") == td]
-    last_crew = next((crew_lines(e) for e in recent if not e.get("auto") and crew_lines(e)), [])
-    subs = [{"name": x["name"], "trades": [t_.strip() for t_ in (x.get("trades") or "").split(",") if t_.strip()]}
-            for x in p.get("subs", []) if x.get("name")]
-    for e in recent[:300]:
-        for y in crew_lines(e):
-            sn = (y.get("sub") or "").strip()
-            if sn and not any(z["name"] == sn for z in subs):
-                subs.append({"name": sn, "trades": []})
-            hit = next((z for z in subs if z["name"] == sn), None)
-            if hit is not None and y.get("trade") and y["trade"] not in hit["trades"]:
-                hit["trades"].append(y["trade"])
+    try:
+        extra = _view_extra(p, recent)
+    except Exception as ex:                          # ένα χαλασμένο στοιχείο δεν «ρίχνει» όλη την εικόνα
+        print("view extra:", ex)
+        extra = {}
     out["project"] = {
         "id": p["id"], "name": p["name"], "location": p.get("location", ""),
         "pct": round(c.overall(p["tasks"]), 1), "counts": k, "total": len(p["tasks"]),
@@ -2331,11 +2327,35 @@ def build_view(data, pid=None):
         "stop_today": any(s.get("date") == td for s in p.get("stop_days", [])),
         "weather_today": p.get("weather", {}).get(td),
         "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20],
-        "subs": subs[:40], "trades": list(dict.fromkeys(TRADES + [y.get("trade") for e in recent[:300]
-                                                                  for y in crew_lines(e) if y.get("trade")])),
-        "last_crew": last_crew, "work_hours": work_hours(p, dt.date.today()),
-        "hs_alerts": [{"days": d_, "name": n_, "req": r_} for d_, n_, r_, _i in hs_alerts(p)[:12]],
     }
+    out["project"].update(extra)
+    return out
+
+
+def _view_extra(p, recent):
+    """Πρόσθετα για το κινητό: εργολάβοι/ειδικότητες, τελευταίο συνεργείο, ώρες, λήξεις H&S."""
+    def _trades(v):          # λίστα (από το PC) ή κείμενο με κόμματα
+        v = v or []
+        return [str(t_).strip() for t_ in (v.split(",") if isinstance(v, str) else v) if str(t_).strip()]
+    subs = [{"name": x["name"], "trades": _trades(x.get("trades"))}
+            for x in p.get("subs", []) if isinstance(x, dict) and x.get("name")]
+    for e in recent[:300]:
+        for y in crew_lines(e):
+            sn = (y.get("sub") or "").strip()
+            if sn and not any(z["name"] == sn for z in subs):
+                subs.append({"name": sn, "trades": []})
+            hit = next((z for z in subs if z["name"] == sn), None)
+            if hit is not None and y.get("trade") and y["trade"] not in hit["trades"]:
+                hit["trades"].append(y["trade"])
+    last_crew = next((crew_lines(e) for e in recent if not e.get("auto") and crew_lines(e)), [])
+    out = {"subs": subs[:40],
+           "trades": list(dict.fromkeys(list(TRADES) + [t_ for t_ in (p.get("trades") or []) if isinstance(t_, str)] + [y.get("trade") for e in recent[:300]
+                                                        for y in crew_lines(e) if y.get("trade")])),
+           "last_crew": last_crew, "work_hours": work_hours(p, dt.date.today())}
+    try:
+        out["hs_alerts"] = [{"days": d_, "name": n_, "req": r_} for d_, n_, r_, _i in hs_alerts(p)[:12]]
+    except Exception:
+        out["hs_alerts"] = []
     return out
 
 
@@ -10574,7 +10594,7 @@ class SubsDialog(QDialog):
     def _add(self, x):
         r = self.tbl.rowCount()
         self.tbl.insertRow(r)
-        for k, v in enumerate((x.get("name", ""), ", ".join(x.get("trades", [])), x.get("phone", ""))):
+        for k, v in enumerate((x.get("name", ""), (x.get("trades") if isinstance(x.get("trades"), str) else ", ".join(x.get("trades") or [])), x.get("phone", ""))):
             self.tbl.setItem(r, k, QTableWidgetItem(v))
         self.ids.append(x.get("id") or new_id())
         if not x:
@@ -13930,7 +13950,7 @@ class HsPanel(QWidget):
         if kind == "sub":
             subs = self.win.project.setdefault("subs", [])
             if not any(ds_fold(s.get("name")) == ds_fold(x["name"]) for s in subs):
-                subs.append({"name": x["name"], "trades": "", "phone": x.get("contact", "")})
+                subs.append({"id": new_id(), "name": x["name"], "trades": [], "phone": x.get("contact", "")})
         self._save(x["id"])
 
     def edit(self):

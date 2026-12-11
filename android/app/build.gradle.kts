@@ -14,8 +14,8 @@ android {
         applicationId = "gr.nikkpap.siteleader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.4.0"
+        versionCode = 4
+        versionName = "1.4.1"
     }
 
     // Υπογραφή: κλειδί από τα GitHub Secrets (SITELEADER_KEYSTORE…) → ίδια υπογραφή σε κάθε build, ώστε οι

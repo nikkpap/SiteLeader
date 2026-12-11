@@ -45,6 +45,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var view by mutableStateOf<ViewV?>(null); private set
     var online by mutableStateOf<Boolean?>(null); private set
     var pinError by mutableStateOf(false); private set
+    /** Τι πήγε στραβά στον τελευταίο συγχρονισμό (null = όλα καλά). */
+    var lastError by mutableStateOf<String?>(null); private set
     var pending by mutableStateOf(0); private set
     var loading by mutableStateOf(false); private set
     var message by mutableStateOf<UiMsg?>(null)
@@ -153,15 +155,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (alts.isNotEmpty()) prefs.alts = (prefs.alts + alts).distinct().takeLast(12)
             }
             prefs.cachedView = js.toString()
-            view = parseView(js)
+            view = try { parseView(js) } catch (e: Exception) {
+                lastError = "Η εικόνα του έργου δεν διαβάστηκε: ${e.message ?: e.javaClass.simpleName}"
+                online = true; loading = false; return@launch
+            }
             view?.project?.let { if (prefs.projectId != it.id) prefs.projectId = it.id }
             online = true
             pinError = false
+            lastError = null
         } catch (e: HttpError) {
             online = false
             pinError = e.code == 401
+            lastError = if (e.code == 401) null else "Ο server απάντησε σφάλμα ${e.code}: ${e.message}. " +
+                "Αναβάθμισε το SiteLeader στον υπολογιστή/server στην τελευταία έκδοση."
         } catch (e: Exception) {
             online = false
+            lastError = "Δεν βρέθηκε ο server (${e.message ?: e.javaClass.simpleName})."
         }
         loading = false
     }
