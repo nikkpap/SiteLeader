@@ -17,7 +17,21 @@ data class UnitV(val id: String, val name: String, val pct: Double, val done: Bo
     val currentTask: TaskV? get() = tasks.firstOrNull { it.id == current }
 }
 
-data class LogLine(val id: String, val task: String, val unit: String, val notes: String, val qty: Double, val auto: Boolean)
+data class LogLine(
+    val id: String, val task: String, val unit: String, val notes: String, val qty: Double, val auto: Boolean,
+    val taskId: String = "", val part: String = "", val by: String = "", val crew: String = "", val machines: String = "",
+    val workers: Int = 0,
+)
+
+/** Γραμμή προσωπικού: εργολάβος · ειδικότητα · άτομα */
+data class CrewLine(val sub: String, val trade: String, val n: Int)
+
+data class SubV(val name: String, val trades: List<String>)
+
+data class HsAlert(val days: Int, val name: String, val req: String)
+
+/** Ποιος γράφει τώρα στο ημερολόγιο (ένας-ένας). */
+data class LockV(val by: String, val name: String, val since: Int, val mine: Boolean)
 
 data class Sched(val planned: Double, val actual: Double, val delay: Int, val spi: Double?)
 
@@ -26,6 +40,8 @@ data class ProjectV(
     val done: Int, val progress: Int, val todo: Int, val total: Int, val sched: Sched?,
     val stopToday: Boolean, val weatherToday: String?, val units: List<UnitV>, val todayLog: List<LogLine>,
     val crews: List<String>, val machines: List<String>,
+    val subs: List<SubV> = emptyList(), val trades: List<String> = emptyList(), val lastCrew: List<CrewLine> = emptyList(),
+    val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
 ) {
     fun task(id: String): Pair<UnitV, TaskV>? {
         for (u in units) for (t in u.tasks) if (t.id == id) return u to t
@@ -38,6 +54,9 @@ data class ViewV(val today: String, val projects: List<Pair<String, String>>, va
 
 private fun JSONArray?.strings(): List<String> =
     if (this == null) emptyList() else (0 until length()).map { optString(it) }
+
+private fun JSONArray?.objs(): List<JSONObject> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
 fun parseView(js: JSONObject): ViewV {
     val projs = js.optJSONArray("projects")
@@ -68,9 +87,16 @@ fun parseProject(p: JSONObject): ProjectV {
         todayLog = (0 until tl.length()).map {
             val o = tl.getJSONObject(it)
             LogLine(o.optString("id"), o.optString("task"), o.optString("unit"), o.optString("notes"),
-                o.optDouble("qty", 0.0), o.optBoolean("auto"))
+                o.optDouble("qty", 0.0), o.optBoolean("auto"), o.optString("task_id"), o.optString("part"),
+                o.optString("by"), o.optString("crew"), o.optString("machines"), o.optInt("workers"))
         },
         crews = p.optJSONArray("crews").strings(), machines = p.optJSONArray("machines").strings(),
+        subs = p.optJSONArray("subs").objs().map { SubV(it.optString("name"), it.optJSONArray("trades").strings()) },
+        trades = p.optJSONArray("trades").strings(),
+        lastCrew = p.optJSONArray("last_crew").objs().map { CrewLine(it.optString("sub"), it.optString("trade"), it.optInt("n")) },
+        workHours = p.optDouble("work_hours", 0.0),
+        hsAlerts = p.optJSONArray("hs_alerts").objs().map { HsAlert(it.optInt("days"), it.optString("name"), it.optString("req")) },
+        lock = p.optJSONObject("lock")?.let { LockV(it.optString("by"), it.optString("name"), it.optInt("since"), it.optBoolean("mine")) },
     )
 }
 

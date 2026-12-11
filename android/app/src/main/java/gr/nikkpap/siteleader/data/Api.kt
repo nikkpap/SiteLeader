@@ -71,6 +71,10 @@ class Api(base: String, private val pin: String, private val device: String) {
         val a = org.json.JSONArray(); ops.forEach { a.put(it) }
         return post("/api/ops", JSONObject().put("ops", a).toString().toByteArray(Charsets.UTF_8))
     }
+    /** Κλείδωμα ημερολογίου: acquire / renew / release → {"ok", "lock"} */
+    fun lock(project: String, action: String, name: String): JSONObject =
+        post("/api/lock", JSONObject().put("project", project).put("action", action).put("name", name)
+            .toString().toByteArray(Charsets.UTF_8), timeout = 6000)
     fun photo(project: String, task: String, jpeg: ByteArray, caption: String, date: String): JSONObject =
         post("/api/photo?project=${enc(project)}&task=${enc(task)}&caption=${enc(caption)}&date=${enc(date)}",
             jpeg, "image/jpeg", 60000)

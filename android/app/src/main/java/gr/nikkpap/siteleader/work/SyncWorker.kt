@@ -28,7 +28,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.util.concurrent.TimeUnit
 
-/** Στο παρασκήνιο: στέλνει ό,τι έμεινε στην ουρά και θυμίζει στις 17:00 αν δεν γράφτηκε τίποτα σήμερα. */
+/** Στο παρασκήνιο: στέλνει ό,τι έμεινε στην ουρά και θυμίζει στις 16:00 αν δεν γράφτηκε τίποτα σήμερα. */
 class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prefs = Prefs(applicationContext)
@@ -40,7 +40,7 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
             prefs.cachedView = js.toString()
             val p = parseView(js).project
             val today = LocalDate.now().toString()
-            if (prefs.reminders && p != null && LocalTime.now().hour >= 17 && prefs.remindedDay != today &&
+            if (prefs.reminders && p != null && LocalTime.now().hour >= 16 && prefs.remindedDay != today &&
                 p.todayLog.isEmpty() && !p.stopToday && p.progress > 0 && LocalDate.now().dayOfWeek.value <= 6) {
                 notify(applicationContext, "📓 Τι έγινε σήμερα στο εργοτάξιο;",
                     "${p.name}: δεν έχει γραφτεί τίποτα σήμερα. Πάτα για να το γράψεις (ή «⛔ Δεν δουλέψαμε»).")

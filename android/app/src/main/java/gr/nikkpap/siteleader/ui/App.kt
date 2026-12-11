@@ -46,6 +46,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -91,6 +93,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import gr.nikkpap.siteleader.BuildConfig
+import gr.nikkpap.siteleader.data.CrewLine
+import gr.nikkpap.siteleader.data.LockV
+import gr.nikkpap.siteleader.data.LogLine
 import gr.nikkpap.siteleader.data.ProjectV
 import gr.nikkpap.siteleader.data.TaskV
 import gr.nikkpap.siteleader.data.UnitV
@@ -346,6 +351,14 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
             }
             return@LazyVerticalGrid
         }
+        p.lock?.takeIf { !it.mine }?.let { lk ->
+            item(span = full) { GuideCard("✍ Γράφει τώρα στο ημερολόγιο: ${lk.name}", Color(0xFFDCE9FB)) }
+        }
+        if (p.hsAlerts.isNotEmpty()) item(span = full) {
+            GuideCard("🦺 Λήξεις H&S: " + p.hsAlerts.take(4).joinToString(" · ") {
+                "${it.name} – ${it.req}: " + when { it.days < 0 -> "έληξε"; it.days == 0 -> "λήγει σήμερα"; else -> "σε ${it.days} ημ." }
+            } + if (p.hsAlerts.size > 4) " …" else "", Color(0xFFFDEBD0))
+        }
         guideText(p)?.let { g -> item(span = full) { GuideCard(g) } }
         item(span = full) { Header(p) }
         item(span = full) {
@@ -456,16 +469,21 @@ fun Tile(u: UnitV, a: Actions) {
 fun TodayCard(p: ProjectV) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
-            Text("📋 Σήμερα", fontWeight = FontWeight.Bold)
+            Text("📋 Τι έγινε σήμερα" + (p.weatherToday?.let { "  ·  🌦 $it" } ?: ""), fontWeight = FontWeight.Bold)
+            val ppl = p.todayLog.filter { !it.auto }.sumOf { it.workers }
+            if (ppl > 0) Text("👷 $ppl άτομα σε ${p.todayLog.count { !it.auto }} εγγραφές", fontSize = 13.sp, color = Navy)
             if (p.stopToday) Text("⛔ Ημέρα διακοπής", color = Red)
             if (p.todayLog.isEmpty() && !p.stopToday) Text("τίποτα ακόμα", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            p.todayLog.take(12).forEach { l ->
-                Text(
-                    if (l.auto) "${l.notes} — ${l.unit} · ${l.task}"
-                    else "📓 ${l.unit} · ${l.task}" + (if (l.qty > 0) " — ${fmtQ(l.qty)}" else "") +
-                        (if (l.notes.isNotBlank()) " — ${l.notes}" else ""),
-                    fontSize = 13.sp,
-                )
+            p.todayLog.take(20).forEach { l ->
+                if (l.auto) Text("${l.notes} — ${l.unit} · ${l.task}", fontSize = 13.sp)
+                else Column(Modifier.padding(vertical = 3.dp)) {
+                    Text("📓 ${l.unit} · ${l.task}" + (if (l.qty > 0) " — ${fmtQ(l.qty)}" else ""), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    val sub = listOfNotNull(l.crew.takeIf { it.isNotBlank() }?.let { "👷 $it" },
+                        l.machines.takeIf { it.isNotBlank() }?.let { "🚜 $it" },
+                        l.notes.takeIf { it.isNotBlank() }?.let { "📝 $it" },
+                        l.by.takeIf { it.isNotBlank() }?.let { "✍ $it" }).joinToString("  ·  ")
+                    if (sub.isNotBlank()) Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -606,85 +624,300 @@ fun TaskScreen(vm: MainViewModel, u: UnitV, t: TaskV, a: Actions) {
     }
 }
 
-// ════════════════════════════ ΗΜΕΡΟΛΟΓΙΟ ════════════════════════════
+// ════════════════════════════ ΗΜΕΡΟΛΟΓΙΟ (3 βήματα) ════════════════════════════
+private fun fold(s: String): String = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+    .replace(Regex("\\p{Mn}+"), "")
+
+@Composable
+fun DiaryBusy(vm: MainViewModel, lk: LockV, back: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("✍", fontSize = 64.sp)
+        Text("Γράφει τώρα στο ημερολόγιο:", fontSize = 18.sp, textAlign = TextAlign.Center)
+        Text(lk.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Navy, textAlign = TextAlign.Center)
+        Text("εδώ και ${maxOf(1, lk.since / 60)} λεπτά", color = Grey)
+        GuideCard("Περίμενε λίγο – μόλις τελειώσει, ανοίγει μόνο του εδώ. " +
+            "Αν σταμάτησε χωρίς να κλείσει, ξεκλειδώνει μόνο του σε 3 λεπτά.")
+        CircularProgressIndicator()
+        OutlinedButton(onClick = back, Modifier.fillMaxWidth()) { Text("◀ Πίσω") }
+    }
+}
+
+@Composable
+fun StepBar(step: Int) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("1 · Τι", "2 · Ποιοι", "3 · Φωτό & ✔").forEachIndexed { i, s ->
+            val on = step == i + 1
+            val doneStep = step > i + 1
+            Text(
+                (if (doneStep) "✔ " else "") + s, Modifier.weight(1f)
+                    .background(if (on) Blue else if (doneStep) Green else MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp))
+                    .padding(vertical = 8.dp),
+                color = if (on || doneStep) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, fontSize = 14.sp,
+            )
+        }
+    }
+}
+
 @Composable
 fun LogScreen(vm: MainViewModel, p: ProjectV, taskId: String?, done: () -> Unit) {
-    val all = p.allTasks.sortedBy { when (it.second.status) { "progress" -> 0; "todo" -> 1; else -> 2 } }
-    var sel by remember { mutableStateOf(all.firstOrNull { it.second.id == taskId } ?: all.firstOrNull { it.second.status == "progress" } ?: all.firstOrNull()) }
-    var open by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { vm.diaryEnter(); onDispose { vm.diaryExit() } }
+    vm.diaryBusy?.let { DiaryBusy(vm, it, done); return }
+    val ctx = LocalContext.current
+    val all = remember(p) { p.allTasks.filter { it.second.status != "done" || it.second.end == java.time.LocalDate.now().toString() }
+        .sortedBy { when (it.second.status) { "progress" -> 0; "todo" -> if (it.second.depsOpen.isEmpty()) 1 else 2; else -> 3 } } }
+    var sel by remember { mutableStateOf(p.allTasks.firstOrNull { it.second.id == taskId }) }
+    var step by remember { mutableIntStateOf(if (sel != null) 2 else 1) }
+    var q by remember { mutableStateOf("") }
     var qty by remember { mutableStateOf("") }
     var pct by remember { mutableFloatStateOf(sel?.second?.progress?.toFloat() ?: 0f) }
     var usePct by remember { mutableStateOf(false) }
-    var crew by remember { mutableStateOf(p.crews.firstOrNull() ?: "") }
-    var workers by remember { mutableIntStateOf(0) }
-    var machines by remember { mutableStateOf("") }
+    val lines = remember { mutableStateListOf<CrewLine>().apply { if (taskId != null) addAll(p.lastCrew) } }
+    val machines = remember { mutableStateListOf<String>() }
+    var machineTxt by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var finished by remember { mutableStateOf(false) }
+    val photos = remember { mutableStateListOf<File>() }
+    var dup by remember { mutableStateOf<LogLine?>(null) }
+    var addCrew by remember { mutableStateOf(false) }
+    var camFile by remember { mutableStateOf<File?>(null) }
+    val cam = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = camFile
+        if (ok && f != null) photos.add(f)
+    }
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val txt = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!txt.isNullOrBlank()) notes = if (notes.isBlank()) txt else "$notes $txt"
+    }
     val t = sel?.second
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("1. Ποια εργασία;", fontWeight = FontWeight.Bold)
-        Box {
-            OutlinedButton(onClick = { open = true }, Modifier.fillMaxWidth()) {
-                Text(sel?.let { "${statusIcon(it.second.status)} ${it.first.name} · ${it.second.name}" } ?: "— διάλεξε —",
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+    fun save(mergeInto: LogLine?) {
+        val tt = t ?: return
+        val mstr = (machines + machineTxt.split(',').map { it.trim() }.filter { it.isNotBlank() }).distinct().joinToString(", ")
+        val q_ = qty.toDoubleOrNull() ?: 0.0
+        val pc = if (usePct) pct.toInt() else null
+        if (mergeInto != null) vm.logMerge(mergeInto.id, tt, q_, pc, lines.toList(), mstr, notes.trim(), finished)
+        else vm.log(tt, q_, pc, lines.toList(), mstr, notes.trim(), finished)
+        photos.forEach { vm.addPhoto(tt, it, notes.trim().take(60)) }
+        done()
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        StepBar(step)
+        when (step) {
+            // ── 1. ΤΙ ΔΟΥΛΕΨΑΜΕ
+            1 -> {
+                Text("Τι δουλέψατε σήμερα;", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp))
+                OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 14.dp), singleLine = true,
+                    label = { Text("🔍 Αναζήτηση (π.χ. εκσκαφή, ζυγός 3)") })
+                val f = fold(q.trim())
+                val rows = all.filter { f.isBlank() || fold("${it.first.name} ${it.second.name}").contains(f) }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(rows, key = { it.second.id }) { (u, tk) ->
+                        val today = p.todayLog.filter { !it.auto && it.taskId == tk.id }
+                        Card(Modifier.fillMaxWidth().clickable {
+                            sel = u to tk; pct = tk.progress.toFloat(); step = 2
+                            if (lines.isEmpty()) lines.addAll(p.lastCrew)
+                        }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.width(6.dp).height(44.dp).background(statusColor(tk.status), RoundedCornerShape(3.dp)))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("${statusIcon(tk.status)} ${tk.name}", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    Text(u.name, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                    if (today.isNotEmpty()) Text("📓 γράφτηκε ήδη σήμερα" +
+                                        (today.first().by.takeIf { it.isNotBlank() }?.let { " από $it" } ?: ""), fontSize = 12.sp, color = Orange)
+                                }
+                                Text("›", fontSize = 28.sp, color = Grey)
+                            }
+                        }
+                    }
+                }
             }
-            DropdownMenu(open, { open = false }) {
-                all.forEach { pr ->
-                    DropdownMenuItem(text = { Text("${statusIcon(pr.second.status)} ${pr.first.name} · ${pr.second.name}") },
-                        onClick = { sel = pr; open = false; pct = pr.second.progress.toFloat() })
+            // ── 2. ΠΟΙΟΙ & ΠΟΣΟΙ
+            2 -> Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (t != null) Text("${statusIcon(t.status)} ${sel?.first?.name} · ${t.name}", fontWeight = FontWeight.Bold,
+                    color = Navy, modifier = Modifier.clickable { step = 1 })
+                Text("Ποιοι δούλεψαν;", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (p.lastCrew.isNotEmpty()) OutlinedButton(onClick = { lines.clear(); lines.addAll(p.lastCrew) }, Modifier.weight(1f)) {
+                        Text("↺ Όπως την τελευταία φορά", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Button(onClick = { addCrew = true }, Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
+                        Text("➕ Συνεργείο", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (lines.isEmpty()) Text("Κανείς ακόμα – πάτα «➕ Συνεργείο».", color = Grey)
+                lines.forEachIndexed { i, ln ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(ln.trade.ifBlank { "Άτομα" }, fontWeight = FontWeight.Bold)
+                                if (ln.sub.isNotBlank()) Text(ln.sub, fontSize = 12.sp, color = Grey)
+                            }
+                            OutlinedButton(onClick = { if (ln.n > 1) lines[i] = ln.copy(n = ln.n - 1) else lines.removeAt(i) },
+                                contentPadding = PaddingValues(0.dp), modifier = Modifier.size(44.dp)) { Text("−", fontSize = 22.sp) }
+                            Text("${ln.n}", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(44.dp), textAlign = TextAlign.Center)
+                            OutlinedButton(onClick = { lines[i] = ln.copy(n = ln.n + 1) },
+                                contentPadding = PaddingValues(0.dp), modifier = Modifier.size(44.dp)) { Text("+", fontSize = 22.sp) }
+                        }
+                    }
+                }
+                if (lines.isNotEmpty()) Text("Σύνολο: ${lines.sumOf { it.n }} άτομα", fontWeight = FontWeight.Bold, color = Navy)
+                HorizontalDivider()
+                Text("🚜 Μηχανήματα", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                if (p.machines.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(p.machines) { m ->
+                        FilterChip(selected = m in machines, onClick = { if (m in machines) machines.remove(m) else machines.add(m) },
+                            label = { Text(m) })
+                    }
+                }
+                OutlinedTextField(machineTxt, { machineTxt = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Άλλο μηχάνημα (π.χ. 2 JCB, φορτηγό)") })
+                if (t != null && t.qtyTotal > 0) {
+                    HorizontalDivider()
+                    Text("📏 Πόση ποσότητα σήμερα; (${fmtQ(t.qtyDone)} / ${fmtQ(t.qtyTotal)} ${t.uom})", fontWeight = FontWeight.Bold)
+                    OutlinedTextField(qty, { qty = it.replace(',', '.') }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Ποσότητα (${t.uom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                } else if (t != null && t.status != "done") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(usePct, { usePct = it }); Spacer(Modifier.width(8.dp)); Text("Ενημέρωση % προόδου")
+                    }
+                    if (usePct) {
+                        Text("${pct.toInt()}%", fontWeight = FontWeight.Bold)
+                        Slider(pct, { pct = it }, valueRange = 0f..99f)
+                    }
+                }
+            }
+            // ── 3. ΦΩΤΟ & ΑΠΟΘΗΚΕΥΣΗ
+            else -> Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Κάτι ακόμα;", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), minLines = 3,
+                    label = { Text("Σημειώσεις (τι ακριβώς έγινε)") })
+                BigButton("🎤 Πες το με φωνή", Navy, Modifier.fillMaxWidth()) {
+                    val i = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "el-GR")
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Πες τι έγινε…")
+                    try { speech.launch(i) } catch (e: Exception) {
+                        android.widget.Toast.makeText(ctx, "Η φωνητική υπαγόρευση δεν υπάρχει στο κινητό", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+                BigButton("📷 Φωτογραφία" + if (photos.isNotEmpty()) " (${photos.size})" else "", Grey, Modifier.fillMaxWidth()) {
+                    val (f, uri) = vm.cameraFile(); camFile = f; cam.launch(uri)
+                }
+                if (t != null && t.status != "done") Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(finished, { finished = it }); Spacer(Modifier.width(8.dp)); Text("✔ Η εργασία τελείωσε σήμερα", fontWeight = FontWeight.Bold)
+                }
+                if (finished && t != null && t.checklist.any { !it.done }) GuideCard("📋 Για να κλείσει, τσεκάρετε πρώτα τη λίστα ελέγχου στην εργασία.")
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Yellow)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Θα γραφτεί:", fontWeight = FontWeight.Bold, color = Color(0xFF3D3D3D))
+                        Text("${sel?.first?.name ?: ""} · ${t?.name ?: ""}", color = Color(0xFF3D3D3D))
+                        Text("👷 " + (lines.joinToString(", ") { "${it.n} ${it.trade.ifBlank { "άτομα" }}" }.ifBlank { "—" }), color = Color(0xFF3D3D3D))
+                        val ms = (machines + machineTxt.split(',').map { it.trim() }.filter { it.isNotBlank() }).distinct()
+                        if (ms.isNotEmpty()) Text("🚜 " + ms.joinToString(", "), color = Color(0xFF3D3D3D))
+                        if ((qty.toDoubleOrNull() ?: 0.0) > 0) Text("📏 $qty ${t?.uom ?: ""}", color = Color(0xFF3D3D3D))
+                    }
                 }
             }
         }
-        if (t != null && t.qtyTotal > 0) {
-            Text("2. Πόση ποσότητα σήμερα; (${fmtQ(t.qtyDone)} / ${fmtQ(t.qtyTotal)} ${t.uom})", fontWeight = FontWeight.Bold)
-            OutlinedTextField(qty, { qty = it.replace(',', '.') }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Ποσότητα (${t.uom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-            val left = t.qtyTotal - t.qtyDone
-            if (left > 0) TextButton(onClick = { qty = fmtQ(left) }) { Text("= όλο το υπόλοιπο (${fmtQ(left)} ${t.uom})") }
-        } else if (t != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(usePct, { usePct = it }); Spacer(Modifier.width(8.dp)); Text("2. Ενημέρωση % προόδου")
-            }
-            if (usePct) {
-                Text("${pct.toInt()}%", fontWeight = FontWeight.Bold)
-                Slider(pct, { pct = it }, valueRange = 0f..99f)
-            }
-        }
-        Text("3. Ποιοι δούλεψαν;", fontWeight = FontWeight.Bold)
-        OutlinedTextField(crew, { crew = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Συνεργείο") })
-        if (p.crews.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(p.crews) { c -> OutlinedButton(onClick = { crew = c }) { Text(c, maxLines = 1) } }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Άτομα:", Modifier.weight(1f))
-            OutlinedButton(onClick = { if (workers > 0) workers-- }) { Text("−", fontSize = 20.sp) }
-            Text("  $workers  ", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            OutlinedButton(onClick = { workers++ }) { Text("+", fontSize = 20.sp) }
-        }
-        OutlinedTextField(machines, { machines = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Μηχανήματα") })
-        if (p.machines.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(p.machines) { m ->
-                OutlinedButton(onClick = { machines = if (machines.isBlank()) m else "$machines, $m" }) { Text(m, maxLines = 1) }
+        // ── κουμπιά κάτω
+        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (step > 1) OutlinedButton(onClick = { step-- }, Modifier.weight(1f).heightIn(min = 58.dp)) { Text("◀ Πίσω", fontSize = 16.sp) }
+            when (step) {
+                1 -> {}
+                2 -> BigButton("Επόμενο ▶", Blue, Modifier.weight(2f), enabled = t != null) { step = 3 }
+                else -> {
+                    val blocked = finished && t != null && t.checklist.any { !it.done }
+                    BigButton("💾 Αποθήκευση", Green, Modifier.weight(2f), enabled = t != null && !blocked) {
+                        val same = p.todayLog.firstOrNull { !it.auto && it.taskId == t?.id }
+                        if (same != null) dup = same else save(null)
+                    }
+                }
             }
         }
-        OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Σημειώσεις (🎤 υπαγόρευση από το πληκτρολόγιο)") },
-            minLines = 2)
-        if (t != null && t.status != "done") Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(finished, { finished = it }); Spacer(Modifier.width(8.dp)); Text("✔ Η εργασία τελείωσε σήμερα")
-        }
-        val needChecks = finished && t != null && t.checklist.any { !it.done }
-        if (needChecks) GuideCard("📋 Για να κλείσει, τσεκάρετε πρώτα τη λίστα ελέγχου στην εργασία.")
-        BigButton("💾 Αποθήκευση", Green, Modifier.fillMaxWidth(), enabled = t != null && !needChecks) {
-            if (t == null) return@BigButton
-            vm.log(t, qty.toDoubleOrNull() ?: 0.0, if (usePct) pct.toInt() else null, crew.trim(), workers,
-                machines.trim(), notes.trim(), finished)
-            done()
-        }
-        Spacer(Modifier.height(30.dp))
     }
+
+    if (addCrew) CrewDialog(p, onAdd = { ln ->
+        val i = lines.indexOfFirst { it.sub == ln.sub && it.trade == ln.trade }
+        if (i >= 0) lines[i] = lines[i].copy(n = lines[i].n + ln.n) else lines.add(ln)
+        addCrew = false
+    }, onDismiss = { addCrew = false })
+
+    dup?.let { d ->
+        AlertDialog(
+            onDismissRequest = { dup = null },
+            title = { Text("📓 Υπάρχει ήδη εγγραφή!") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Για «${d.task}» σήμερα" + (if (d.by.isNotBlank()) " από ${d.by}" else "") + ":", fontWeight = FontWeight.Bold)
+                    if (d.crew.isNotBlank()) Text("👷 ${d.crew}")
+                    if (d.machines.isNotBlank()) Text("🚜 ${d.machines}")
+                    if (d.qty > 0) Text("📏 ${fmtQ(d.qty)}")
+                    if (d.notes.isNotBlank()) Text("📝 ${d.notes}")
+                    Text("Είσαι σίγουρος ότι θέλεις να γράψεις ξανά; Καλύτερα «Συμπλήρωση» για να μη διπλομετρηθούν άτομα.")
+                }
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    Button(onClick = { dup = null; save(d) }, colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+                        Text("➕ Συμπλήρωση της υπάρχουσας")
+                    }
+                    TextButton(onClick = { dup = null; save(null) }) { Text("📓 Νέα, ξεχωριστή εγγραφή") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { dup = null }) { Text("Άκυρο") } },
+        )
+    }
+}
+
+@Composable
+fun CrewDialog(p: ProjectV, onAdd: (CrewLine) -> Unit, onDismiss: () -> Unit) {
+    var sub by remember { mutableStateOf(p.subs.firstOrNull()?.name ?: "") }
+    var trade by remember { mutableStateOf("") }
+    var n by remember { mutableIntStateOf(1) }
+    val trades = (p.subs.firstOrNull { it.name == sub }?.trades.orEmpty() + p.trades).distinct()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("➕ Συνεργείο") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Εργολάβος", fontWeight = FontWeight.Bold)
+                if (p.subs.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(p.subs) { s -> FilterChip(selected = sub == s.name, onClick = { sub = s.name; trade = "" }, label = { Text(s.name) }) }
+                }
+                OutlinedTextField(sub, { sub = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Εργολάβος") })
+                Text("Ειδικότητα", fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(trades) { tr -> FilterChip(selected = trade == tr, onClick = { trade = tr }, label = { Text(tr) }) }
+                }
+                OutlinedTextField(trade, { trade = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Ειδικότητα") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Άτομα:", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    OutlinedButton(onClick = { if (n > 1) n-- }) { Text("−", fontSize = 20.sp) }
+                    Text("  $n  ", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    OutlinedButton(onClick = { n++ }) { Text("+", fontSize = 20.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onAdd(CrewLine(sub.trim(), trade.trim(), n)) }, enabled = sub.isNotBlank() || trade.isNotBlank()) {
+                Text("✔ Προσθήκη")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Άκυρο") } },
+    )
 }
 
 // ════════════════════════════ ΕΠΙΛΟΓΗ ΠΟΛΛΩΝ ════════════════════════════
@@ -810,7 +1043,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(rem, { rem = it; vm.prefs.reminders = it }); Spacer(Modifier.width(8.dp))
-                    Text("🔔 Υπενθύμιση στις 17:00 αν δεν γράφτηκε τίποτα")
+                    Text("🔔 Υπενθύμιση στις 16:00 αν δεν γράφτηκε τίποτα")
                 }
             }
         }

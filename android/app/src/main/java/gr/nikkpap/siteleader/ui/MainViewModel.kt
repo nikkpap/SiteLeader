@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import gr.nikkpap.siteleader.data.Api
+import gr.nikkpap.siteleader.data.CrewLine
+import gr.nikkpap.siteleader.data.LockV
 import gr.nikkpap.siteleader.data.Discovery
 import gr.nikkpap.siteleader.data.HttpError
 import gr.nikkpap.siteleader.data.Outbox
@@ -54,6 +56,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val flushLock = Mutex()
     private var poller: Job? = null
 
+    // ── ✍ ένας-ένας στο ημερολόγιο ──
+    /** null = μπορείς να γράψεις · αλλιώς ποιος γράφει τώρα */
+    var diaryBusy by mutableStateOf<LockV?>(null); private set
+    var diaryChecking by mutableStateOf(false); private set
+    private var diaryJob: Job? = null
+
     data class UiMsg(val text: String, val undo: List<JSONObject>? = null, val id: Long = System.nanoTime())
 
     val project: ProjectV? get() = view?.project
@@ -73,7 +81,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         poller = viewModelScope.launch {
             while (isActive) {
                 refresh()
-                delay(30_000)
+                delay(15_000)
             }
         }
     }
@@ -135,6 +143,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun setOp(t: TaskV) = op("set").put("task", t.id).put("start", t.start).put("end", t.end)
         .put("progress", t.progress)
 
+    private fun lockName() = deviceName()
+
+    /** Μπαίνεις στο ημερολόγιο: κλείδωμα στον server (ανανεώνεται κάθε 60″, λήγει μόνο του σε 3′). */
+    fun diaryEnter() {
+        diaryJob?.cancel()
+        diaryJob = viewModelScope.launch {
+            while (isActive) {
+                val pid = project?.id ?: prefs.projectId
+                diaryChecking = diaryBusy == null && !diaryHeld
+                val r = withContext(Dispatchers.IO) {
+                    runCatching { api().lock(pid, if (diaryHeld) "renew" else "acquire", lockName()) }.getOrNull()
+                }
+                diaryChecking = false
+                if (r == null) {                       // χωρίς σύνδεση: γράφεις, στέλνεται αργότερα
+                    diaryBusy = null
+                } else if (r.optBoolean("ok", true)) {
+                    diaryHeld = true; diaryBusy = null
+                } else {
+                    diaryHeld = false
+                    val o = r.optJSONObject("lock")
+                    diaryBusy = LockV(o?.optString("by") ?: "", o?.optString("name") ?: "κάποιος",
+                        o?.optInt("since") ?: 0, false)
+                }
+                delay(if (diaryBusy != null) 8_000 else 60_000)
+            }
+        }
+    }
+
+    private var diaryHeld = false
+
+    fun diaryExit() {
+        diaryJob?.cancel(); diaryJob = null
+        diaryBusy = null
+        if (diaryHeld) {
+            diaryHeld = false
+            val pid = project?.id ?: prefs.projectId
+            viewModelScope.launch(Dispatchers.IO) { runCatching { api().lock(pid, "release", lockName()) } }
+        }
+    }
+
     fun start(t: TaskV, force: Boolean = true) =
         send(listOf(op("start").put("task", t.id).put("force", force)), "▶ Ξεκίνησε: ${t.name}", listOf(setOp(t)))
 
@@ -175,15 +223,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startMany(ts: List<TaskV>) = send(ts.map { op("start").put("task", it.id).put("force", true) },
         "▶ Ξεκίνησαν ${ts.size} εργασίες", ts.map { setOp(it) })
 
-    fun log(task: TaskV, qty: Double, pct: Int?, crew: String, workers: Int, machines: String, notes: String, done: Boolean) {
+    private fun crewJson(lines: List<CrewLine>): org.json.JSONArray {
+        val a = org.json.JSONArray()
+        lines.filter { it.n > 0 }.forEach {
+            a.put(JSONObject().put("sub", it.sub).put("trade", it.trade).put("n", it.n).put("hours", 0))
+        }
+        return a
+    }
+
+    fun log(task: TaskV, qty: Double, pct: Int?, lines: List<CrewLine>, machines: String, notes: String, done: Boolean) {
         val id = UUID.randomUUID().toString().take(12)
         val e = JSONObject().put("id", id).put("date", LocalDate.now().toString()).put("task", task.id)
-            .put("qty", qty).put("pct", pct ?: -1).put("crew", crew).put("workers", workers)
+            .put("qty", qty).put("pct", pct ?: -1).put("crew", lines.firstOrNull()?.sub ?: "")
+            .put("workers", lines.sumOf { it.n }).put("crew_lines", crewJson(lines))
             .put("machines", machines).put("notes", notes)
         val ops = listOf(op("log_add").put("task", task.id).put("entry", e).put("done", done))
         val undo = mutableListOf(op("log_del").put("id", id))
         if (done || task.status == "todo") undo.add(setOp(task))
         send(ops, "📓 Γράφτηκε στο ημερολόγιο", undo)
+    }
+
+    /** ➕ Συμπλήρωση υπάρχουσας εγγραφής της ημέρας (αντί για δεύτερη ίδια). */
+    fun logMerge(entryId: String, task: TaskV, qty: Double, pct: Int?, lines: List<CrewLine>, machines: String,
+                 notes: String, done: Boolean) {
+        val ops = mutableListOf(op("log_edit").put("entry_id", entryId).put("add_qty", qty).put("pct", pct ?: -1)
+            .put("crew_lines", crewJson(lines)).put("machines", machines).put("notes", notes))
+        if (done && task.status != "done") ops.add(op("finish").put("task", task.id))
+        send(ops, "📓 Η εγγραφή συμπληρώθηκε", if (done) listOf(setOp(task)) else null)
     }
 
     fun stop(reason: String) {

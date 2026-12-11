@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.22.1"
+APP_VERSION = "1.23.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2061,6 +2061,40 @@ def apply_op(data, op, who=""):
         if not p:
             return False, "Το έργο δεν βρέθηκε"
         return op_next(p, op.get("unit"), date, force, who)
+    if typ == "log_edit":          # «συμπλήρωση» υπάρχουσας εγγραφής (π.χ. από δεύτερο κινητό)
+        for p in data.get("projects", []):
+            for e in p.get("log", []):
+                if e.get("id") == (op.get("entry_id") or op.get("id")):
+                    if op.get("add_qty"):
+                        e["qty"] = float(e.get("qty") or 0) + float(op["add_qty"])
+                    if (op.get("notes") or "").strip():
+                        e["notes"] = " · ".join(x for x in ((e.get("notes") or "").strip(), op["notes"].strip()) if x)
+                    if op.get("crew_lines"):
+                        cur = [dict(y) for y in crew_lines(e)]
+                        for y in op["crew_lines"]:
+                            hit = next((z for z in cur if (z.get("sub") or "") == (y.get("sub") or "")
+                                        and (z.get("trade") or "") == (y.get("trade") or "")), None)
+                            if hit:
+                                hit["n"] = max(int(hit.get("n") or 0), int(y.get("n") or 0))
+                            else:
+                                cur.append(dict(y))
+                        e["crew_lines"] = cur
+                        e["workers"] = sum(int(z.get("n") or 0) for z in cur)
+                    if (op.get("machines") or "").strip():
+                        have = [m.strip() for m in (e.get("machines") or "").split(",") if m.strip()]
+                        for m in op["machines"].split(","):
+                            if m.strip() and m.strip().lower() not in [h.lower() for h in have]:
+                                have.append(m.strip())
+                        e["machines"] = ", ".join(have)
+                    if op.get("pct") not in (None, "", -1):
+                        e["pct"] = op["pct"]
+                        _p, t = find_task(data, e.get("task"))
+                        if t:
+                            t["progress"] = max(int(t.get("progress", 0) or 0), int(op["pct"]))
+                    if who:
+                        e["by"] = ", ".join(x for x in dict.fromkeys([e.get("by", ""), who]) if x)
+                    return True, "📓 Η εγγραφή συμπληρώθηκε"
+        return False, "Η εγγραφή δεν βρέθηκε (ίσως διαγράφηκε)"
     if typ == "log_del":
         for p in data.get("projects", []):
             for e in list(p.get("log", [])):
@@ -2081,6 +2115,140 @@ def apply_op(data, op, who=""):
             p["stop_days"] = [s for s in p.get("stop_days", []) if s.get("date") != date]
         return True, "Αφαιρέθηκε"
     return False, f"Άγνωστη ενέργεια: {typ}"
+
+
+# ── 🦺 H&S: κατάσταση εγγράφων (χωρίς γραφικά – τη χρησιμοποιεί και ο server)
+HS_KINDS = {"sub": "🏢 Υπεργολάβος", "person": "👷 Άτομο", "machine": "🚜 Μηχάνημα"}
+HS_DEFAULT_TPL = {   # σύμφωνα με το ΣΑΥ του έργου (λίστα απαιτούμενων εγγράφων υπεργολάβου)
+    "sub": [
+        {"name": "1. Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", "exp": True,
+         "hint": "Για το συγκεκριμένο έργο, Α΄ κατηγορία επικινδυνότητας, τηλέφωνο και email. Μηχανικός αντίστοιχης "
+                 "ειδικότητας με τις εργασίες – όχι ο ίδιος ο εργοδότης."},
+        {"name": "2. Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας", "exp": False},
+        {"name": "3. Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)", "exp": False,
+         "hint": "Αποδεικνύει ότι εργάζονται στην επιχείρηση ή συνεργάζονται με αυτή."},
+        {"name": "6. Πιστοποιητικά και έγγραφα εξοπλισμού", "exp": False,
+         "hint": "π.χ. CE, έγγραφα ικριωμάτων, φορητών κλιμάκων, ανυψωτικού εξοπλισμού."},
+        {"name": "7. Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)", "exp": False,
+         "hint": "Για τις εργασίες που θα εκτελέσει ο υπεργολάβος."},
+        {"name": "9. Βιβλίο ατυχημάτων (αθεώρητο)", "exp": False},
+        {"name": "11. Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)", "exp": False,
+         "hint": "Άτομο από το προσωπικό του υπεργολάβου που συνεργάζεται με τον Τεχνικό Ασφαλείας του εργοταξίου "
+                 "και μεριμνά για την υλοποίηση των υποδείξεων."},
+        {"name": "12. Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)", "exp": False,
+         "hint": "Από τον νόμιμο εκπρόσωπο της εταιρείας, αφού διαβαστεί και γίνει αποδεκτό το ΣΑΥ του έργου."},
+        {"name": "14. Λίστα προσωπικού", "exp": False}],
+    "person": [
+        {"name": "4. Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", "exp": True,
+         "hint": "Αν το απαιτεί η εργασία τους (άδειες ηλεκτρολόγων κ.λπ.)."},
+        {"name": "8. Χρεωστικό έντυπο Μ.Α.Π.", "exp": False},
+        {"name": "13. Ιατρική βεβαίωση", "exp": True,
+         "hint": "Ότι είναι υγιής, μπορεί να εργαστεί και δεν φέρει καρδιακό βηματοδότη."}],
+    "machine": [
+        {"name": "5. Άδεια μηχανήματος", "exp": False},
+        {"name": "5. Ασφάλεια μηχανήματος", "exp": True},
+        {"name": "5. Τέλη χρήσης", "exp": True},
+        {"name": "5. Συντήρηση", "exp": False},
+        {"name": "5. Πιστοποιητικό ανυψωτικής ικανότητας", "exp": True},
+        {"name": "10. Φάρος", "exp": False},
+        {"name": "10. Ήχος οπισθοπορείας", "exp": False},
+        {"name": "10. Φαρμακείο", "exp": False},
+        {"name": "10. Τρίγωνο", "exp": False},
+        {"name": "10. Spill kit", "exp": False}],
+}
+HS_ST = {"ok": ("✔", "Εντάξει", "#27ae60"), "warn": ("⚠", "Λήγει σύντομα", "#e67e22"),
+         "exp": ("⛔", "Έληξε", "#c0392b"), "miss": ("✖", "Λείπει", "#c0392b"), "na": ("➖", "Δεν απαιτείται", "#7f8c8d")}
+HS_RANK = {"exp": 4, "miss": 3, "warn": 2, "ok": 1, "na": 0}
+
+
+_HS_OLD_DEFAULT = {"Σύμβαση υπεργολαβίας", "Ταυτότητα / διαβατήριο", "Άδεια κυκλοφορίας / πινακίδα ΜΕ"}
+
+
+def _hs_is_old(tpl):
+    """Το παλιό προεπιλεγμένο πρότυπο της v1.22.0 → αντικαθίσταται από το πρότυπο του ΣΑΥ."""
+    names = {r.get("name") for k in ("sub", "person", "machine") for r in (tpl or {}).get(k, [])}
+    return bool(tpl) and _HS_OLD_DEFAULT <= names
+
+
+def hs_root(p, store=None):
+    hs = p.setdefault("hs", {})
+    hs.setdefault("items", [])
+    if store is not None and _hs_is_old(store.data.get("hs_tpl")):
+        store.data.pop("hs_tpl", None)
+    if _hs_is_old(hs.get("tpl")):
+        hs.pop("tpl", None)
+    if not hs.get("tpl"):
+        base = (store.data.get("hs_tpl") if store is not None else None) or HS_DEFAULT_TPL
+        hs["tpl"] = copy.deepcopy(base)
+    hs.setdefault("warn", 10)
+    return hs
+
+
+def hs_reqs(hs, it):
+    return list(hs["tpl"].get(it["kind"], [])) + list(it.get("extra_reqs", []))
+
+
+def hs_doc_status(req, doc, warn, today=None):
+    """→ (κωδικός, ημέρες ως τη λήξη ή None)"""
+    today = today or dt.date.today()
+    doc = doc or {}
+    if doc.get("na"):
+        return "na", None
+    has = bool(doc.get("files")) or bool(doc.get("ok"))
+    exp = parse_date(doc.get("expiry"))
+    if req.get("exp") and exp:
+        days = (exp - today).days
+        if days < 0:
+            return "exp", days
+        if days <= warn:
+            return "warn", days
+        return ("ok" if has or exp else "miss"), days
+    if req.get("exp") and has:
+        return "warn", None          # υπάρχει αρχείο αλλά λείπει η ημερομηνία λήξης
+    return ("ok" if has else "miss"), None
+
+
+def hs_item_status(hs, it, today=None):
+    warn = int(hs.get("warn", 10))
+    worst, nxt, n_bad = "ok", None, 0
+    for r in hs_reqs(hs, it):
+        st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn, today)
+        if HS_RANK[st] > HS_RANK[worst]:
+            worst = st
+        if st in ("exp", "miss", "warn"):
+            n_bad += 1
+        if days is not None and (nxt is None or days < nxt[0]):
+            nxt = (days, r["name"])
+    return worst, nxt, n_bad
+
+
+def hs_alerts(p, today=None):
+    """Λήξεις σε ≤ N ημέρες ή ληγμένα: [(ημέρες, όνομα, απαίτηση, id)] ταξινομημένα."""
+    hs = p.get("hs") or {}
+    if not hs.get("items"):
+        return []
+    warn = int(hs.get("warn", 10))
+    out = []
+    tpl = hs.get("tpl") or HS_DEFAULT_TPL
+    for it in hs["items"]:
+        if it.get("inactive"):
+            continue
+        for r in list(tpl.get(it["kind"], [])) + list(it.get("extra_reqs", [])):
+            st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn, today)
+            if st in ("exp", "warn") and days is not None:
+                out.append((days, it["name"], r["name"], it["id"]))
+    return sorted(out)
+
+
+def hs_days_text(days):
+    if days is None:
+        return ""
+    if days < 0:
+        return f"έληξε πριν {-days} ημ."
+    if days == 0:
+        return "λήγει σήμερα"
+    return f"σε {days} ημ."
+
 
 
 def build_view(data, pid=None):
@@ -2129,9 +2297,23 @@ def build_view(data, pid=None):
             if m and m not in machines:
                 machines.append(m)
     today_log = [{"id": e["id"], "task": c.by_id[e["task"]]["name"] if e.get("task") in c.by_id else "",
+                  "task_id": e.get("task", ""), "part": e.get("part", ""),
                   "unit": c.unit_of(c.by_id[e["task"]]) if e.get("task") in c.by_id else "",
-                  "notes": e.get("notes", ""), "qty": e.get("qty") or 0, "auto": bool(e.get("auto"))}
+                  "notes": e.get("notes", ""), "qty": e.get("qty") or 0, "auto": bool(e.get("auto")),
+                  "by": e.get("by", ""), "crew": crew_text(e), "machines": e.get("machines", ""),
+                  "workers": entry_workers(e)}
                  for e in recent if e.get("date") == td]
+    last_crew = next((crew_lines(e) for e in recent if not e.get("auto") and crew_lines(e)), [])
+    subs = [{"name": x["name"], "trades": [t_.strip() for t_ in (x.get("trades") or "").split(",") if t_.strip()]}
+            for x in p.get("subs", []) if x.get("name")]
+    for e in recent[:300]:
+        for y in crew_lines(e):
+            sn = (y.get("sub") or "").strip()
+            if sn and not any(z["name"] == sn for z in subs):
+                subs.append({"name": sn, "trades": []})
+            hit = next((z for z in subs if z["name"] == sn), None)
+            if hit is not None and y.get("trade") and y["trade"] not in hit["trades"]:
+                hit["trades"].append(y["trade"])
     out["project"] = {
         "id": p["id"], "name": p["name"], "location": p.get("location", ""),
         "pct": round(c.overall(p["tasks"]), 1), "counts": k, "total": len(p["tasks"]),
@@ -2139,7 +2321,11 @@ def build_view(data, pid=None):
                       "delay": sc["delay"], "spi": round(sc["spi"], 2) if sc["spi"] else None} if sc else None),
         "stop_today": any(s.get("date") == td for s in p.get("stop_days", [])),
         "weather_today": p.get("weather", {}).get(td),
-        "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:12],
+        "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20],
+        "subs": subs[:40], "trades": list(dict.fromkeys(TRADES + [y.get("trade") for e in recent[:300]
+                                                                  for y in crew_lines(e) if y.get("trade")])),
+        "last_crew": last_crew, "work_hours": work_hours(p, dt.date.today()),
+        "hs_alerts": [{"days": d_, "name": n_, "req": r_} for d_, n_, r_, _i in hs_alerts(p)[:12]],
     }
     return out
 
@@ -2198,6 +2384,7 @@ class SiteServer:
         self.pin = pin or ""
         self.lock = threading.RLock()
         self.run = run or self._run_locked
+        self.diary = {}               # κλείδωμα ημερολογίου ανά έργο: {pid: {"by", "name", "since", "until"}}
         self.on_change = on_change
         self.rev = 0
         self.ops_done = []
@@ -2255,6 +2442,36 @@ class SiteServer:
                 self.changed()
             return {"ok": True, "rev": self.rev, "results": res}
         return self.run(fn, True)
+
+    DIARY_LEASE = 180               # δευτερόλεπτα: αν κλείσει το κινητό, ξεκλειδώνει μόνο του
+
+    def lock_info(self, pid, who=""):
+        lk = self.diary.get(pid or "")
+        if not lk or lk["until"] < time.time():
+            return None
+        return {"by": lk["by"], "name": lk["name"], "since": int(time.time() - lk["since"]),
+                "mine": bool(who) and lk["by"] == who}
+
+    def diary_lock(self, pid, action, who, name=""):
+        """acquire / renew / release → {"ok", "lock"}: ένας-ένας γράφει στο ημερολόγιο."""
+        with self.lock:
+            now = time.time()
+            if not pid:
+                p0 = (self.store.data.get("projects") or [{}])[0]
+                pid = p0.get("id", "")
+            lk = self.diary.get(pid)
+            if lk and lk["until"] < now:
+                lk = None
+                self.diary.pop(pid, None)
+            if action == "release":
+                if lk and lk["by"] == who:
+                    self.diary.pop(pid, None)
+                return {"ok": True, "lock": None}
+            if lk and lk["by"] != who:
+                return {"ok": False, "lock": self.lock_info(pid, who)}
+            self.diary[pid] = {"by": who, "name": name or (lk or {}).get("name") or who,
+                               "since": (lk or {}).get("since", now), "until": now + self.DIARY_LEASE}
+            return {"ok": True, "lock": self.lock_info(pid, who)}
 
     def do_photo(self, pid, tid, body, caption, date):
         def fn():
@@ -2352,8 +2569,14 @@ class SiteServer:
                 if path == "/api/data":
                     return self._send(200, srv.run(lambda: {"ok": True, "rev": srv.rev, "data": srv.store.data}))
                 if path == "/api/view":
-                    return self._send(200, srv.run(lambda: dict(build_view(srv.store.data, q.get("project")),
-                                                                rev=srv.rev)))
+                    who = self.headers.get("X-Device") or self.client_address[0]
+
+                    def mk():
+                        v = dict(build_view(srv.store.data, q.get("project")), rev=srv.rev)
+                        if v.get("project"):
+                            v["project"]["lock"] = srv.lock_info(v["project"]["id"], who)
+                        return v
+                    return self._send(200, srv.run(mk))
                 if path == "/api/photos":
                     base = os.path.join(srv.store.dir, "photos")
                     files = []
@@ -2389,6 +2612,10 @@ class SiteServer:
                     if path == "/api/ops":
                         j = self._json() or {}
                         return self._send(200, srv.do_ops(j.get("ops", []), who))
+                    if path == "/api/lock":
+                        j = self._json() or {}
+                        return self._send(200, srv.diary_lock(j.get("project", ""), j.get("action", "acquire"), who,
+                                                              j.get("name", "")))
                     if path == "/api/photo":
                         body = self._body()
                         if not body:
@@ -13112,137 +13339,6 @@ class SiteDiaryImportDialog(QDialog):
 #  🦺 H&S – Υγεία & Ασφάλεια: φάκελος ανά υπεργολάβο, άτομο και μηχάνημα με τα προαπαιτούμενα
 #  (από δικό σου πρότυπο), αρχεία PDF/φωτογραφίες, ημερομηνίες λήξης και ειδοποίηση πριν λήξουν.
 # ════════════════════════════════════════════════════════════════════
-HS_KINDS = {"sub": "🏢 Υπεργολάβος", "person": "👷 Άτομο", "machine": "🚜 Μηχάνημα"}
-HS_DEFAULT_TPL = {   # σύμφωνα με το ΣΑΥ του έργου (λίστα απαιτούμενων εγγράφων υπεργολάβου)
-    "sub": [
-        {"name": "1. Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", "exp": True,
-         "hint": "Για το συγκεκριμένο έργο, Α΄ κατηγορία επικινδυνότητας, τηλέφωνο και email. Μηχανικός αντίστοιχης "
-                 "ειδικότητας με τις εργασίες – όχι ο ίδιος ο εργοδότης."},
-        {"name": "2. Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας", "exp": False},
-        {"name": "3. Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)", "exp": False,
-         "hint": "Αποδεικνύει ότι εργάζονται στην επιχείρηση ή συνεργάζονται με αυτή."},
-        {"name": "6. Πιστοποιητικά και έγγραφα εξοπλισμού", "exp": False,
-         "hint": "π.χ. CE, έγγραφα ικριωμάτων, φορητών κλιμάκων, ανυψωτικού εξοπλισμού."},
-        {"name": "7. Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)", "exp": False,
-         "hint": "Για τις εργασίες που θα εκτελέσει ο υπεργολάβος."},
-        {"name": "9. Βιβλίο ατυχημάτων (αθεώρητο)", "exp": False},
-        {"name": "11. Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)", "exp": False,
-         "hint": "Άτομο από το προσωπικό του υπεργολάβου που συνεργάζεται με τον Τεχνικό Ασφαλείας του εργοταξίου "
-                 "και μεριμνά για την υλοποίηση των υποδείξεων."},
-        {"name": "12. Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)", "exp": False,
-         "hint": "Από τον νόμιμο εκπρόσωπο της εταιρείας, αφού διαβαστεί και γίνει αποδεκτό το ΣΑΥ του έργου."},
-        {"name": "14. Λίστα προσωπικού", "exp": False}],
-    "person": [
-        {"name": "4. Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", "exp": True,
-         "hint": "Αν το απαιτεί η εργασία τους (άδειες ηλεκτρολόγων κ.λπ.)."},
-        {"name": "8. Χρεωστικό έντυπο Μ.Α.Π.", "exp": False},
-        {"name": "13. Ιατρική βεβαίωση", "exp": True,
-         "hint": "Ότι είναι υγιής, μπορεί να εργαστεί και δεν φέρει καρδιακό βηματοδότη."}],
-    "machine": [
-        {"name": "5. Άδεια μηχανήματος", "exp": False},
-        {"name": "5. Ασφάλεια μηχανήματος", "exp": True},
-        {"name": "5. Τέλη χρήσης", "exp": True},
-        {"name": "5. Συντήρηση", "exp": False},
-        {"name": "5. Πιστοποιητικό ανυψωτικής ικανότητας", "exp": True},
-        {"name": "10. Φάρος", "exp": False},
-        {"name": "10. Ήχος οπισθοπορείας", "exp": False},
-        {"name": "10. Φαρμακείο", "exp": False},
-        {"name": "10. Τρίγωνο", "exp": False},
-        {"name": "10. Spill kit", "exp": False}],
-}
-HS_ST = {"ok": ("✔", "Εντάξει", "#27ae60"), "warn": ("⚠", "Λήγει σύντομα", "#e67e22"),
-         "exp": ("⛔", "Έληξε", "#c0392b"), "miss": ("✖", "Λείπει", "#c0392b"), "na": ("➖", "Δεν απαιτείται", "#7f8c8d")}
-HS_RANK = {"exp": 4, "miss": 3, "warn": 2, "ok": 1, "na": 0}
-
-
-_HS_OLD_DEFAULT = {"Σύμβαση υπεργολαβίας", "Ταυτότητα / διαβατήριο", "Άδεια κυκλοφορίας / πινακίδα ΜΕ"}
-
-
-def _hs_is_old(tpl):
-    """Το παλιό προεπιλεγμένο πρότυπο της v1.22.0 → αντικαθίσταται από το πρότυπο του ΣΑΥ."""
-    names = {r.get("name") for k in ("sub", "person", "machine") for r in (tpl or {}).get(k, [])}
-    return bool(tpl) and _HS_OLD_DEFAULT <= names
-
-
-def hs_root(p, store=None):
-    hs = p.setdefault("hs", {})
-    hs.setdefault("items", [])
-    if store is not None and _hs_is_old(store.data.get("hs_tpl")):
-        store.data.pop("hs_tpl", None)
-    if _hs_is_old(hs.get("tpl")):
-        hs.pop("tpl", None)
-    if not hs.get("tpl"):
-        base = (store.data.get("hs_tpl") if store is not None else None) or HS_DEFAULT_TPL
-        hs["tpl"] = copy.deepcopy(base)
-    hs.setdefault("warn", 10)
-    return hs
-
-
-def hs_reqs(hs, it):
-    return list(hs["tpl"].get(it["kind"], [])) + list(it.get("extra_reqs", []))
-
-
-def hs_doc_status(req, doc, warn, today=None):
-    """→ (κωδικός, ημέρες ως τη λήξη ή None)"""
-    today = today or dt.date.today()
-    doc = doc or {}
-    if doc.get("na"):
-        return "na", None
-    has = bool(doc.get("files")) or bool(doc.get("ok"))
-    exp = parse_date(doc.get("expiry"))
-    if req.get("exp") and exp:
-        days = (exp - today).days
-        if days < 0:
-            return "exp", days
-        if days <= warn:
-            return "warn", days
-        return ("ok" if has or exp else "miss"), days
-    if req.get("exp") and has:
-        return "warn", None          # υπάρχει αρχείο αλλά λείπει η ημερομηνία λήξης
-    return ("ok" if has else "miss"), None
-
-
-def hs_item_status(hs, it, today=None):
-    warn = int(hs.get("warn", 10))
-    worst, nxt, n_bad = "ok", None, 0
-    for r in hs_reqs(hs, it):
-        st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn, today)
-        if HS_RANK[st] > HS_RANK[worst]:
-            worst = st
-        if st in ("exp", "miss", "warn"):
-            n_bad += 1
-        if days is not None and (nxt is None or days < nxt[0]):
-            nxt = (days, r["name"])
-    return worst, nxt, n_bad
-
-
-def hs_alerts(p, today=None):
-    """Λήξεις σε ≤ N ημέρες ή ληγμένα: [(ημέρες, όνομα, απαίτηση, id)] ταξινομημένα."""
-    hs = p.get("hs") or {}
-    if not hs.get("items"):
-        return []
-    warn = int(hs.get("warn", 10))
-    out = []
-    for it in hs["items"]:
-        if it.get("inactive"):
-            continue
-        for r in list((hs.get("tpl") or {}).get(it["kind"], [])) + list(it.get("extra_reqs", [])):
-            st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn, today)
-            if st in ("exp", "warn") and days is not None:
-                out.append((days, it["name"], r["name"], it["id"]))
-    return sorted(out)
-
-
-def hs_days_text(days):
-    if days is None:
-        return ""
-    if days < 0:
-        return f"έληξε πριν {-days} ημ."
-    if days == 0:
-        return "λήγει σήμερα"
-    return f"σε {days} ημ."
-
-
 class HsItemDialog(QDialog):
     """Στοιχεία υπεργολάβου / ατόμου / μηχανήματος."""
 
@@ -16025,9 +16121,76 @@ class MainWindow(QMainWindow):
         if done:
             t["end"] = d.isoformat()
 
+    # ── ✍ ένας-ένας στο ημερολόγιο (κλείδωμα στον server: κινητά + υπολογιστές)
+    def _diary_lock(self, action):
+        pid = self.project["id"]
+        who, name = f"pc:{self.me}", f"{self.me} (υπολογιστής)"
+        host = getattr(self, "host", None)
+        try:
+            if host is not None:
+                r = host.diary_lock(pid, action, who, name)
+            elif self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url"):
+                r = json.loads(http_call(norm_url(self.cfg["server_url"]) + "/api/lock", "POST",
+                                         {"project": pid, "action": action, "name": name},
+                                         self.cfg.get("server_pin", ""), who, timeout=4).decode("utf-8"))
+            else:
+                return True, None
+        except Exception:
+            return True, None                     # εκτός σύνδεσης: γράφεις κανονικά, συγχρονίζεται μετά
+        return bool(r.get("ok", True)), r.get("lock")
+
+    def _diary_begin(self):
+        ok, lk = self._diary_lock("acquire")
+        if not ok and lk:
+            QMessageBox.information(self, "✍ Ημερολόγιο",
+                                    f"Γράφει τώρα στο ημερολόγιο: {lk.get('name')} (εδώ και {max(1, lk.get('since', 0) // 60)} λεπτά).\n\n"
+                                    "Περιμένετε να τελειώσει – ξεκλειδώνει μόνο του σε 3 λεπτά αν σταματήσει.")
+            return False
+        self._diary_timer = QTimer(self)
+        self._diary_timer.timeout.connect(lambda: self._diary_lock("renew"))
+        self._diary_timer.start(60000)
+        return True
+
+    def _diary_end(self):
+        t_ = getattr(self, "_diary_timer", None)
+        if t_ is not None:
+            t_.stop()
+            self._diary_timer = None
+        self._diary_lock("release")
+
+    def _same_entry(self, e):
+        """Υπάρχει ήδη εγγραφή σήμερα για την ίδια εργασία (και φάση);"""
+        return next((x for x in self.project.get("log", []) if x is not e and not x.get("auto")
+                     and x.get("date") == e.get("date") and x.get("task") == e.get("task")
+                     and (x.get("part") or "") == (e.get("part") or "")), None)
+
+    def _dup_choice(self, e, old):
+        """→ 'merge' | 'new' | None"""
+        t = self.calc.by_id.get(e.get("task")) if self.calc else None
+        mb = QMessageBox(self)
+        mb.setIcon(QMessageBox.Icon.Question)
+        mb.setWindowTitle("📓 Ίδια εργασία")
+        mb.setText(f"Υπάρχει ήδη εγγραφή για «{t['name'] if t else ''}» στις {fmt_date(e.get('date'))}"
+                   + (f" (από {old.get('by')})" if old.get("by") else "") + ":\n\n"
+                   + (crew_text(old) or "—") + (f"\n{old.get('notes')}" if old.get("notes") else "")
+                   + "\n\nΕίσαι σίγουρος; Τι να γίνει;")
+        b_m = mb.addButton("➕ Συμπλήρωση της υπάρχουσας", QMessageBox.ButtonRole.AcceptRole)
+        b_n = mb.addButton("📓 Νέα εγγραφή", QMessageBox.ButtonRole.ActionRole)
+        mb.addButton("Άκυρο", QMessageBox.ButtonRole.RejectRole)
+        mb.exec()
+        return "merge" if mb.clickedButton() is b_m else "new" if mb.clickedButton() is b_n else None
+
     def log_add(self, task_id=None, part_id=None):
         if self._ro():
             return
+        if not self._diary_begin():
+            return
+        try:
+            self._log_add(task_id, part_id)
+        finally:
+            self._diary_end()
+
+    def _log_add(self, task_id=None, part_id=None):
         if not self.project["tasks"]:
             QMessageBox.information(self, "Ημερολόγιο", "Προσθέστε πρώτα εργασίες.")
             return
@@ -16038,6 +16201,19 @@ class MainWindow(QMainWindow):
         d = LogDialog(self, self.project, task_id=tid, part_id=part_id)
         if d.exec():
             e, done = d.result()
+            old = self._same_entry(e)
+            if old is not None:
+                ch = self._dup_choice(e, old)
+                if ch is None:
+                    return
+                if ch == "merge":
+                    apply_op(self.store.data, {"type": "log_edit", "entry_id": old["id"], "add_qty": e.get("qty") or 0,
+                                               "notes": e.get("notes", ""), "crew_lines": crew_lines(e),
+                                               "machines": e.get("machines", ""), "pct": e.get("pct", -1)}, self.me)
+                    self._apply_log(old, done)
+                    self._save()
+                    self.refresh()
+                    return
             self.project["log"].append(e)
             self._apply_log(e, done)
             self._stop_conflict(e)
@@ -16045,6 +16221,14 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def log_copy(self):
+        if self._ro() or not self._diary_begin():
+            return
+        try:
+            self._log_copy()
+        finally:
+            self._diary_end()
+
+    def _log_copy(self):
         """📋 Αντίγραφο εγγραφής: ανοίγει γεμάτη (ίδια εργασία, φάση, προσωπικό, μηχανήματα, σημειώσεις) για αλλαγές."""
         if self._ro():
             return
@@ -16213,6 +16397,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("✏️ Το ημερολόγιο ενημερώθηκε", 4000)
 
     def log_edit(self):
+        if not self.readonly and not self._diary_begin():
+            return
+        try:
+            self._log_edit()
+        finally:
+            if not self.readonly:
+                self._diary_end()
+
+    def _log_edit(self):
         r = orig_row(self.log_tbl, self.log_tbl.currentRow())
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
             return
