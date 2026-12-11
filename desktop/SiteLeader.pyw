@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.21.0"
+APP_VERSION = "1.22.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -8086,9 +8086,9 @@ class TodayPanel(QWidget):
                         "🔄 Ενημέρωση χρονοδιαγράμματος", lambda: w.import_msp(f, True))
         if not p["tasks"]:
             if p.get("_placeholder") or len(p["units"]) <= 1:
-                return ("wiz", "👋 <b>Καλωσήρθες!</b> Ο οδηγός σε βάζει σε λειτουργία σε 1 λεπτό: "
-                               "όνομα έργου → πόσα θεμέλια → ποιες εργασίες → πότε ξεκινάτε. "
-                               "Έχεις χρονοδιάγραμμα <b>MS Project</b>; Σύρε το .mpp μέσα στο παράθυρο.",
+                return ("wiz", "👋 <b>Καλωσήρθες!</b> Στήσε το έργο σε 1 λεπτό: <b>📅 αυτόματα</b> από χρονοδιάγραμμα "
+                               "(.mpp / .xml / .xer – ή σύρε το αρχείο μέσα στο παράθυρο) ή <b>✍ χειροκίνητα</b> με "
+                               "δικά σου επίπεδα και εργασίες.",
                         "🧙 Ξεκίνα τον οδηγό", w.new_project)
             return ("tasks", "<b>Βήμα 2:</b> Πρόσθεσε εργασίες στα θεμέλια (π.χ. όλη τη Θεμελίωση).",
                     "➕ Εργασίες σε θεμέλια", lambda: w.multi_add(preselect_cat="Θεμελίωση", unit_id=None))
@@ -8104,6 +8104,12 @@ class TodayPanel(QWidget):
         if not logged and not stopped and is_work(today, c.mode) and dt.datetime.now().hour >= 14:
             return (f"log{today}", "📓 Σήμερα δεν έχει γραφτεί τίποτα ακόμα. Τι έγινε; (ή «⛔ Δεν δουλέψαμε»)",
                     "📓 Γράψε τι έγινε", lambda: w.log_add())
+        al = hs_alerts(p)
+        if al:
+            d0, n0, r0, _i = al[0]
+            return (f"hs{today}{len(al)}", f"🦺 <b>{len(al)} λήξεις H&S</b>: {_h(n0)} – {_h(r0)} <b>{hs_days_text(d0)}</b>"
+                    + (f" και άλλες {len(al) - 1}" if len(al) > 1 else ""), "🦺 Άνοιγμα H&&S",
+                    lambda: w.tabs.setCurrentWidget(w.tab_hs))
         sc = c.schedule(p["tasks"])
         if sc and sc["delay"]:
             return ("delay", f"⚠ <b>Καθυστέρηση {sc['delay']} ημέρες</b> σε σχέση με το πρόγραμμα. "
@@ -13102,6 +13108,788 @@ class SiteDiaryImportDialog(QDialog):
 
 
 
+# ════════════════════════════════════════════════════════════════════
+#  🦺 H&S – Υγεία & Ασφάλεια: φάκελος ανά υπεργολάβο, άτομο και μηχάνημα με τα προαπαιτούμενα
+#  (από δικό σου πρότυπο), αρχεία PDF/φωτογραφίες, ημερομηνίες λήξης και ειδοποίηση πριν λήξουν.
+# ════════════════════════════════════════════════════════════════════
+HS_KINDS = {"sub": "🏢 Υπεργολάβος", "person": "👷 Άτομο", "machine": "🚜 Μηχάνημα"}
+HS_DEFAULT_TPL = {
+    "sub": [{"name": "Σύμβαση υπεργολαβίας", "exp": False}, {"name": "Τεχνικός ασφαλείας (ανάθεση)", "exp": True},
+            {"name": "Ασφαλιστική ενημερότητα (ΕΦΚΑ)", "exp": True}, {"name": "Φορολογική ενημερότητα", "exp": True},
+            {"name": "Ασφάλιση αστικής ευθύνης", "exp": True}, {"name": "Εκτίμηση επαγγελματικού κινδύνου", "exp": False},
+            {"name": "Method statement / μεθοδολογία", "exp": False}, {"name": "Κατάσταση προσωπικού (Εργάνη)", "exp": False}],
+    "person": [{"name": "Ταυτότητα / διαβατήριο", "exp": True}, {"name": "Αναγγελία πρόσληψης (Εργάνη)", "exp": False},
+               {"name": "Ιατρική καταλληλότητα", "exp": True}, {"name": "Εκπαίδευση ασφάλειας (induction)", "exp": False},
+               {"name": "Παραλαβή ΜΑΠ", "exp": False}, {"name": "Άδεια / πτυχίο ειδικότητας", "exp": True},
+               {"name": "Εργασία σε ύψος (πιστοποίηση)", "exp": True}],
+    "machine": [{"name": "Άδεια κυκλοφορίας / πινακίδα ΜΕ", "exp": False}, {"name": "Ασφάλεια μηχανήματος", "exp": True},
+                {"name": "Πιστοποίηση / έλεγχος μηχανήματος", "exp": True}, {"name": "Άδεια χειριστή", "exp": True},
+                {"name": "Βιβλίο συντήρησης", "exp": False}, {"name": "Ημερήσιος έλεγχος (checklist)", "exp": False}],
+}
+HS_ST = {"ok": ("✔", "Εντάξει", "#27ae60"), "warn": ("⚠", "Λήγει σύντομα", "#e67e22"),
+         "exp": ("⛔", "Έληξε", "#c0392b"), "miss": ("✖", "Λείπει", "#c0392b"), "na": ("➖", "Δεν απαιτείται", "#7f8c8d")}
+HS_RANK = {"exp": 4, "miss": 3, "warn": 2, "ok": 1, "na": 0}
+
+
+def hs_root(p, store=None):
+    hs = p.setdefault("hs", {})
+    hs.setdefault("items", [])
+    if not hs.get("tpl"):
+        base = (store.data.get("hs_tpl") if store is not None else None) or HS_DEFAULT_TPL
+        hs["tpl"] = copy.deepcopy(base)
+    hs.setdefault("warn", 10)
+    return hs
+
+
+def hs_reqs(hs, it):
+    return list(hs["tpl"].get(it["kind"], [])) + list(it.get("extra_reqs", []))
+
+
+def hs_doc_status(req, doc, warn, today=None):
+    """→ (κωδικός, ημέρες ως τη λήξη ή None)"""
+    today = today or dt.date.today()
+    doc = doc or {}
+    if doc.get("na"):
+        return "na", None
+    has = bool(doc.get("files")) or bool(doc.get("ok"))
+    exp = parse_date(doc.get("expiry"))
+    if req.get("exp") and exp:
+        days = (exp - today).days
+        if days < 0:
+            return "exp", days
+        if days <= warn:
+            return "warn", days
+        return ("ok" if has or exp else "miss"), days
+    if req.get("exp") and has:
+        return "warn", None          # υπάρχει αρχείο αλλά λείπει η ημερομηνία λήξης
+    return ("ok" if has else "miss"), None
+
+
+def hs_item_status(hs, it, today=None):
+    warn = int(hs.get("warn", 10))
+    worst, nxt, n_bad = "ok", None, 0
+    for r in hs_reqs(hs, it):
+        st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn, today)
+        if HS_RANK[st] > HS_RANK[worst]:
+            worst = st
+        if st in ("exp", "miss", "warn"):
+            n_bad += 1
+        if days is not None and (nxt is None or days < nxt[0]):
+            nxt = (days, r["name"])
+    return worst, nxt, n_bad
+
+
+def hs_alerts(p, today=None):
+    """Λήξεις σε ≤ N ημέρες ή ληγμένα: [(ημέρες, όνομα, απαίτηση, id)] ταξινομημένα."""
+    hs = p.get("hs") or {}
+    if not hs.get("items"):
+        return []
+    warn = int(hs.get("warn", 10))
+    out = []
+    for it in hs["items"]:
+        if it.get("inactive"):
+            continue
+        for r in list((hs.get("tpl") or {}).get(it["kind"], [])) + list(it.get("extra_reqs", [])):
+            st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn, today)
+            if st in ("exp", "warn") and days is not None:
+                out.append((days, it["name"], r["name"], it["id"]))
+    return sorted(out)
+
+
+def hs_days_text(days):
+    if days is None:
+        return ""
+    if days < 0:
+        return f"έληξε πριν {-days} ημ."
+    if days == 0:
+        return "λήγει σήμερα"
+    return f"σε {days} ημ."
+
+
+class HsItemDialog(QDialog):
+    """Στοιχεία υπεργολάβου / ατόμου / μηχανήματος."""
+
+    def __init__(self, parent, hs, kind, it=None, sub=""):
+        super().__init__(parent)
+        self.hs, self.kind = hs, kind
+        it = it or {}
+        self.setWindowTitle(HS_KINDS[kind])
+        self.setMinimumWidth(460)
+        f = QFormLayout(self)
+        self.ed_name = QLineEdit(it.get("name", ""))
+        self.ed_name.setPlaceholderText({"sub": "π.χ. ΖΑΧΟΣ ΤΕΧΝΙΚΗ", "person": "Ονοματεπώνυμο",
+                                         "machine": "π.χ. JCB 3CX"}[kind])
+        f.addRow("Όνομα *:", self.ed_name)
+        self.cb_sub = None
+        if kind != "sub":
+            self.cb_sub = QComboBox(); self.cb_sub.setEditable(True)
+            self.cb_sub.addItem("")
+            for x in hs["items"]:
+                if x["kind"] == "sub":
+                    self.cb_sub.addItem(x["name"])
+            self.cb_sub.setCurrentText(it.get("sub", sub))
+            f.addRow("Υπεργολάβος:", self.cb_sub)
+        self.ed = {}
+        fields = {"sub": (("hs_tech", "Τεχνικός ασφαλείας:"), ("contact", "Υπεύθυνος / τηλέφωνο:")),
+                  "person": (("role", "Ειδικότητα:"), ("phone", "Τηλέφωνο:")),
+                  "machine": (("plate", "Αρ. κυκλοφορίας / σειράς:"), ("operator", "Χειριστής:"))}[kind]
+        for k, lbl in fields:
+            e = QLineEdit(it.get(k, "")); self.ed[k] = e
+            f.addRow(lbl, e)
+        self.ed_notes = QLineEdit(it.get("notes", ""))
+        f.addRow("Σημειώσεις:", self.ed_notes)
+        self.ck_off = QCheckBox("Ανενεργό (έφυγε από το έργο – χωρίς ειδοποιήσεις)")
+        self.ck_off.setChecked(bool(it.get("inactive")))
+        f.addRow("", self.ck_off)
+        bb = ok_cancel(self); bb.accepted.connect(self._ok); f.addRow(bb)
+
+    def _ok(self):
+        if not self.ed_name.text().strip():
+            QMessageBox.information(self, "H&S", "Γράψτε όνομα.")
+            return
+        self.accept()
+
+    def values(self):
+        v = {"name": " ".join(self.ed_name.text().split()), "notes": self.ed_notes.text().strip(),
+             "inactive": self.ck_off.isChecked()}
+        if self.cb_sub is not None:
+            v["sub"] = self.cb_sub.currentText().strip()
+        v.update({k: e.text().strip() for k, e in self.ed.items()})
+        return v
+
+
+class HsTemplateDialog(QDialog):
+    """📋 Πρότυπο προαπαιτούμενων (ανά υπεργολάβο / άτομο / μηχάνημα)."""
+
+    def __init__(self, win, hs):
+        super().__init__(win)
+        self.win, self.hs = win, hs
+        self.setWindowTitle("📋 Πρότυπο προαπαιτούμενων H&S")
+        self.resize(760, 560)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("Τα έγγραφα που ζητάς από κάθε υπεργολάβο, άτομο και μηχάνημα. «Λήξη» = έχει ημερομηνία "
+                           "λήξης και θα σε ειδοποιεί πριν λήξει."))
+        self.tabs = QTabWidget()
+        self.tbl = {}
+        for k, lbl in HS_KINDS.items():
+            t = QTableWidget(0, 2)
+            t.setHorizontalHeaderLabels(["Απαίτηση", "Έχει λήξη"])
+            t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            t.verticalHeader().setVisible(False)
+            for r in hs["tpl"].get(k, []):
+                self._row(t, r["name"], r.get("exp"))
+            self.tbl[k] = t
+            self.tabs.addTab(t, lbl)
+        v.addWidget(self.tabs, 1)
+        h = QHBoxLayout()
+        for txt, fn in (("➕ Γραμμή", lambda: self._row(self._t(), "", False)), ("🗑 Αφαίρεση", self._del),
+                        ("▲", lambda: self._mv(-1)), ("▼", lambda: self._mv(1)),
+                        ("📥 Από Excel / CSV…", self._import), ("📤 Πρότυπο Excel", self._export)):
+            b = QPushButton(txt); b.clicked.connect(fn); h.addWidget(b)
+        h.addStretch(); v.addLayout(h)
+        self.ck_def = QCheckBox("Να χρησιμοποιείται και σε νέα έργα")
+        self.ck_def.setChecked(True)
+        v.addWidget(self.ck_def)
+        h2 = QHBoxLayout()
+        h2.addWidget(QLabel("Ειδοποίηση πριν τη λήξη:"))
+        self.sp = QSpinBox(); self.sp.setRange(1, 120); self.sp.setValue(int(hs.get("warn", 10))); self.sp.setSuffix(" ημέρες")
+        h2.addWidget(self.sp); h2.addStretch(); v.addLayout(h2)
+        bb = ok_cancel(self); bb.accepted.connect(self._ok); v.addWidget(bb)
+
+    def _t(self):
+        return self.tbl[list(HS_KINDS)[self.tabs.currentIndex()]]
+
+    def _row(self, t, name, exp):
+        r = t.rowCount(); t.insertRow(r)
+        t.setItem(r, 0, QTableWidgetItem(name))
+        c_ = QTableWidgetItem(); c_.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+        c_.setCheckState(Qt.CheckState.Checked if exp else Qt.CheckState.Unchecked)
+        t.setItem(r, 1, c_)
+        if not name:
+            t.editItem(t.item(r, 0))
+
+    def _del(self):
+        t = self._t()
+        for r in sorted({i.row() for i in t.selectedIndexes()}, reverse=True):
+            t.removeRow(r)
+
+    def _mv(self, d):
+        t = self._t(); r = t.currentRow(); j = r + d
+        if r < 0 or not 0 <= j < t.rowCount():
+            return
+        a = (t.item(r, 0).text(), t.item(r, 1).checkState()); b = (t.item(j, 0).text(), t.item(j, 1).checkState())
+        for row, (n, cs) in ((r, b), (j, a)):
+            t.item(row, 0).setText(n); t.item(row, 1).setCheckState(cs)
+        t.setCurrentCell(j, 0)
+
+    def _import(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Πρότυπο H&S", "", "Excel / CSV (*.xlsx *.xlsm *.csv *.txt)")
+        if not f:
+            return
+        rows = []
+        try:
+            if f.lower().endswith((".xlsx", ".xlsm")):
+                import openpyxl
+                wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
+                for ws in wb.worksheets:
+                    for r in ws.iter_rows(values_only=True):
+                        rows.append([("" if c_ is None else str(c_)).strip() for c_ in r[:3]])
+            else:
+                txt = open(f, encoding=detect_text_encoding(f) if "detect_text_encoding" in globals() else "utf-8").read()
+                for ln in txt.splitlines():
+                    rows.append([x.strip() for x in re.split(r"[;\t,]", ln)][:3])
+        except Exception as ex:
+            QMessageBox.warning(self, "Πρότυπο", f"Δεν διαβάζεται:\n{ex}")
+            return
+        kmap = {"sub": "sub", "υπεργολαβος": "sub", "εργολαβος": "sub", "subcontractor": "sub", "εταιρεια": "sub",
+                "person": "person", "ατομο": "person", "προσωπικο": "person", "εργαζομενος": "person", "worker": "person",
+                "machine": "machine", "μηχανημα": "machine", "μηχανηματα": "machine", "equipment": "machine"}
+        n = 0
+        for r in rows:
+            r += ["", "", ""]
+            k = kmap.get(ds_fold(r[0]).replace(" ", ""))
+            if not k or not r[1] or ds_fold(r[1]) in ("απαιτηση", "requirement"):
+                continue
+            exp = ds_fold(r[2]) in ("ναι", "ν", "yes", "y", "x", "1", "λήξη", "ληξη", "true")
+            have = {self.tbl[k].item(i, 0).text() for i in range(self.tbl[k].rowCount())}
+            if r[1] not in have:
+                self._row(self.tbl[k], r[1], exp); n += 1
+        QMessageBox.information(self, "Πρότυπο", f"Προστέθηκαν {n} απαιτήσεις." if n else
+                                "Δεν βρέθηκαν γραμμές. Στήλες: Κατηγορία (Υπεργολάβος / Άτομο / Μηχάνημα) · "
+                                "Απαίτηση · Λήξη (Ναι/Όχι).")
+
+    def _export(self):
+        f, _ = QFileDialog.getSaveFileName(self, "Πρότυπο Excel", self.win._docs("HS_protypo.xlsx"), "Excel (*.xlsx)")
+        if not f:
+            return
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = "H&S"
+        ws.append(["Κατηγορία", "Απαίτηση", "Λήξη"])
+        for c_ in ws[1]:
+            c_.font = Font(bold=True, color="FFFFFF"); c_.fill = PatternFill("solid", fgColor="1F3A5F")
+        names = {"sub": "Υπεργολάβος", "person": "Άτομο", "machine": "Μηχάνημα"}
+        for k, t in self.tbl.items():
+            for i in range(t.rowCount()):
+                ws.append([names[k], t.item(i, 0).text(), "Ναι" if t.item(i, 1).checkState() == Qt.CheckState.Checked else "Όχι"])
+        ws.column_dimensions["A"].width = 16; ws.column_dimensions["B"].width = 52; ws.column_dimensions["C"].width = 8
+        try:
+            wb.save(f)
+        except PermissionError:
+            QMessageBox.warning(self, "Excel", "Το αρχείο είναι ανοιχτό στο Excel. Κλείστε το και ξαναδοκιμάστε.")
+            return
+        self.win.open_file(f)
+
+    def _ok(self):
+        tpl = {}
+        for k, t in self.tbl.items():
+            seen, lst = set(), []
+            for i in range(t.rowCount()):
+                n = " ".join((t.item(i, 0).text() if t.item(i, 0) else "").split())
+                if n and n not in seen:
+                    seen.add(n)
+                    lst.append({"name": n, "exp": t.item(i, 1).checkState() == Qt.CheckState.Checked})
+            tpl[k] = lst
+        self.hs["tpl"] = tpl
+        self.hs["warn"] = self.sp.value()
+        if self.ck_def.isChecked():
+            self.win.store.data["hs_tpl"] = copy.deepcopy(tpl)
+        self.accept()
+
+
+class HsReqTable(QTableWidget):
+    """Πίνακας απαιτήσεων – δέχεται αρχεία με σύρσιμο πάνω σε γραμμή."""
+
+    def __init__(self, panel):
+        super().__init__(0, 5)
+        self.panel = panel
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+
+    def dragEnterEvent(self, e):
+        e.acceptProposedAction() if e.mimeData().hasUrls() else super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        e.acceptProposedAction() if e.mimeData().hasUrls() else super().dragMoveEvent(e)
+
+    def dropEvent(self, e):
+        if not e.mimeData().hasUrls():
+            return super().dropEvent(e)
+        r = self.rowAt(int(e.position().y()))
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()]
+        if r >= 0 and files:
+            self.panel.attach(r, files)
+        e.acceptProposedAction()
+
+
+class HsPanel(QWidget):
+    """🦺 Καρτέλα H&S."""
+    COLS = ["Απαίτηση", "Κατάσταση", "Ημ. λήξης", "Αρχεία", "Σημειώσεις"]
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self._busy = False
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+
+        def btn(txt, fn, tip=""):
+            b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); h.addWidget(b)
+            win.edit_widgets.append(b)
+            return b
+        btn("➕ 🏢 Υπεργολάβος", lambda: self.add("sub"))
+        btn("➕ 👷 Άτομο", lambda: self.add("person"), "Άτομο του επιλεγμένου υπεργολάβου")
+        btn("➕ 🚜 Μηχάνημα", lambda: self.add("machine"), "Μηχάνημα του επιλεγμένου υπεργολάβου")
+        btn("✏️ Στοιχεία", self.edit, "Ή διπλό κλικ")
+        btn("⧉ Αντιγραφή", self.copy_item, "Αντίγραφο με όλα τα έγγραφα και τις ημερομηνίες")
+        btn("🗑", self.delete, "Διαγραφή").setFixedWidth(38)
+        h.addSpacing(10)
+        self.ck_bad = QCheckBox("⚠ Μόνο εκκρεμότητες"); self.ck_bad.toggled.connect(lambda _b: self.refresh())
+        h.addWidget(self.ck_bad)
+        self.q = QLineEdit(); self.q.setPlaceholderText("🔍 Αναζήτηση…"); self.q.textChanged.connect(lambda _t: self.refresh())
+        h.addWidget(self.q, 1)
+        b = QPushButton("📋 Πρότυπο προαπαιτούμενων…"); b.clicked.connect(self.templates); h.addWidget(b)
+        b = QPushButton("📊 Excel"); b.setToolTip("Αναφορά H&S σε Excel"); b.clicked.connect(self.export_xlsx); h.addWidget(b)
+        v.addLayout(h)
+        self.lbl_alert = QLabel(); self.lbl_alert.setWordWrap(True); self.lbl_alert.setTextFormat(Qt.TextFormat.RichText)
+        v.addWidget(self.lbl_alert)
+        from PyQt6.QtWidgets import QSplitter
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Υπεργολάβος / άτομο / μηχάνημα", "Κατάσταση", "Επόμενη λήξη"])
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.currentItemChanged.connect(lambda *_: self.show_item())
+        self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
+        sp.addWidget(self.tree)
+        right = QWidget(); rv = QVBoxLayout(right); rv.setContentsMargins(0, 0, 0, 0)
+        self.lbl = QLabel(); self.lbl.setTextFormat(Qt.TextFormat.RichText); self.lbl.setWordWrap(True)
+        rv.addWidget(self.lbl)
+        self.tbl = HsReqTable(self)
+        self.tbl.setHorizontalHeaderLabels(self.COLS)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for c_ in (1, 2, 3):
+            hh.setSectionResizeMode(c_, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl.cellDoubleClicked.connect(self._dbl)
+        self.tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tbl.customContextMenuRequested.connect(self._menu)
+        rv.addWidget(self.tbl, 1)
+        h2 = QHBoxLayout()
+        for txt, fn, tip in (("📎 Αρχεία…", lambda: self.attach(self.tbl.currentRow()), "PDF, φωτογραφίες κ.λπ. (ή σύρετέ τα πάνω στη γραμμή)"),
+                             ("📂 Άνοιγμα", lambda: self._open(self.tbl.currentRow()), "Ή διπλό κλικ στη στήλη «Αρχεία»"),
+                             ("📅 Λήξη…", lambda: self._expiry(self.tbl.currentRow()), "Ή διπλό κλικ στη στήλη «Λήξη»"),
+                             ("✔ Υπάρχει", lambda: self._flag(self.tbl.currentRow(), "ok"), "Υπάρχει (και χωρίς αρχείο)"),
+                             ("➖ Δεν απαιτείται", lambda: self._flag(self.tbl.currentRow(), "na"), ""),
+                             ("➕ Επιπλέον απαίτηση", self._extra, "Μόνο για αυτό το στοιχείο")):
+            b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); h2.addWidget(b)
+            win.edit_widgets.append(b)
+        h2.addStretch(); rv.addLayout(h2)
+        sp.addWidget(right)
+        sp.setSizes([470, 700])
+        v.addWidget(sp, 1)
+
+    # ── δεδομένα
+    @property
+    def hs(self):
+        return hs_root(self.win.project, self.win.store)
+
+    def cur(self):
+        it = self.tree.currentItem()
+        iid = it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
+        return next((x for x in self.hs["items"] if x["id"] == iid), None)
+
+    def _save(self, keep=None):
+        self.win._save()
+        self.refresh(keep)
+        self.win.refresh_hs_badge()
+
+    def _sync_subs(self):
+        """Οι εργολάβοι του ημερολογίου εμφανίζονται και εδώ."""
+        hs = self.hs
+        have = {ds_fold(x["name"]) for x in hs["items"] if x["kind"] == "sub"}
+        added = False
+        for s in self.win.project.get("subs", []):
+            if s.get("name") and ds_fold(s["name"]) not in have:
+                hs["items"].append({"id": new_id(), "kind": "sub", "name": s["name"], "contact": s.get("phone", ""),
+                                    "docs": {}})
+                have.add(ds_fold(s["name"])); added = True
+        return added
+
+    def refresh(self, keep=None):
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            if self._sync_subs():
+                self.win.store.save()
+            hs = self.hs
+            keep = keep or (self.cur() or {}).get("id")
+            q = ds_fold(self.q.text())
+            only_bad = self.ck_bad.isChecked()
+            self.tree.clear()
+            subs = [x for x in hs["items"] if x["kind"] == "sub"]
+            by_sub = {}
+            for x in hs["items"]:
+                if x["kind"] != "sub":
+                    by_sub.setdefault(ds_fold(x.get("sub")), []).append(x)
+            sel = None
+
+            def row(x, parent=None):
+                nonlocal sel
+                st, nxt, nbad = hs_item_status(hs, x)
+                ic, lab, col = HS_ST[st]
+                ex = {"person": x.get("role"), "machine": x.get("plate"), "sub": x.get("hs_tech") and f"Τ.Α.: {x['hs_tech']}"}
+                name = ("🏢 " if x["kind"] == "sub" else "👷 " if x["kind"] == "person" else "🚜 ") + x["name"] + \
+                       (f"  ({ex[x['kind']]})" if ex.get(x["kind"]) else "")
+                it = QTreeWidgetItem([name, f"{ic} {tr(lab)}" + (f" ({nbad})" if nbad else ""),
+                                      f"{tr(nxt[1])}: {tr(hs_days_text(nxt[0]))}" if nxt else ""])
+                it.setData(0, Qt.ItemDataRole.UserRole, x["id"])
+                it.setForeground(1, QColor(col))
+                if nxt and nxt[0] <= int(hs.get("warn", 10)):
+                    it.setForeground(2, QColor(HS_ST["exp" if nxt[0] < 0 else "warn"][2]))
+                if x.get("inactive"):
+                    for c_ in range(3):
+                        it.setForeground(c_, QColor(T["faint"]))
+                if x["kind"] == "sub":
+                    f = it.font(0); f.setBold(True); it.setFont(0, f)
+                (parent.addChild(it) if parent is not None else self.tree.addTopLevelItem(it))
+                if x["id"] == keep:
+                    sel = it
+                return it, st
+
+            def visible(x):
+                if q and q not in ds_fold(" ".join(str(x.get(k, "")) for k in ("name", "role", "plate", "hs_tech", "sub"))):
+                    return False
+                return not only_bad or hs_item_status(hs, x)[0] in ("exp", "miss", "warn")
+            for s in subs + [None]:
+                kids = by_sub.pop(ds_fold(s["name"]) if s else "", [])
+                if s is None:
+                    for k, lst in by_sub.items():          # υπεργολάβος που δεν υπάρχει πια
+                        kids += lst
+                kids = [x for x in kids if visible(x)]
+                if s is None and not kids:
+                    continue
+                if s is not None and not kids and not visible(s):
+                    continue
+                if s is not None:
+                    top, _ = row(s)
+                else:
+                    top = QTreeWidgetItem(["— Χωρίς υπεργολάβο —", "", ""])
+                    self.tree.addTopLevelItem(top)
+                for x in sorted(kids, key=lambda x: (x["kind"] != "person", ds_fold(x["name"]))):
+                    row(x, top)
+                top.setExpanded(True)
+            if sel is not None:
+                self.tree.setCurrentItem(sel)
+            elif self.tree.topLevelItemCount():
+                self.tree.setCurrentItem(self.tree.topLevelItem(0))
+            al = hs_alerts(self.win.project)
+            if al:
+                parts = [f"<b>{_h(n)}</b> – {_h(tr(r))}: <b style='color:{HS_ST['exp' if d < 0 else 'warn'][2]}'>"
+                         f"{tr(hs_days_text(d))}</b>" for d, n, r, _i in al[:6]]
+                self.lbl_alert.setText(tr(f"⏰ <b>{len(al)} λήξεις</b> (ειδοποίηση {hs.get('warn', 10)} ημέρες πριν):") + " " +
+                                       "  ·  ".join(parts) + ("  ·  …" if len(al) > 6 else ""))
+                self.lbl_alert.show()
+            else:
+                self.lbl_alert.hide()
+        finally:
+            self._busy = False
+        self.show_item()
+
+    def show_item(self):
+        x = self.cur()
+        self.tbl.setRowCount(0)
+        if x is None:
+            n = len(self.hs["items"])
+            self.lbl.setText(f"<span style='color:{T['muted']}'>" + (
+                "Επιλέξτε υπεργολάβο, άτομο ή μηχάνημα." if n else
+                "🦺 Ξεκινήστε με <b>➕ 🏢 Υπεργολάβος</b>, μετά <b>➕ 👷 Άτομο</b> / <b>➕ 🚜 Μηχάνημα</b>. "
+                "Τα προαπαιτούμενα έρχονται από το <b>📋 Πρότυπο</b> (το αλλάζεις ή το φέρνεις από Excel).") + "</span>")
+            return
+        hs = self.hs
+        info = {"sub": [("Τεχνικός ασφαλείας", x.get("hs_tech")), ("Υπεύθυνος", x.get("contact"))],
+                "person": [("Υπεργολάβος", x.get("sub")), ("Ειδικότητα", x.get("role")), ("Τηλ.", x.get("phone"))],
+                "machine": [("Υπεργολάβος", x.get("sub")), ("Αρ.", x.get("plate")), ("Χειριστής", x.get("operator"))]}[x["kind"]]
+        self.lbl.setText(f"<span style='font-size:15px'><b>{HS_KINDS[x['kind']].split(' ')[0]} {_h(x['name'])}</b></span>  "
+                         + "  ·  ".join(f"{tr(k)}: <b>{_h(v)}</b>" for k, v in info if v)
+                         + (f"<br><span style='color:{T['muted']}'>{_h(x.get('notes'))}</span>" if x.get("notes") else ""))
+        warn = int(hs.get("warn", 10))
+        self._reqs = hs_reqs(hs, x)
+        for r in self._reqs:
+            doc = (x.get("docs") or {}).get(r["name"]) or {}
+            st, days = hs_doc_status(r, doc, warn)
+            ic, lab, col = HS_ST[st]
+            i = self.tbl.rowCount(); self.tbl.insertRow(i)
+            a = QTableWidgetItem(tr(r["name"]) + ("  ⏱" if r.get("exp") else ""))
+            if r in x.get("extra_reqs", []):
+                a.setToolTip("Επιπλέον απαίτηση μόνο για αυτό")
+            self.tbl.setItem(i, 0, a)
+            s_ = QTableWidgetItem(f"{ic} {tr(lab)}" + (f" – {tr(hs_days_text(days))}" if days is not None and st != "na" else ""))
+            s_.setForeground(QColor(col))
+            self.tbl.setItem(i, 1, s_)
+            e = parse_date(doc.get("expiry"))
+            self.tbl.setItem(i, 2, QTableWidgetItem(f"{e:%d/%m/%Y}" if e else ("— ορίστε —" if r.get("exp") else "")))
+            nf = len(doc.get("files") or [])
+            f_ = QTableWidgetItem(f"📎 {nf}" if nf else "")
+            f_.setToolTip("\n".join(os.path.basename(z) for z in doc.get("files") or []) or "Διπλό κλικ: επισύναψη")
+            self.tbl.setItem(i, 3, f_)
+            self.tbl.setItem(i, 4, QTableWidgetItem(doc.get("notes", "")))
+
+    def _doc(self, row):
+        x = self.cur()
+        if x is None or not (0 <= row < len(getattr(self, "_reqs", []))):
+            return None, None
+        docs = x.setdefault("docs", {})
+        return x, docs.setdefault(self._reqs[row]["name"], {})
+
+    # ── ενέργειες
+    def add(self, kind):
+        if self.win._ro():
+            return
+        sub = ""
+        c = self.cur()
+        if c is not None and kind != "sub":
+            sub = c["name"] if c["kind"] == "sub" else c.get("sub", "")
+        d = HsItemDialog(self, self.hs, kind, None, sub)
+        if not d.exec():
+            return
+        x = {"id": new_id(), "kind": kind, "docs": {}}
+        x.update(d.values())
+        self.hs["items"].append(x)
+        if kind == "sub":
+            subs = self.win.project.setdefault("subs", [])
+            if not any(ds_fold(s.get("name")) == ds_fold(x["name"]) for s in subs):
+                subs.append({"name": x["name"], "trades": "", "phone": x.get("contact", "")})
+        self._save(x["id"])
+
+    def edit(self):
+        x = self.cur()
+        if x is None or self.win._ro():
+            return
+        old = x["name"]
+        d = HsItemDialog(self, self.hs, x["kind"], x)
+        if d.exec():
+            x.update(d.values())
+            if x["kind"] == "sub" and x["name"] != old:
+                for y in self.hs["items"]:
+                    if ds_fold(y.get("sub")) == ds_fold(old):
+                        y["sub"] = x["name"]
+            self._save(x["id"])
+
+    def copy_item(self):
+        x = self.cur()
+        if x is None or self.win._ro():
+            return
+        n = copy.deepcopy(x)
+        n["id"] = new_id()
+        n["name"] = x["name"] + " (2)"
+        self.hs["items"].append(n)
+        self._save(n["id"])
+        self.edit()
+
+    def delete(self):
+        x = self.cur()
+        if x is None or self.win._ro():
+            return
+        kids = [y for y in self.hs["items"] if x["kind"] == "sub" and ds_fold(y.get("sub")) == ds_fold(x["name"])]
+        if not ask(self, "Διαγραφή", f"Διαγραφή «{x['name']}»;" + (f"\nΤα {len(kids)} άτομα/μηχανήματα του μένουν "
+                                                                  "«χωρίς υπεργολάβο»." if kids else "")):
+            return
+        self.hs["items"].remove(x)
+        if x["kind"] == "sub":
+            self.win.project["subs"] = [s for s in self.win.project.get("subs", [])
+                                        if ds_fold(s.get("name")) != ds_fold(x["name"])]
+        self._save()
+
+    def attach(self, row, files=None):
+        x, doc = self._doc(row)
+        if doc is None or self.win._ro():
+            return
+        if not files:
+            files, _ = QFileDialog.getOpenFileNames(self, "Αρχεία", "", "PDF / εικόνες / έγγραφα (*.pdf *.jpg *.jpeg *.png "
+                                                                         "*.heic *.webp *.doc *.docx *.xls *.xlsx);;*.*")
+        if not files:
+            return
+        pid = self.win.project["id"]
+        d = os.path.join(self.win.store.photo_dir(pid), "hs")
+        os.makedirs(d, exist_ok=True)
+        for f in files:
+            base = self.win._safe(os.path.splitext(os.path.basename(f))[0])[:60] or "doc"
+            name = f"{base}_{new_id()[:6]}{os.path.splitext(f)[1].lower()}"
+            shutil.copy2(f, os.path.join(d, name))
+            doc.setdefault("files", []).append(f"photos/{pid}/hs/{name}")
+        doc.pop("na", None)
+        r = self._reqs[row]
+        self._save(x["id"])
+        self.tbl.selectRow(row)
+        if r.get("exp") and not doc.get("expiry"):
+            self._expiry(row)
+
+    def _open(self, row, idx=None):
+        x, doc = self._doc(row)
+        if doc is None:
+            return
+        files = doc.get("files") or []
+        if not files:
+            self.attach(row)
+            return
+        if idx is None and len(files) > 1:
+            m = QMenu(self)
+            for i, f in enumerate(files):
+                m.addAction(f"📄 {os.path.basename(f)}", lambda i=i: self._open(row, i))
+            m.exec(QCursor.pos())
+            return
+        pth = self.win.store.photo_path(files[idx or 0])
+        if os.path.exists(pth):
+            self.win.open_file(pth)
+        else:
+            QMessageBox.information(self, "H&S", "Το αρχείο δεν υπάρχει σε αυτόν τον υπολογιστή.")
+
+    def _expiry(self, row):
+        x, doc = self._doc(row)
+        if doc is None or self.win._ro():
+            return
+        cur = parse_date(doc.get("expiry"))
+        txt, ok = QInputDialog.getText(self, "📅 Λήξη", f"Ημερομηνία λήξης – {self._reqs[row]['name']}\n"
+                                                       "(π.χ. 31/12/2026 · κενό = χωρίς):",
+                                       text=f"{cur:%d/%m/%Y}" if cur else "")
+        if not ok:
+            return
+        d = parse_user_date(txt) if txt.strip() else None
+        if txt.strip() and not d:
+            QMessageBox.information(self, "Λήξη", f"Δεν κατάλαβα την ημερομηνία «{txt}».")
+            return
+        doc["expiry"] = d.isoformat() if d else ""
+        self._save(x["id"])
+        self.tbl.selectRow(row)
+
+    def _flag(self, row, k):
+        x, doc = self._doc(row)
+        if doc is None or self.win._ro():
+            return
+        doc[k] = not doc.get(k)
+        if k == "na" and doc[k]:
+            doc.pop("ok", None)
+        self._save(x["id"])
+        self.tbl.selectRow(row)
+
+    def _notes(self, row):
+        x, doc = self._doc(row)
+        if doc is None or self.win._ro():
+            return
+        t_, ok = QInputDialog.getText(self, "Σημειώσεις", self._reqs[row]["name"], text=doc.get("notes", ""))
+        if ok:
+            doc["notes"] = t_.strip()
+            self._save(x["id"])
+            self.tbl.selectRow(row)
+
+    def _dbl(self, row, col):
+        if col == 2:
+            self._expiry(row)
+        elif col == 4:
+            self._notes(row)
+        elif col == 1:
+            self._flag(row, "ok")
+        else:
+            self._open(row)
+
+    def _menu(self, pos):
+        row = self.tbl.rowAt(pos.y())
+        if row < 0:
+            return
+        x, doc = self._doc(row)
+        m = QMenu(self)
+        m.addAction("📎 Επισύναψη αρχείων…", lambda: self.attach(row))
+        for i, f in enumerate((doc or {}).get("files") or []):
+            m.addAction(f"📂 {os.path.basename(f)}", lambda i=i: self._open(row, i))
+        if (doc or {}).get("files"):
+            rm = m.addMenu("🗑 Αφαίρεση αρχείου")
+            for i, f in enumerate(doc["files"]):
+                rm.addAction(os.path.basename(f), lambda i=i: self._rm_file(row, i))
+        m.addSeparator()
+        m.addAction("📅 Λήξη…", lambda: self._expiry(row))
+        m.addAction("✔ Υπάρχει (χωρίς αρχείο)", lambda: self._flag(row, "ok"))
+        m.addAction("➖ Δεν απαιτείται", lambda: self._flag(row, "na"))
+        m.addAction("📝 Σημειώσεις…", lambda: self._notes(row))
+        if x is not None and self._reqs[row] in x.get("extra_reqs", []):
+            m.addAction("🗑 Αφαίρεση επιπλέον απαίτησης", lambda: self._rm_extra(row))
+        m.exec(self.tbl.viewport().mapToGlobal(pos))
+
+    def _rm_file(self, row, i):
+        x, doc = self._doc(row)
+        if doc is not None and ask(self, "Αρχείο", f"Αφαίρεση «{os.path.basename(doc['files'][i])}»;"):
+            doc["files"].pop(i)
+            self._save(x["id"])
+
+    def _extra(self):
+        x = self.cur()
+        if x is None or self.win._ro():
+            return
+        n, ok = QInputDialog.getText(self, "➕ Επιπλέον απαίτηση", f"Για «{x['name']}»:")
+        if not ok or not n.strip():
+            return
+        exp = ask(self, "Λήξη", "Έχει ημερομηνία λήξης;")
+        x.setdefault("extra_reqs", []).append({"name": " ".join(n.split()), "exp": exp})
+        self._save(x["id"])
+
+    def _rm_extra(self, row):
+        x = self.cur()
+        r = self._reqs[row]
+        x["extra_reqs"] = [y for y in x.get("extra_reqs", []) if y is not r and y != r]
+        self._save(x["id"])
+
+    def templates(self):
+        if self.win._ro():
+            return
+        if HsTemplateDialog(self.win, self.hs).exec():
+            self._save()
+
+    def export_xlsx(self):
+        hs = self.hs
+        f, _ = QFileDialog.getSaveFileName(self, "Excel H&S", self.win._docs(
+            f"HS_{self.win._safe(self.win.project['name'])[:40]}_{dt.date.today():%Y%m%d}.xlsx"), "Excel (*.xlsx)")
+        if not f:
+            return
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment
+        wb = openpyxl.Workbook()
+        ws = wb.active; ws.title = "H&S"
+        hd = ["Κατηγορία", "Υπεργολάβος", "Όνομα", "Στοιχεία", "Απαίτηση", "Κατάσταση", "Λήξη", "Ημέρες", "Αρχεία", "Σημειώσεις"]
+        ws.append([tr(x) for x in hd])
+        for c_ in ws[1]:
+            c_.font = Font(bold=True, color="FFFFFF"); c_.fill = PatternFill("solid", fgColor="1F3A5F")
+        fills = {"exp": "F5B7B1", "miss": "FADBD8", "warn": "FDEBD0", "ok": "D5F5E3", "na": "EAECEE"}
+        warn = int(hs.get("warn", 10))
+        for x in sorted(hs["items"], key=lambda y: (ds_fold(y.get("sub") if y["kind"] != "sub" else y["name"]),
+                                                     y["kind"] != "sub", y["kind"], ds_fold(y["name"]))):
+            extra = x.get("hs_tech") or x.get("role") or x.get("plate") or ""
+            for r in hs_reqs(hs, x):
+                doc = (x.get("docs") or {}).get(r["name"]) or {}
+                st, days = hs_doc_status(r, doc, warn)
+                e = parse_date(doc.get("expiry"))
+                ws.append([tr(HS_KINDS[x["kind"]][2:]), x.get("sub", "") if x["kind"] != "sub" else x["name"], x["name"],
+                           extra, r["name"], tr(HS_ST[st][1]), e.strftime("%d/%m/%Y") if e else "",
+                           days if days is not None else "", ", ".join(os.path.basename(z) for z in doc.get("files") or []),
+                           doc.get("notes", "")])
+                ws.cell(ws.max_row, 6).fill = PatternFill("solid", fgColor=fills[st])
+        for col, wd in zip("ABCDEFGHIJ", (14, 26, 26, 20, 40, 16, 12, 8, 40, 30)):
+            ws.column_dimensions[col].width = wd
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        try:
+            wb.save(f)
+        except PermissionError:
+            QMessageBox.warning(self, "Excel", "Το αρχείο είναι ανοιχτό στο Excel. Κλείστε το και ξαναδοκιμάστε.")
+            return
+        self.win.open_file(f)
+
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -13480,6 +14268,8 @@ class MainWindow(QMainWindow):
         self.lbl_crew = QLabel(); l7.addWidget(self.lbl_crew)
         self.tab_crew = w7
         self.tabs.addTab(w7, "👷 Προσωπικό")
+        self.tab_hs = HsPanel(self)
+        self.tabs.addTab(self.tab_hs, "🦺 H&&S")
 
         # ── Tab διαγράμματα
         sa = QScrollArea(); sa.setWidgetResizable(True)
@@ -13569,10 +14359,10 @@ class MainWindow(QMainWindow):
         # θεμελίων φαίνονται ήδη μέσα στον πίνακα Εργασίες. Επαναφορά: "show_all_tabs": true στο config.
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
-                         "weather": self.tab_weather, "library": w6, "schedule": self.viewer}
+                         "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs}
         # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θεμέλια)
         #                 · Διαγράμματα · Βιβλιοθήκη
-        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "tasks", "bd", "units", "charts",
+        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "tasks", "bd", "units", "charts",
                                   "library")):
             self.tabs.tabBar().moveTab(self.tabs.indexOf(self._tab_ids[k_]), pos)
         self.tabs.setCurrentWidget(self.tab_today)
@@ -14503,6 +15293,7 @@ class MainWindow(QMainWindow):
     def _refresh_tab(self):
         if self.calc is None:
             return
+        self.refresh_hs_badge()
         w = self.tabs.currentWidget()
         if w is self.tab_today:
             self.today.refresh()
@@ -14512,6 +15303,8 @@ class MainWindow(QMainWindow):
             self.refresh_log()
         elif w is getattr(self, "tab_crew", None):
             self.refresh_crew()
+        elif w is getattr(self, "tab_hs", None):
+            self.tab_hs.refresh()
         elif w is self.tab_charts:
             tasks = self.filtered()
             for ch in self.charts.values():
@@ -15710,7 +16503,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         mt = m.addMenu("🗂 Καρτέλες")
         names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θεμέλια",
-                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "charts": "📊 Διαγράμματα",
+                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
         for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
             chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))
@@ -15846,6 +16639,12 @@ class MainWindow(QMainWindow):
         self._act(m, "🧾 Έργο από JSON…", self.import_json, True)
         m.addSeparator()
         self._act(m, "📥 Ημερολόγιο από SiteDiary (βάση / PDF)…", self.import_sitediary, True)
+
+    def refresh_hs_badge(self):
+        if not hasattr(self, "tab_hs"):
+            return
+        n = len(hs_alerts(self.project))
+        self.tabs.setTabText(self.tabs.indexOf(self.tab_hs), "🦺 H&&S" + (f"  ⚠ {n}" if n else ""))
 
     def structure_edit(self):
         if self._ro():
@@ -16919,6 +17718,107 @@ class Splash(QWidget):
 
 # ── μεταφράσεις: (ελληνικά, είδος, en, ro, de, fr, es, it) – τα μεγάλα κείμενα μόνο en (οι άλλες γλώσσες παίρνουν τα en)
 _I18N_ROWS = [
+    ('Ημ. λήξης', '', 'Expiry date', 'Data expirării', 'Ablaufdatum', "Date d'expiration", 'Fecha de vencimiento', 'Data di scadenza'),
+    ('Έχει λήξη', '', 'Expires', 'Expiră', 'Läuft ab', 'Expire', 'Vence', 'Scade'),
+    ('⏰ <b>{0} λήξεις</b> (ειδοποίηση {1} ημέρες πριν):', '', '⏰ <b>{0} expiries</b> (alert {1} days before):', '⏰ <b>{0} expirări</b> (alertă cu {1} zile înainte):', '⏰ <b>{0} Abläufe</b> (Hinweis {1} Tage vorher):', '⏰ <b>{0} expirations</b> (alerte {1} jours avant) :', '⏰ <b>{0} vencimientos</b> (aviso {1} días antes):', '⏰ <b>{0} scadenze</b> (avviso {1} giorni prima):'),
+    ('🦺 <b>{0} λήξεις H&S</b>: {1} – {2} <b>{3}</b>', '', '🦺 <b>{0} H&S expiries</b>: {1} – {2} <b>{3}</b>', '🦺 <b>{0} expirări H&S</b>: {1} – {2} <b>{3}</b>', '🦺 <b>{0} H&S-Abläufe</b>: {1} – {2} <b>{3}</b>', '🦺 <b>{0} expirations H&S</b> : {1} – {2} <b>{3}</b>', '🦺 <b>{0} vencimientos H&S</b>: {1} – {2} <b>{3}</b>', '🦺 <b>{0} scadenze H&S</b>: {1} – {2} <b>{3}</b>'),
+    (' και άλλες {0}', '', ' and {0} more', ' și încă {0}', ' und {0} weitere', ' et {0} autres', ' y {0} más', ' e altre {0}'),
+    ('🏢 Υπεργολάβος', '', '🏢 Subcontractor', '🏢 Subcontractant', '🏢 Subunternehmer', '🏢 Sous-traitant', '🏢 Subcontratista', '🏢 Subappaltatore'),
+    ('👷 Άτομο', '', '👷 Person', '👷 Persoană', '👷 Person', '👷 Personne', '👷 Persona', '👷 Persona'),
+    ('🚜 Μηχάνημα', '', '🚜 Machine', '🚜 Utilaj', '🚜 Gerät', '🚜 Engin', '🚜 Máquina', '🚜 Mezzo'),
+    ('Υπεργολάβος', '', 'Subcontractor', 'Subcontractant', 'Subunternehmer', 'Sous-traitant', 'Subcontratista', 'Subappaltatore'),
+    ('Άτομο', '', 'Person', 'Persoană', 'Person', 'Personne', 'Persona', 'Persona'),
+    ('Εντάξει', '', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK'),
+    ('Λήγει σύντομα', '', 'Expiring soon', 'Expiră curând', 'Läuft bald ab', 'Expire bientôt', 'Vence pronto', 'In scadenza'),
+    ('Έληξε', '', 'Expired', 'Expirat', 'Abgelaufen', 'Expiré', 'Vencido', 'Scaduto'),
+    ('Λείπει', '', 'Missing', 'Lipsește', 'Fehlt', 'Manquant', 'Falta', 'Mancante'),
+    ('Δεν απαιτείται', '', 'Not required', 'Nu e necesar', 'Nicht erforderlich', 'Non requis', 'No requerido', 'Non richiesto'),
+    ('➕ 🏢 Υπεργολάβος', '', '➕ 🏢 Subcontractor', '➕ 🏢 Subcontractant', '➕ 🏢 Subunternehmer', '➕ 🏢 Sous-traitant', '➕ 🏢 Subcontratista', '➕ 🏢 Subappaltatore'),
+    ('➕ 👷 Άτομο', '', '➕ 👷 Person', '➕ 👷 Persoană', '➕ 👷 Person', '➕ 👷 Personne', '➕ 👷 Persona', '➕ 👷 Persona'),
+    ('➕ 🚜 Μηχάνημα', '', '➕ 🚜 Machine', '➕ 🚜 Utilaj', '➕ 🚜 Gerät', '➕ 🚜 Engin', '➕ 🚜 Máquina', '➕ 🚜 Mezzo'),
+    ('Άτομο του επιλεγμένου υπεργολάβου', '', 'Person of the selected subcontractor', 'Persoană a subcontractantului selectat', 'Person des gewählten Subunternehmers', 'Personne du sous-traitant choisi', 'Persona del subcontratista seleccionado', 'Persona del subappaltatore selezionato'),
+    ('Μηχάνημα του επιλεγμένου υπεργολάβου', '', 'Machine of the selected subcontractor', 'Utilaj al subcontractantului selectat', 'Gerät des gewählten Subunternehmers', 'Engin du sous-traitant choisi', 'Máquina del subcontratista seleccionado', 'Mezzo del subappaltatore selezionato'),
+    ('✏️ Στοιχεία', '', '✏️ Details', '✏️ Detalii', '✏️ Angaben', '✏️ Détails', '✏️ Datos', '✏️ Dati'),
+    ('Ή διπλό κλικ', '', 'Or double-click', 'Sau dublu-clic', 'Oder Doppelklick', 'Ou double-clic', 'O doble clic', 'O doppio clic'),
+    ('⧉ Αντιγραφή', '', '⧉ Copy', '⧉ Copiere', '⧉ Kopieren', '⧉ Copier', '⧉ Copiar', '⧉ Copia'),
+    ('Αντίγραφο με όλα τα έγγραφα και τις ημερομηνίες', '', 'Copy with all documents and dates', 'Copie cu toate documentele și datele', 'Kopie mit allen Dokumenten und Daten', 'Copie avec tous les documents et dates', 'Copia con todos los documentos y fechas', 'Copia con tutti i documenti e le date'),
+    ('⚠ Μόνο εκκρεμότητες', '', '⚠ Pending only', '⚠ Doar restanțe', '⚠ Nur offene Punkte', '⚠ En attente seulement', '⚠ Solo pendientes', '⚠ Solo in sospeso'),
+    ('📋 Πρότυπο προαπαιτούμενων…', '', '📋 Requirements template…', '📋 Șablon cerințe…', '📋 Vorlage Anforderungen…', "📋 Modèle d'exigences…", '📋 Plantilla de requisitos…', '📋 Modello requisiti…'),
+    ('Αναφορά H&S σε Excel', '', 'H&S report in Excel', 'Raport H&S în Excel', 'H&S-Bericht in Excel', 'Rapport H&S en Excel', 'Informe H&S en Excel', 'Report H&S in Excel'),
+    ('Υπεργολάβος / άτομο / μηχάνημα', '', 'Subcontractor / person / machine', 'Subcontractant / persoană / utilaj', 'Subunternehmer / Person / Gerät', 'Sous-traitant / personne / engin', 'Subcontratista / persona / máquina', 'Subappaltatore / persona / mezzo'),
+    ('Κατάσταση', '', 'Status', 'Stare', 'Status', 'État', 'Estado', 'Stato'),
+    ('Επόμενη λήξη', '', 'Next expiry', 'Următoarea expirare', 'Nächster Ablauf', 'Prochaine expiration', 'Próximo vencimiento', 'Prossima scadenza'),
+    ('Απαίτηση', '', 'Requirement', 'Cerință', 'Anforderung', 'Exigence', 'Requisito', 'Requisito'),
+    ('Λήξη', '', 'Expiry', 'Expirare', 'Ablauf', 'Expiration', 'Vencimiento', 'Scadenza'),
+    ('Αρχεία', '', 'Files', 'Fișiere', 'Dateien', 'Fichiers', 'Archivos', 'File'),
+    ('📎 Αρχεία…', '', '📎 Files…', '📎 Fișiere…', '📎 Dateien…', '📎 Fichiers…', '📎 Archivos…', '📎 File…'),
+    ('PDF, φωτογραφίες κ.λπ. (ή σύρετέ τα πάνω στη γραμμή)', '', 'PDF, photos etc. (or drag them onto the row)', 'PDF, fotografii etc. (sau trageți-le pe rând)', 'PDF, Fotos usw. (oder auf die Zeile ziehen)', 'PDF, photos etc. (ou glissez-les sur la ligne)', 'PDF, fotos etc. (o arrástrelos a la fila)', 'PDF, foto ecc. (o trascinali sulla riga)'),
+    ('Ή διπλό κλικ στη στήλη «Αρχεία»', '', 'Or double-click the "Files" column', 'Sau dublu-clic pe coloana „Fișiere”', 'Oder Doppelklick in Spalte „Dateien“', 'Ou double-clic sur la colonne « Fichiers »', 'O doble clic en la columna «Archivos»', 'O doppio clic sulla colonna «File»'),
+    ('📅 Λήξη…', '', '📅 Expiry…', '📅 Expirare…', '📅 Ablauf…', '📅 Expiration…', '📅 Vencimiento…', '📅 Scadenza…'),
+    ('Ή διπλό κλικ στη στήλη «Λήξη»', '', 'Or double-click the "Expiry" column', 'Sau dublu-clic pe coloana „Expirare”', 'Oder Doppelklick in Spalte „Ablauf“', 'Ou double-clic sur la colonne « Expiration »', 'O doble clic en la columna «Vencimiento»', 'O doppio clic sulla colonna «Scadenza»'),
+    ('✔ Υπάρχει', '', '✔ Available', '✔ Există', '✔ Vorhanden', '✔ Disponible', '✔ Disponible', '✔ Presente'),
+    ('Υπάρχει (και χωρίς αρχείο)', '', 'Available (even without a file)', 'Există (și fără fișier)', 'Vorhanden (auch ohne Datei)', 'Disponible (même sans fichier)', 'Disponible (aun sin archivo)', 'Presente (anche senza file)'),
+    ('➖ Δεν απαιτείται', '', '➖ Not required', '➖ Nu e necesar', '➖ Nicht erforderlich', '➖ Non requis', '➖ No requerido', '➖ Non richiesto'),
+    ('➕ Επιπλέον απαίτηση', '', '➕ Extra requirement', '➕ Cerință suplimentară', '➕ Zusätzliche Anforderung', '➕ Exigence supplémentaire', '➕ Requisito adicional', '➕ Requisito aggiuntivo'),
+    ('Μόνο για αυτό το στοιχείο', '', 'Only for this item', 'Doar pentru acest element', 'Nur für diesen Eintrag', 'Seulement pour cet élément', 'Solo para este elemento', 'Solo per questo elemento'),
+    ('— Χωρίς υπεργολάβο —', '', '— No subcontractor —', '— Fără subcontractant —', '— Ohne Subunternehmer —', '— Sans sous-traitant —', '— Sin subcontratista —', '— Senza subappaltatore —'),
+    ('— ορίστε —', '', '— set —', '— setați —', '— festlegen —', '— à définir —', '— definir —', '— imposta —'),
+    ('Τεχνικός ασφαλείας', '', 'Safety technician', 'Tehnician de securitate', 'Sicherheitsfachkraft', 'Technicien sécurité', 'Técnico de seguridad', 'Tecnico della sicurezza'),
+    ('Υπεύθυνος', '', 'Contact', 'Responsabil', 'Ansprechpartner', 'Responsable', 'Responsable', 'Referente'),
+    ('Ειδικότητα', '', 'Trade', 'Specialitate', 'Gewerk', 'Métier', 'Oficio', 'Mansione'),
+    ('Τηλ.', '', 'Tel.', 'Tel.', 'Tel.', 'Tél.', 'Tel.', 'Tel.'),
+    ('Αρ.', '', 'No.', 'Nr.', 'Nr.', 'N°', 'N.º', 'N.'),
+    ('Χειριστής', '', 'Operator', 'Operator', 'Bediener', 'Conducteur', 'Operador', 'Operatore'),
+    ('Όνομα *:', '', 'Name *:', 'Nume *:', 'Name *:', 'Nom * :', 'Nombre *:', 'Nome *:'),
+    ('Υπεργολάβος:', '', 'Subcontractor:', 'Subcontractant:', 'Subunternehmer:', 'Sous-traitant :', 'Subcontratista:', 'Subappaltatore:'),
+    ('Τεχνικός ασφαλείας:', '', 'Safety technician:', 'Tehnician de securitate:', 'Sicherheitsfachkraft:', 'Technicien sécurité :', 'Técnico de seguridad:', 'Tecnico della sicurezza:'),
+    ('Υπεύθυνος / τηλέφωνο:', '', 'Contact / phone:', 'Responsabil / telefon:', 'Ansprechpartner / Telefon:', 'Responsable / téléphone :', 'Responsable / teléfono:', 'Referente / telefono:'),
+    ('Ειδικότητα:', '', 'Trade:', 'Specialitate:', 'Gewerk:', 'Métier :', 'Oficio:', 'Mansione:'),
+    ('Τηλέφωνο:', '', 'Phone:', 'Telefon:', 'Telefon:', 'Téléphone :', 'Teléfono:', 'Telefono:'),
+    ('Αρ. κυκλοφορίας / σειράς:', '', 'Registration / serial no.:', 'Nr. înmatriculare / serie:', 'Kennzeichen / Seriennr.:', 'Immatriculation / n° de série :', 'Matrícula / n.º de serie:', 'Targa / n. di serie:'),
+    ('Χειριστής:', '', 'Operator:', 'Operator:', 'Bediener:', 'Conducteur :', 'Operador:', 'Operatore:'),
+    ('Ανενεργό (έφυγε από το έργο – χωρίς ειδοποιήσεις)', '', 'Inactive (left the project – no alerts)', 'Inactiv (a plecat de pe proiect – fără alerte)', 'Inaktiv (Projekt verlassen – keine Hinweise)', 'Inactif (a quitté le projet – sans alertes)', 'Inactivo (dejó el proyecto – sin avisos)', 'Inattivo (ha lasciato il progetto – senza avvisi)'),
+    ('Γράψτε όνομα.', '', 'Enter a name.', 'Introduceți un nume.', 'Namen eingeben.', 'Saisissez un nom.', 'Escriba un nombre.', 'Inserisci un nome.'),
+    ('📋 Πρότυπο προαπαιτούμενων H&S', '', '📋 H&S requirements template', '📋 Șablon cerințe H&S', '📋 Vorlage H&S-Anforderungen', "📋 Modèle d'exigences H&S", '📋 Plantilla de requisitos H&S', '📋 Modello requisiti H&S'),
+    ('Να χρησιμοποιείται και σε νέα έργα', '', 'Also use in new projects', 'Folosește și în proiecte noi', 'Auch in neuen Projekten verwenden', 'Utiliser aussi pour les nouveaux projets', 'Usar también en proyectos nuevos', 'Usa anche nei nuovi progetti'),
+    ('Ειδοποίηση πριν τη λήξη:', '', 'Alert before expiry:', 'Alertă înainte de expirare:', 'Hinweis vor Ablauf:', 'Alerte avant expiration :', 'Aviso antes del vencimiento:', 'Avviso prima della scadenza:'),
+    ('📥 Από Excel / CSV…', '', '📥 From Excel / CSV…', '📥 Din Excel / CSV…', '📥 Aus Excel / CSV…', '📥 Depuis Excel / CSV…', '📥 Desde Excel / CSV…', '📥 Da Excel / CSV…'),
+    ('📤 Πρότυπο Excel', '', '📤 Excel template', '📤 Șablon Excel', '📤 Excel-Vorlage', '📤 Modèle Excel', '📤 Plantilla Excel', '📤 Modello Excel'),
+    ('➕ Γραμμή', '', '➕ Row', '➕ Rând', '➕ Zeile', '➕ Ligne', '➕ Fila', '➕ Riga'),
+    ('📎 Επισύναψη αρχείων…', '', '📎 Attach files…', '📎 Atașare fișiere…', '📎 Dateien anhängen…', '📎 Joindre des fichiers…', '📎 Adjuntar archivos…', '📎 Allega file…'),
+    ('🗑 Αφαίρεση αρχείου', '', '🗑 Remove file', '🗑 Elimină fișierul', '🗑 Datei entfernen', '🗑 Retirer le fichier', '🗑 Quitar archivo', '🗑 Rimuovi file'),
+    ('✔ Υπάρχει (χωρίς αρχείο)', '', '✔ Available (no file)', '✔ Există (fără fișier)', '✔ Vorhanden (ohne Datei)', '✔ Disponible (sans fichier)', '✔ Disponible (sin archivo)', '✔ Presente (senza file)'),
+    ('📝 Σημειώσεις…', '', '📝 Notes…', '📝 Note…', '📝 Notizen…', '📝 Notes…', '📝 Notas…', '📝 Note…'),
+    ('🗑 Αφαίρεση επιπλέον απαίτησης', '', '🗑 Remove extra requirement', '🗑 Elimină cerința suplimentară', '🗑 Zusätzliche Anforderung entfernen', "🗑 Retirer l'exigence supplémentaire", '🗑 Quitar requisito adicional', '🗑 Rimuovi requisito aggiuntivo'),
+    ('Έχει ημερομηνία λήξης;', '', 'Does it have an expiry date?', 'Are dată de expirare?', 'Hat es ein Ablaufdatum?', "A-t-il une date d'expiration ?", '¿Tiene fecha de vencimiento?', 'Ha una data di scadenza?'),
+    ('Το αρχείο δεν υπάρχει σε αυτόν τον υπολογιστή.', '', 'The file is not on this computer.', 'Fișierul nu există pe acest calculator.', 'Die Datei ist nicht auf diesem Computer.', "Le fichier n'est pas sur cet ordinateur.", 'El archivo no está en este equipo.', 'Il file non è su questo computer.'),
+    ('έληξε πριν {0} ημ.', '', 'expired {0} d ago', 'expirat acum {0} z', 'vor {0} T abgelaufen', 'expiré il y a {0} j', 'vencido hace {0} d', 'scaduto da {0} gg'),
+    ('λήγει σήμερα', '', 'expires today', 'expiră azi', 'läuft heute ab', "expire aujourd'hui", 'vence hoy', 'scade oggi'),
+    ('σε {0} ημ.', '', 'in {0} d', 'în {0} z', 'in {0} T', 'dans {0} j', 'en {0} d', 'tra {0} gg'),
+    ('🦺 Άνοιγμα H&&S', '', '🦺 Open H&&S', '🦺 Deschide H&&S', '🦺 H&&S öffnen', '🦺 Ouvrir H&&S', '🦺 Abrir H&&S', '🦺 Apri H&&S'),
+    ('Ημερομηνία λήξης – {0}\n(π.χ. 31/12/2026 · κενό = χωρίς):', '', 'Expiry date – {0}\n(e.g. 31/12/2026 · empty = none):', 'Data expirării – {0}\n(ex. 31/12/2026 · gol = fără):', 'Ablaufdatum – {0}\n(z. B. 31/12/2026 · leer = keins):', "Date d'expiration – {0}\n(p. ex. 31/12/2026 · vide = aucune) :", 'Fecha de vencimiento – {0}\n(p. ej. 31/12/2026 · vacío = ninguna):', 'Data di scadenza – {0}\n(es. 31/12/2026 · vuoto = nessuna):'),
+    ('Σύμβαση υπεργολαβίας', '', 'Subcontract agreement'),
+    ('Τεχνικός ασφαλείας (ανάθεση)', '', 'Safety technician (appointment)'),
+    ('Ασφαλιστική ενημερότητα (ΕΦΚΑ)', '', 'Social security clearance (EFKA)'),
+    ('Φορολογική ενημερότητα', '', 'Tax clearance'),
+    ('Ασφάλιση αστικής ευθύνης', '', 'Public liability insurance'),
+    ('Εκτίμηση επαγγελματικού κινδύνου', '', 'Occupational risk assessment'),
+    ('Method statement / μεθοδολογία', '', 'Method statement'),
+    ('Κατάσταση προσωπικού (Εργάνη)', '', 'Staff list (Ergani)'),
+    ('Ταυτότητα / διαβατήριο', '', 'ID card / passport'),
+    ('Αναγγελία πρόσληψης (Εργάνη)', '', 'Hiring notification (Ergani)'),
+    ('Ιατρική καταλληλότητα', '', 'Medical fitness'),
+    ('Εκπαίδευση ασφάλειας (induction)', '', 'Safety induction'),
+    ('Παραλαβή ΜΑΠ', '', 'PPE issued'),
+    ('Άδεια / πτυχίο ειδικότητας', '', 'Trade licence / certificate'),
+    ('Εργασία σε ύψος (πιστοποίηση)', '', 'Work at height (certification)'),
+    ('Άδεια κυκλοφορίας / πινακίδα ΜΕ', '', 'Registration / ME plate'),
+    ('Ασφάλεια μηχανήματος', '', 'Machine insurance'),
+    ('Πιστοποίηση / έλεγχος μηχανήματος', '', 'Machine certification / inspection'),
+    ('Άδεια χειριστή', '', 'Operator licence'),
+    ('Βιβλίο συντήρησης', '', 'Maintenance log'),
+    ('Ημερήσιος έλεγχος (checklist)', '', 'Daily inspection (checklist)'),
+    ('👋 <b>Καλωσήρθες!</b> Στήσε το έργο σε 1 λεπτό: <b>📅 αυτόματα</b> από χρονοδιάγραμμα (.mpp / .xml / .xer – ή σύρε το αρχείο μέσα στο παράθυρο) ή <b>✍ χειροκίνητα</b> με δικά σου επίπεδα και εργασίες.', '', '👋 <b>Welcome!</b> Set up the project in 1 minute: <b>📅 automatically</b> from a schedule (.mpp / .xml / .xer – or drag the file into the window) or <b>✍ manually</b> with your own levels and tasks.', '👋 <b>Bun venit!</b> Configurează proiectul în 1 minut: <b>📅 automat</b> din grafic (.mpp / .xml / .xer – sau trage fișierul în fereastră) sau <b>✍ manual</b> cu nivelurile și lucrările tale.', '👋 <b>Willkommen!</b> Projekt in 1 Minute anlegen: <b>📅 automatisch</b> aus einem Zeitplan (.mpp / .xml / .xer – oder Datei ins Fenster ziehen) oder <b>✍ manuell</b> mit eigenen Ebenen und Arbeiten.', '👋 <b>Bienvenue !</b> Créez le projet en 1 minute : <b>📅 automatiquement</b> depuis un planning (.mpp / .xml / .xer – ou glissez le fichier dans la fenêtre) ou <b>✍ manuellement</b> avec vos niveaux et tâches.', '👋 <b>¡Bienvenido!</b> Cree el proyecto en 1 minuto: <b>📅 automático</b> desde un cronograma (.mpp / .xml / .xer – o arrastre el archivo a la ventana) o <b>✍ manual</b> con sus propios niveles y tareas.', '👋 <b>Benvenuto!</b> Imposta il progetto in 1 minuto: <b>📅 automatico</b> da un cronoprogramma (.mpp / .xml / .xer – o trascina il file nella finestra) o <b>✍ manuale</b> con i tuoi livelli e attività.'),
     ('Επίπεδο / εργασία', '', 'Level / task', 'Nivel / lucrare', 'Ebene / Arbeit', 'Niveau / tâche', 'Nivel / tarea', 'Livello / attività'),
     ('Ημέρες', '', 'Days', 'Zile', 'Tage', 'Jours', 'Días', 'Giorni'),
     ('Βαρύτητα', '', 'Weight', 'Pondere', 'Gewicht', 'Poids', 'Peso', 'Peso'),
