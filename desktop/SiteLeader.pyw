@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.20.0"
+APP_VERSION = "1.21.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1282,10 +1282,13 @@ def nonwork_days(p, d1, d2, weekly=True):
              if parse_date(x.get("date"))}
     hol = {parse_date(d) for d in (p.get("schedule") or {}).get("holidays", []) if parse_date(d)}
     mode = int(p.get("day_mode", 0))
+    worked = {parse_date(x.get("date")) for x in p.get("log", [])}      # γράφτηκε ημερολόγιο = δουλέψαμε
     out, d = [], d1
     while d and d2 and d <= d2:
         if d in stops:
             out.append((d, "stop", stops[d]))
+        elif d in worked:
+            pass
         elif d in hol:
             out.append((d, "hol", "Αργία (χρονοδιάγραμμα)"))
         elif weekly and not is_work(d, mode):
@@ -4315,11 +4318,14 @@ def ds_auto(p, d, store=None):
             staff[k] = staff.get(k, 0) + int(y.get("n") or 0)
     mach = {}
     for x in es:
+        eh = entry_hours(p, x)
         for name, q in ds_parse_machines(x.get("machines")):
             key = ds_fold(name)
-            if key not in mach or q > mach[key][1]:
-                mach[key] = [name, q]
-    hrs = f"{work_hours(p, d):g}"
+            if key not in mach:
+                mach[key] = [name, q, eh]
+            else:
+                mach[key][1] = max(mach[key][1], q); mach[key][2] = max(mach[key][2], eh)
+    day_h = max([entry_hours(p, x) for x in es] or [work_hours(p, d)])
     works, seen = {}, set()
     for x in es:
         t = c.by_id.get(x.get("task"))
@@ -4368,10 +4374,11 @@ def ds_auto(p, d, store=None):
             out += [f"{i}. {ln}" for i, ln in enumerate(lines, 1)]
         return "\n".join(out)
     return {"sheet_no": ds_sheet_no(p, d),
-            "hours": p.get("sheet_hours") or f"{work_hours_cfg(p)['start']} – {work_hours_cfg(p)['end']}",
+            "hours": p.get("sheet_hours") or (f"{work_hours_cfg(p)['start']} – {work_hours_cfg(p)['end']}"
+                                              if abs(day_h - work_hours(p, d)) < 0.01 else f"{day_h:g} h"),
             "weather_key": wk, "weather_am": "", "weather_pm": "", "temp": temp,
             "staff": ds_order_staff([[k, v] for k, v in staff.items()]),
-            "equipment": sorted([[v[0], f"{v[1]:g}", hrs] for v in mach.values()], key=lambda r: -ds_num(r[1])),
+            "equipment": sorted([[v[0], f"{v[1]:g}", f"{v[2]:g}"] for v in mach.values()], key=lambda r: -ds_num(r[1])),
             "texts": {"works": block(works), "planned": block(planned),
                       "incidents": (f"⛔ {stop}" if stop is not None else "")},
             "photos": photos, "stop": stop}
@@ -11563,16 +11570,534 @@ class MspViewer(QWidget):
             self.load(u[0])
 
 
-class NewProjectWizard(QDialog):
-    """🧙 Οδηγός νέου έργου – 5 απλές ερωτήσεις, μετά όλα έτοιμα."""
+def expand_names(text):
+    """«ΖΥΓΟΣ 1-3, ΠΥΛΗ 830» → ['ΖΥΓΟΣ 1', 'ΖΥΓΟΣ 2', 'ΖΥΓΟΣ 3', 'ΠΥΛΗ 830'] (εύρος με - ή – στο τέλος)."""
+    import re
+    out = []
+    for part in re.split(r"[,;\n]", text or ""):
+        part = " ".join(part.split())
+        if not part:
+            continue
+        m = re.match(r"^(.*?)(\d+)\s*[-–]\s*(\d+)(\D*)$", part)
+        if m and int(m.group(3)) >= int(m.group(2)) and int(m.group(3)) - int(m.group(2)) <= 300:
+            a, b, w = int(m.group(2)), int(m.group(3)), len(m.group(2))
+            pad = w if m.group(2).startswith("0") else 0
+            out += [f"{m.group(1)}{str(i).zfill(pad)}{m.group(4)}" for i in range(a, b + 1)]
+        else:
+            out.append(part)
+    return out
 
-    STEPS = ["Έργο", "Θεμέλια", "Εργασίες", "Πρόγραμμα", "Έτοιμο"]
+
+class StructureTree(QTreeWidget):
+    """🏗 Δομή έργου: επίπεδα (π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3 · ΗΛΕΚΤΡΟΜΗΧΑΝΟΛΟΓΙΚΑ) και εργασίες μέσα τους.
+    Διπλό κλικ = μετονομασία · σύρσιμο = μετακίνηση · Delete = διαγραφή."""
+    KIND = Qt.ItemDataRole.UserRole + 40
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setColumnCount(3)
+        self.setHeaderLabels(["Επίπεδο / εργασία", "Ημέρες", "Βαρύτητα"])
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for c_ in (1, 2):
+            self.header().setSectionResizeMode(c_, QHeaderView.ResizeMode.ResizeToContents)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
+                             | QAbstractItemView.EditTrigger.SelectedClicked)
+        self.setAlternatingRowColors(True)
+        self.setUniformRowHeights(True)
+        self.setIndentation(22)
+        st = self.style()
+        self.ic_grp = st.standardIcon(st.StandardPixmap.SP_DirIcon)
+        self.ic_task = st.standardIcon(st.StandardPixmap.SP_FileIcon)
+        self.itemChanged.connect(self._changed)
+
+    # ── στοιχεία
+    def is_group(self, it):
+        return it is not None and it.data(0, self.KIND) == "g"
+
+    def make_group(self, name, parent=None, index=None):
+        it = QTreeWidgetItem([name, "", ""])
+        it.setData(0, self.KIND, "g")
+        it.setIcon(0, self.ic_grp)
+        f = it.font(0); f.setBold(True); it.setFont(0, f)
+        it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
+                    | Qt.ItemFlag.ItemIsDragEnabled | Qt.ItemFlag.ItemIsDropEnabled)
+        self._put(it, parent, index)
+        it.setExpanded(True)
+        return it
+
+    def make_task(self, name, parent=None, days=1, weight=5, tid=None, lib=None, index=None):
+        it = QTreeWidgetItem([name, str(int(days or 1)), str(int(weight or 5))])
+        it.setData(0, self.KIND, "t")
+        it.setData(0, Qt.ItemDataRole.UserRole, {"id": tid, "lib": lib or {}, "days0": int(days or 1)})
+        it.setIcon(0, self.ic_task)
+        for c_ in (1, 2):
+            it.setTextAlignment(c_, Qt.AlignmentFlag.AlignCenter)
+        it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
+                    | Qt.ItemFlag.ItemIsDragEnabled)
+        self._put(it, parent, index)
+        return it
+
+    def _put(self, it, parent, index):
+        if parent is None:
+            if index is None:
+                self.addTopLevelItem(it)
+            else:
+                self.insertTopLevelItem(index, it)
+        else:
+            if index is None:
+                parent.addChild(it)
+            else:
+                parent.insertChild(index, it)
+
+    def _changed(self, it, col):
+        if col in (1, 2) and not self.is_group(it):
+            v = "".join(ch for ch in it.text(col) if ch.isdigit())
+            v = str(max(1, min(999 if col == 1 else 10, int(v or 1))))
+            if v != it.text(col):
+                self.blockSignals(True); it.setText(col, v); self.blockSignals(False)
+        elif col == 0:
+            t_ = " ".join(it.text(0).replace("›", "-").split())
+            if t_ != it.text(0):
+                self.blockSignals(True); it.setText(0, t_ or "—"); self.blockSignals(False)
+
+    def target_group(self):
+        """Η ομάδα όπου μπαίνει κάτι νέο: η επιλεγμένη ομάδα, ή η ομάδα της επιλεγμένης εργασίας."""
+        it = self.currentItem()
+        if it is None:
+            return None
+        return it if self.is_group(it) else it.parent()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Delete and self.state() != QAbstractItemView.State.EditingState:
+            self.parent_dialog_delete()
+            return
+        super().keyPressEvent(e)
+
+    def parent_dialog_delete(self):
+        for it in self.selectedItems():
+            par = it.parent()
+            (par.removeChild(it) if par else self.takeTopLevelItem(self.indexOfTopLevelItem(it)))
+
+    def dropEvent(self, e):
+        super().dropEvent(e)
+        for it in self.all_items():
+            if self.is_group(it):
+                it.setExpanded(True)
+
+    def all_items(self):
+        out = []
+        it = QTreeWidgetItemIterator(self)
+        while it.value():
+            out.append(it.value()); it += 1
+        return out
+
+    def path_of(self, it):
+        names = []
+        p_ = it
+        while p_ is not None:
+            if self.is_group(p_):
+                names.insert(0, p_.text(0).strip())
+            p_ = p_.parent()
+        return names
+
+    # ── από / προς έργο
+    def load_project(self, p):
+        self.clear()
+        groups = {}
+
+        def chain(path):
+            parent = None
+            for i in range(len(path)):
+                key = tuple(path[:i + 1])
+                if key not in groups:
+                    groups[key] = self.make_group(path[i], parent)
+                parent = groups[key]
+            return parent
+        units = {u["id"]: u for u in p.get("units", [])}
+        for u in p.get("units", []):
+            g = chain([x.strip() for x in u["name"].split("›") if x.strip()] or ["Γενικά"])
+            g.setData(0, Qt.ItemDataRole.UserRole, PATH_SEP.join(x.strip() for x in u["name"].split("›") if x.strip()))
+        mode = int(p.get("day_mode", 0))
+        for t in p.get("tasks", []):
+            u = units.get(t.get("unit"))
+            g = chain([x.strip() for x in (u["name"] if u else "Γενικά").split("›") if x.strip()] or ["Γενικά"])
+            ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
+            days = count_days(ps, pe, mode) if ps and pe else 1
+            self.make_task(t["name"], g, max(1, days), t.get("weight", 5), t["id"])
+        self.expandAll()
+
+    def structure(self):
+        """[(διαδρομή ομάδων, στοιχείο εργασίας ή None για κενή ομάδα)] με τη σειρά του δέντρου."""
+        out = []
+        for it in self.all_items():
+            if self.is_group(it):
+                if it.childCount() == 0:
+                    out.append((self.path_of(it), None, it.data(0, Qt.ItemDataRole.UserRole)))
+            else:
+                g = it.parent()
+                out.append((self.path_of(it), it, g.data(0, Qt.ItemDataRole.UserRole) if g is not None else None))
+        return out
+
+
+class StructureEditor(QWidget):
+    """Το δέντρο + τα κουμπιά του (χρησιμοποιείται στον οδηγό και στο «🏗 Δομή έργου»)."""
+
+    def __init__(self, win, parent=None):
+        super().__init__(parent)
+        self.win = win
+        v = QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0)
+        tip = QLabel(f"<span style='color:{T['muted']}'>📁 <b>Επίπεδα</b> όπως θέλεις: π.χ. <b>ΠΥΛΗ 830</b> › <b>ΖΥΓΟΣ 3</b> › "
+                     "εργασίες, ή <b>ΗΛΕΚΤΡΟΜΗΧΑΝΟΛΟΓΙΚΑ</b> › εργασίες. Πολλά μαζί με κόμμα ή εύρος: "
+                     "<b>ΖΥΓΟΣ 1-5</b>. Διπλό κλικ = μετονομασία · σύρετε για μετακίνηση · Del = διαγραφή.</span>")
+        tip.setWordWrap(True)
+        v.addWidget(tip)
+        h = QHBoxLayout()
+
+        def btn(txt, fn, tip_=""):
+            b = QPushButton(txt); b.setToolTip(tip_); b.clicked.connect(fn); h.addWidget(b); return b
+        btn("📁 Νέο επίπεδο", lambda: self.add_groups(False), "Νέα ομάδα στο ίδιο επίπεδο με την επιλεγμένη")
+        btn("📂 Υπο-επίπεδο", lambda: self.add_groups(True), "Νέα ομάδα μέσα στην επιλεγμένη")
+        bt = QToolButton(); bt.setText("🔧 Εργασίες ▾")
+        bt.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        mt = QMenu(bt)
+        mt.addAction("📚 Από τη βιβλιοθήκη…", self.add_from_library)
+        mt.addAction("✏️ Νέες (γράφω εγώ)…", self.add_free_tasks)
+        bt.setMenu(mt); h.addWidget(bt)
+        bc = QToolButton(); bc.setText("⧉ Αντιγραφή ▾")
+        bc.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        mc = QMenu(bc)
+        mc.addAction("⧉ Διπλότυπο της επιλογής", self.duplicate)
+        mc.addAction("📋 Οι εργασίες της ομάδας και σε άλλες ομάδες…", self.copy_to_groups)
+        bc.setMenu(mc); h.addWidget(bc)
+        btn("✏️", self.rename, "Μετονομασία (ή διπλό κλικ)").setFixedWidth(38)
+        btn("▲", lambda: self.move(-1), "Πάνω").setFixedWidth(34)
+        btn("▼", lambda: self.move(1), "Κάτω").setFixedWidth(34)
+        btn("🗑", self.delete, "Διαγραφή (Del)").setFixedWidth(38)
+        h.addStretch()
+        btn("🧱 Γρήγορο γέμισμα…", self.quick_fill, "Π.χ. 10 θεμέλια Θ1…Θ10 με τις ίδιες εργασίες")
+        v.addLayout(h)
+        self.tree = StructureTree(self)
+        self.tree.parent_dialog_delete = self.delete
+        v.addWidget(self.tree, 1)
+        self.lbl = QLabel(); v.addWidget(self.lbl)
+        self.tree.model().rowsInserted.connect(lambda *_: QTimer.singleShot(0, self.upd))
+        self.tree.model().rowsRemoved.connect(lambda *_: QTimer.singleShot(0, self.upd))
+        self.upd()
+
+    def upd(self):
+        items = self.tree.all_items()
+        ng = sum(1 for x in items if self.tree.is_group(x))
+        self.lbl.setText(f"📁 {ng} επίπεδα  ·  🔧 {len(items) - ng} εργασίες")
+
+    def add_groups(self, inside):
+        cur = self.tree.currentItem()
+        if inside:
+            parent = self.tree.target_group()
+        else:
+            g = cur if self.tree.is_group(cur) else (cur.parent() if cur is not None else None)
+            parent = g.parent() if g is not None else None
+        where = f" μέσα σε «{parent.text(0)}»" if parent is not None else ""
+        txt, ok = QInputDialog.getText(self, "📁 Νέο επίπεδο", f"Όνομα{where} (πολλά με κόμμα ή εύρος, π.χ. ΖΥΓΟΣ 1-5):")
+        if not ok:
+            return
+        last = None
+        for n in expand_names(txt):
+            last = self.tree.make_group(n.replace("›", "-"), parent)
+        if parent is not None:
+            parent.setExpanded(True)
+        if last is not None:
+            self.tree.setCurrentItem(last)
+
+    def _parent_for_tasks(self):
+        g = self.tree.target_group()
+        return g
+
+    def add_from_library(self):
+        lib = self.win.store.library
+        d = QDialog(self); d.setWindowTitle("📚 Εργασίες από τη βιβλιοθήκη"); d.resize(520, 560)
+        v = QVBoxLayout(d)
+        g = self._parent_for_tasks()
+        v.addWidget(QLabel(f"Θα μπουν στο: <b>{_h(PATH_SEP.join(self.tree.path_of(g)) if g else 'πάνω επίπεδο')}</b><br>"
+                           "Τσεκάρετε και σύρετε για τη σειρά."))
+        lst = QListWidget(); lst.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        for x in lib:
+            it = QListWidgetItem(f"{x['name']}   ·  {x.get('days', 1)} ημ.")
+            it.setData(Qt.ItemDataRole.UserRole, x)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Unchecked)
+            lst.addItem(it)
+        v.addWidget(lst, 1)
+        bb = ok_cancel(d); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if not d.exec():
+            return
+        for i in range(lst.count()):
+            it = lst.item(i)
+            if it.checkState() == Qt.CheckState.Checked:
+                x = it.data(Qt.ItemDataRole.UserRole)
+                self.tree.make_task(x["name"], g, x.get("days", 1), x.get("weight", 5), None, x)
+        if g is not None:
+            g.setExpanded(True)
+
+    def add_free_tasks(self):
+        g = self._parent_for_tasks()
+        where = PATH_SEP.join(self.tree.path_of(g)) if g else "πάνω επίπεδο"
+        txt, ok = QInputDialog.getMultiLineText(self, "✏️ Νέες εργασίες", f"Στο «{where}» – μία εργασία ανά γραμμή:")
+        if not ok:
+            return
+        lib = {_noacc(x["name"]).upper(): x for x in self.win.store.library}
+        for ln in (txt or "").splitlines():
+            n = " ".join(ln.replace("›", "-").split())
+            if n:
+                x = lib.get(_noacc(n).upper())
+                self.tree.make_task(n, g, (x or {}).get("days", 1), (x or {}).get("weight", 5), None, x)
+        if g is not None:
+            g.setExpanded(True)
+
+    def _clone(self, it, parent, index=None):
+        if self.tree.is_group(it):
+            n = self.tree.make_group(it.text(0), parent, index)
+            for i in range(it.childCount()):
+                self._clone(it.child(i), n)
+            return n
+        d_ = it.data(0, Qt.ItemDataRole.UserRole) or {}
+        return self.tree.make_task(it.text(0), parent, it.text(1), it.text(2), None, d_.get("lib"), index)
+
+    def duplicate(self):
+        for it in self.tree.selectedItems():
+            par = it.parent()
+            idx = (par.indexOfChild(it) if par else self.tree.indexOfTopLevelItem(it)) + 1
+            n = self._clone(it, par, idx)
+            if self.tree.is_group(n):
+                n.setText(0, n.text(0) + " (2)")
+                n.setExpanded(True)
+
+    def copy_to_groups(self):
+        src = self.tree.target_group()
+        if src is None:
+            QMessageBox.information(self, "Αντιγραφή", "Επιλέξτε πρώτα μια ομάδα (επίπεδο).")
+            return
+        groups = [x for x in self.tree.all_items() if self.tree.is_group(x) and x is not src]
+        if not groups:
+            return
+        d = QDialog(self); d.setWindowTitle("📋 Αντιγραφή εργασιών"); d.resize(520, 560)
+        v = QVBoxLayout(d)
+        v.addWidget(QLabel(f"Οι εργασίες του <b>{_h(src.text(0))}</b> και στα:"))
+        lst = QListWidget()
+        for x in groups:
+            it = QListWidgetItem(PATH_SEP.join(self.tree.path_of(x)))
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Unchecked)
+            lst.addItem(it)
+        v.addWidget(lst, 1)
+        h = QHBoxLayout()
+        b = QPushButton("✅ Όλα"); b.clicked.connect(lambda: [lst.item(i).setCheckState(Qt.CheckState.Checked)
+                                                           for i in range(lst.count())]); h.addWidget(b)
+        h.addStretch(); v.addLayout(h)
+        bb = ok_cancel(d); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if not d.exec():
+            return
+        tasks = [src.child(i) for i in range(src.childCount()) if not self.tree.is_group(src.child(i))]
+        for i in range(lst.count()):
+            if lst.item(i).checkState() == Qt.CheckState.Checked:
+                g = groups[i]
+                have = {g.child(k).text(0) for k in range(g.childCount())}
+                for t_ in tasks:
+                    if t_.text(0) not in have:
+                        self._clone(t_, g)
+
+    def rename(self):
+        it = self.tree.currentItem()
+        if it is not None:
+            self.tree.editItem(it, 0)
+
+    def move(self, d):
+        it = self.tree.currentItem()
+        if it is None:
+            return
+        par = it.parent()
+        if par is None:
+            i = self.tree.indexOfTopLevelItem(it); j = i + d
+            if 0 <= j < self.tree.topLevelItemCount():
+                exp = it.isExpanded(); self.tree.takeTopLevelItem(i); self.tree.insertTopLevelItem(j, it)
+                it.setExpanded(exp)
+        else:
+            i = par.indexOfChild(it); j = i + d
+            if 0 <= j < par.childCount():
+                exp = it.isExpanded(); par.takeChild(i); par.insertChild(j, it); it.setExpanded(exp)
+        self.tree.setCurrentItem(it)
+
+    def delete(self):
+        sel = self.tree.selectedItems()
+        if not sel:
+            return
+        n_t = 0
+        for it in sel:
+            stack = [it]
+            while stack:
+                x = stack.pop()
+                if not self.tree.is_group(x) and (x.data(0, Qt.ItemDataRole.UserRole) or {}).get("id"):
+                    n_t += 1
+                stack += [x.child(i) for i in range(x.childCount())]
+        if n_t and not ask(self, "Διαγραφή", f"Θα διαγραφούν {n_t} υπάρχουσες εργασίες (με την πρόοδο και το "
+                                             "ημερολόγιό τους) όταν πατήσετε «Αποθήκευση». Συνέχεια;"):
+            return
+        for it in sel:
+            par = it.parent()
+            try:
+                (par.removeChild(it) if par else self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(it)))
+            except RuntimeError:
+                pass
+
+    def quick_fill(self):
+        d = QDialog(self); d.setWindowTitle("🧱 Γρήγορο γέμισμα"); d.resize(560, 620)
+        v = QVBoxLayout(d)
+        f = QFormLayout()
+        ed = QLineEdit("Θ1-10"); ed.setToolTip("Με κόμμα ή εύρος, π.χ. ΖΥΓΟΣ 1-5, ΠΥΛΗ 830")
+        f.addRow("Ομάδες (π.χ. Θ1-10 ή ΖΥΓΟΣ 1-5):", ed)
+        g = self.tree.target_group()
+        ck = QCheckBox(f"μέσα στο «{g.text(0)}»" if g is not None else "στο πάνω επίπεδο")
+        ck.setChecked(g is not None); ck.setEnabled(g is not None)
+        f.addRow("", ck)
+        v.addLayout(f)
+        v.addWidget(QLabel("Εργασίες σε κάθε ομάδα (τσεκάρετε, σύρετε για τη σειρά):"))
+        lst = QListWidget(); lst.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        for x in self.win.store.library:
+            it = QListWidgetItem(f"{x['name']}   ·  {x.get('days', 1)} ημ.")
+            it.setData(Qt.ItemDataRole.UserRole, x)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if x.get("category") == "Θεμελίωση" else Qt.CheckState.Unchecked)
+            lst.addItem(it)
+        v.addWidget(lst, 1)
+        bb = ok_cancel(d); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if not d.exec():
+            return
+        parent = g if ck.isChecked() else None
+        lib = [lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(lst.count())
+               if lst.item(i).checkState() == Qt.CheckState.Checked]
+        for n in expand_names(ed.text()):
+            grp = self.tree.make_group(n.replace("›", "-"), parent)
+            for x in lib:
+                self.tree.make_task(x["name"], grp, x.get("days", 1), x.get("weight", 5), None, x)
+            grp.setExpanded(False)
+
+
+def apply_structure(p, struct, start=None, chain=True, offset=0):
+    """Εφαρμόζει τη δομή του δέντρου στο έργο: ομάδες → θεμέλια/ζώνες (όνομα «Α › Β»), εργασίες με σειρά.
+    Υπάρχουσες εργασίες κρατούν πρόοδο, ημερολόγιο και φωτογραφίες· νέες παίρνουν πρόγραμμα· όσες λείπουν διαγράφονται."""
+    mode = int(p.get("day_mode", 0))
+    by_name = {}
+    for u in p.get("units", []):
+        by_name.setdefault(PATH_SEP.join(x.strip() for x in u["name"].split("›") if x.strip()), u)
+    old_tasks = {t["id"]: t for t in p.get("tasks", [])}
+    units, tasks, seen_u = [], [], set()
+
+    def unit_for(path, orig=None):
+        name = PATH_SEP.join(path) if path else "Γενικά"
+        u = by_name.get(name)
+        if u is None and orig and orig in by_name and by_name[orig]["id"] not in seen_u:
+            u = by_name.pop(orig)                         # μετονομασία: ίδιο θεμέλιο, νέο όνομα
+            u["name"] = name
+            by_name[name] = u
+        if u is None:
+            u = {"id": new_id(), "name": name}
+            by_name[name] = u
+        if u["id"] not in seen_u:
+            seen_u.add(u["id"]); units.append(u)
+        return u
+    base = next_work(start or dt.date.today(), mode)
+    unit_cursor, unit_prev, n_unit = {}, {}, 0
+    for path, it, orig in struct:
+        u = unit_for(path, orig)
+        if it is None:
+            continue
+        info = it.data(0, Qt.ItemDataRole.UserRole) or {}
+        days = max(1, int(ds_num(it.text(1)) or 1))
+        w = max(1, min(10, int(ds_num(it.text(2)) or 5)))
+        t = old_tasks.pop(info.get("id"), None) if info.get("id") else None
+        if t is not None:
+            t["name"], t["unit"], t["weight"] = it.text(0).strip(), u["id"], w
+            if days != info.get("days0") and parse_date(t.get("plan_start")):
+                t["plan_end"] = add_work_days(parse_date(t["plan_start"]), days, mode).isoformat()
+        else:
+            x = info.get("lib") or {}
+            t = {"id": new_id(), "unit": u["id"], "name": it.text(0).strip(), "category": x.get("category", ""),
+                 "weight": w, "uom": x.get("uom", ""), "qty_total": float(x.get("qty", 0) or 0),
+                 "checklist": [{"text": c_, "done": False} for c_ in x.get("checklist", [])]}
+            migrate_task(t, {"units": [u], "day_mode": mode})
+            if u["id"] not in unit_cursor:
+                prevs = [y for y in tasks if y["unit"] == u["id"] and parse_date(y.get("plan_end"))]
+                if prevs:
+                    unit_cursor[u["id"]] = next_work(parse_date(prevs[-1]["plan_end"]) + dt.timedelta(days=1), mode)
+                else:
+                    unit_cursor[u["id"]] = next_work(add_work_days(base, offset * n_unit + 1, mode)
+                                                     if offset and n_unit else base, mode)
+                    n_unit += 1
+            ps = unit_cursor[u["id"]]
+            pe = add_work_days(ps, days, mode)
+            t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
+            unit_cursor[u["id"]] = next_work(pe + dt.timedelta(days=1), mode)
+            prev = unit_prev.get(u["id"])
+            if chain and prev is not None:
+                t["deps"] = [prev["id"]]
+        unit_prev[u["id"]] = t
+        tasks.append(t)
+    gone = set(old_tasks)
+    for t in tasks:
+        t["deps"] = [i for i in t.get("deps", []) if i not in gone]
+        if t.get("links"):
+            t["links"] = {k: v for k, v in t["links"].items() if k not in gone}
+    p["log"] = [x for x in p.get("log", []) if x.get("task") not in gone]
+    p["tasks"] = tasks
+    p["units"] = units or [{"id": new_id(), "name": "Γενικά"}]
+    return len(gone)
+
+
+class StructureDialog(QDialog):
+    """🏗 Δομή έργου – επεξεργασία επιπέδων και εργασιών υπάρχοντος έργου (αυτόματου ή χειροκίνητου)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.p = win, win.project
+        self.setWindowTitle(f"🏗 Δομή έργου – {self.p['name']}")
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(980, int(scr.width() * 0.9)), min(760, int(scr.height() * 0.9)))
+        v = QVBoxLayout(self)
+        self.ed = StructureEditor(win, self)
+        self.ed.tree.load_project(self.p)
+        self.ed.upd()
+        v.addWidget(self.ed, 1)
+        h = QHBoxLayout()
+        h.addWidget(QLabel("Νέες εργασίες ξεκινούν από:"))
+        self.de = make_date_edit()
+        h.addWidget(self.de)
+        self.ck = QCheckBox("🔗 οι νέες εργασίες κάθε ομάδας γίνονται η μία μετά την άλλη"); self.ck.setChecked(True)
+        h.addWidget(self.ck); h.addStretch()
+        v.addLayout(h)
+        bb = ok_cancel(self); bb.accepted.connect(self._ok); v.addWidget(bb)
+
+    def _ok(self):
+        gone = apply_structure(self.p, self.ed.tree.structure(), self.de.date().toPyDate(), self.ck.isChecked())
+        self.win._save()
+        self.win._fill_units()
+        self.win.refresh()
+        self.win.statusBar().showMessage(f"🏗 Δομή έργου ενημερώθηκε" + (f" · 🗑 {gone} εργασίες" if gone else ""), 6000)
+        self.accept()
+
+
+class NewProjectWizard(QDialog):
+    """🧙 Οδηγός νέου έργου: 📅 αυτόματα από χρονοδιάγραμμα ή ✍ χειροκίνητα με δικά σου επίπεδα και εργασίες."""
+
+    STEPS = ["Τρόπος", "Έργο", "Δομή", "Πρόγραμμα", "Έτοιμο"]
 
     def __init__(self, win, p=None):
         super().__init__(win)
         self.win = win
         self.setWindowTitle("🧙 Οδηγός νέου έργου")
-        self.resize(720, 560)
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(980, int(scr.width() * 0.9)), min(720, int(scr.height() * 0.9)))
         lay = QVBoxLayout(self)
         self.dots = QLabel()
         self.dots.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -11581,17 +12106,35 @@ class NewProjectWizard(QDialog):
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
         big = "font-size:15px;padding:6px;"
+        self.msp = False
+
+        # 0. τρόπος
+        w = QWidget(); v = QVBoxLayout(w)
+        v.addWidget(QLabel("<h2>Πώς θέλεις να στήσεις το έργο;</h2>"))
+
+        def card(title, text, color, dark, fn):
+            b = QPushButton(); b.setMinimumHeight(118)
+            b.setStyleSheet(f"QPushButton{{background:{color};color:white;border:none;border-radius:12px;"
+                            f"text-align:left;padding:14px 18px;}} QPushButton:hover{{background:{dark};}}")
+            lb = QLabel(f"<div style='font-size:19px;font-weight:bold'>{title}</div>"
+                        f"<div style='font-size:13px;margin-top:6px'>{text}</div>")
+            lb.setWordWrap(True); lb.setStyleSheet("color:white;background:transparent;")
+            lb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            hl = QHBoxLayout(b); hl.setContentsMargins(18, 10, 18, 10); hl.addWidget(lb)
+            b.clicked.connect(fn)
+            v.addWidget(b)
+        card("📅  ΑΥΤΟΜΑΤΑ – δίνω χρονοδιάγραμμα",
+             "MS Project (.mpp / .xml / .mpx) ή Primavera (.xer). Εργασίες, ομάδες, ημερομηνίες και εξαρτήσεις περνούν "
+             "μόνα τους. Μετά αλλάζεις ό,τι θέλεις (🏗 Δομή έργου).", C_GREEN, "#1e8449",
+             lambda: (setattr(self, "msp", True), self.accept()))
+        card("✍  ΧΕΙΡΟΚΙΝΗΤΑ – βάζω τις εργασίες μόνος μου",
+             "Φτιάχνεις τα δικά σου επίπεδα: π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › εργασίες, ή ΗΛΕΚΤΡΟΜΗΧΑΝΟΛΟΓΙΚΑ › εργασίες. "
+             "Το πρόγραμμα βγαίνει από τις διάρκειες.", C_BLUE, "#1b6fc2", lambda: self._go(1))
+        v.addStretch()
+        self.stack.addWidget(w)
 
         # 1. έργο
         w = QWidget(); f = QFormLayout(w)
-        self.msp = False
-        bm = QPushButton("📅  Έχω ήδη χρονοδιάγραμμα MS Project (.mpp / .xml) – φέρ' το έτοιμο")
-        bm.setStyleSheet(BIG_BTN % (C_GREEN, "#1e8449"))
-        bm.setMinimumHeight(46)
-        bm.setToolTip("Εργασίες, ομάδες/θεμέλια, ημερομηνίες έναρξης-λήξης και εξαρτήσεις περνούν αυτόματα")
-        bm.clicked.connect(lambda: (setattr(self, "msp", True), self.accept()))
-        f.addRow(bm)
-        f.addRow(QLabel(f"<span style='color:{T['muted']}'>— ή φτιάξ' το από την αρχή σε 5 βήματα: —</span>"))
         f.addRow(QLabel("<h2>1. Πώς λέγεται το έργο;</h2>"))
         self.ed_name = QLineEdit(p["name"] if p and not p.get("_placeholder") else "")
         self.ed_name.setPlaceholderText("π.χ. BESS Αμύνταιο II – Θεμέλια")
@@ -11608,60 +12151,32 @@ class NewProjectWizard(QDialog):
         f.addRow("Ανάδοχος:", self.ed_con)
         self.stack.addWidget(w)
 
-        # 2. θεμέλια
-        w = QWidget(); f = QFormLayout(w)
-        f.addRow(QLabel("<h2>2. Πόσα θεμέλια / ζώνες έχει;</h2>Κάθε θεμέλιο θα έχει τις ίδιες εργασίες."))
-        self.sp_n = QSpinBox(); self.sp_n.setRange(1, 500); self.sp_n.setValue(10); self.sp_n.setStyleSheet(big)
-        self.ed_pre = QLineEdit("Θ"); self.ed_pre.setStyleSheet(big)
-        self.sp_first = QSpinBox(); self.sp_first.setRange(0, 9999); self.sp_first.setValue(1)
-        self.lbl_units = QLabel()
-        f.addRow("Πόσα:", self.sp_n)
-        f.addRow("Όνομα (πρόθεμα):", self.ed_pre)
-        f.addRow("Αρίθμηση από:", self.sp_first)
-        f.addRow("Θα γίνουν:", self.lbl_units)
-        for x in (self.sp_n, self.sp_first):
-            x.valueChanged.connect(self._upd)
-        self.ed_pre.textChanged.connect(self._upd)
-        self.stack.addWidget(w)
-
-        # 3. εργασίες
+        # 2. δομή
         w = QWidget(); v = QVBoxLayout(w)
-        v.addWidget(QLabel("<h2>3. Ποιες εργασίες γίνονται σε κάθε θεμέλιο;</h2>"
-                           "Τσεκάρετε, και σύρετε για να αλλάξει η σειρά εκτέλεσης."))
-        self.lst = QListWidget()
-        self.lst.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.lst.setStyleSheet("QListWidget{font-size:14px;} QListWidget::item{padding:6px;}")
-        for x in win.store.library:
-            it = QListWidgetItem(f"{x['name']}   ·  βαρ. {x.get('weight', 5)}  ·  {x.get('days', 1)} ημ.")
-            it.setData(Qt.ItemDataRole.UserRole, x)
-            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked if x["name"] in (
-                "ΕΞΥΓΙΑΝΣΗ ΑΔΡΑΝΗ", "ΤΟΠΟΘΕΤΗΣΗ ΞΥΛΟΤΥΠΟΥ", "ΤΟΠΟΘΕΤΗΣΗ ΟΠΛΙΣΜΟΥ",
-                "ΤΟΠΟΘΕΤΗΣΗ ΑΓΚΥΡΙΩΝ & ΓΕΙΩΣΕΩΝ", "ΣΚΥΡΟΔΕΤΗΣΗ") else Qt.CheckState.Unchecked)
-            self.lst.addItem(it)
-        self.lst.itemChanged.connect(self._upd)
-        v.addWidget(self.lst)
-        v.addWidget(QLabel("<i>Βαρύτητα, διάρκεια και λίστες ελέγχου αλλάζουν αργότερα στη «📚 Βιβλιοθήκη».</i>"))
+        v.addWidget(QLabel("<h2>2. Επίπεδα και εργασίες</h2>"))
+        self.editor = StructureEditor(win, w)
+        v.addWidget(self.editor, 1)
         self.stack.addWidget(w)
 
-        # 4. πρόγραμμα
+        # 3. πρόγραμμα
         w = QWidget(); f = QFormLayout(w)
-        f.addRow(QLabel("<h2>4. Πότε ξεκινάτε;</h2>Με αυτά βγαίνει το πρόγραμμα και η καμπύλη S."))
+        f.addRow(QLabel("<h2>3. Πότε ξεκινάτε;</h2>Με αυτά βγαίνει το πρόγραμμα και η καμπύλη S."))
         self.de = make_date_edit()
         self.de.setStyleSheet(big)
+        self.ck_chain = QCheckBox("🔗 Οι εργασίες κάθε ομάδας γίνονται η μία μετά την άλλη (με τη σειρά του δέντρου)")
+        self.ck_chain.setChecked(True)
         self.sp_off = QSpinBox(); self.sp_off.setRange(0, 60); self.sp_off.setValue(1); self.sp_off.setSuffix(" ημέρες")
         self.cb_mode = QComboBox(); self.cb_mode.addItems(DAY_MODES); self.cb_mode.setCurrentIndex(1)
-        f.addRow("Έναρξη 1ου θεμελίου:", self.de)
-        f.addRow("Κάθε επόμενο θεμέλιο ξεκινά μετά από:", self.sp_off)
+        f.addRow("Έναρξη:", self.de)
+        f.addRow("", self.ck_chain)
+        f.addRow("Κάθε επόμενη ομάδα ξεκινά μετά από:", self.sp_off)
         f.addRow("Ποιες ημέρες δουλεύετε:", self.cb_mode)
         self.stack.addWidget(w)
 
-        # 5. έτοιμο
+        # 4. έτοιμο
         w = QWidget(); v = QVBoxLayout(w)
-        self.lbl_sum = QLabel()
-        self.lbl_sum.setWordWrap(True)
-        v.addWidget(self.lbl_sum)
-        v.addStretch()
+        self.lbl_sum = QLabel(); self.lbl_sum.setWordWrap(True)
+        v.addWidget(self.lbl_sum); v.addStretch()
         self.stack.addWidget(w)
 
         h = QHBoxLayout()
@@ -11672,33 +12187,22 @@ class NewProjectWizard(QDialog):
         self.b_next.clicked.connect(lambda: self._go(1))
         b = QPushButton("Άκυρο")
         b.clicked.connect(self.reject)
-        h.addWidget(b)
-        h.addStretch()
-        h.addWidget(self.b_back)
-        h.addWidget(self.b_next)
+        h.addWidget(b); h.addStretch(); h.addWidget(self.b_back); h.addWidget(self.b_next)
         lay.addLayout(h)
-        self._upd()
         self._go(0)
 
-    def items(self):
-        return [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())
-                if self.lst.item(i).checkState() == Qt.CheckState.Checked]
-
-    def unit_names(self):
-        a = self.sp_first.value()
-        return [f"{self.ed_pre.text()}{i}" for i in range(a, a + self.sp_n.value())]
-
-    def _upd(self, *_):
-        n = self.unit_names()
-        self.lbl_units.setText(f"<b>{n[0]}</b> … <b>{n[-1]}</b>  ({len(n)})" if len(n) > 1 else f"<b>{n[0]}</b>")
+    def _counts(self):
+        st = self.editor.tree.structure()
+        units = {tuple(pth) for pth, it, _o in st}
+        return len(units), sum(1 for _, it, _o in st if it is not None)
 
     def _go(self, d):
         i = self.stack.currentIndex()
-        if d > 0 and i == 0 and not self.ed_name.text().strip():
+        if d > 0 and i == 1 and not self.ed_name.text().strip():
             QMessageBox.information(self, "Οδηγός", "Γράψτε ένα όνομα για το έργο.")
             return
-        if d > 0 and i == 2 and not self.items():
-            QMessageBox.information(self, "Οδηγός", "Τσεκάρετε τουλάχιστον μία εργασία.")
+        if d > 0 and i == 2 and not self._counts()[1]:
+            QMessageBox.information(self, "Οδηγός", "Προσθέστε τουλάχιστον μία εργασία.")
             return
         if d > 0 and i == len(self.STEPS) - 1:
             self.accept()
@@ -11706,25 +12210,25 @@ class NewProjectWizard(QDialog):
         i = max(0, min(len(self.STEPS) - 1, i + d))
         self.stack.setCurrentIndex(i)
         self.dots.setText("   ".join(
-            (f"<b style='color:{C_BLUE};font-size:15px'>● {s}</b>" if k == i else
-             f"<span style='color:{'#27ae60' if k < i else T['faint']}'>{'✔' if k < i else '○'} {s}</span>")
+            (f"<b style='color:{C_BLUE};font-size:15px'>● {tr(s)}</b>" if k == i else
+             f"<span style='color:{'#27ae60' if k < i else T['faint']}'>{'✔' if k < i else '○'} {tr(s)}</span>")
             for k, s in enumerate(self.STEPS)))
-        self.b_back.setEnabled(i > 0)
+        self.b_back.setVisible(i > 0)
+        self.b_next.setVisible(i > 0)
         self.b_next.setText("✔ Δημιουργία έργου" if i == len(self.STEPS) - 1 else "Επόμενο ▶")
         if i == len(self.STEPS) - 1:
-            it = self.items()
-            n = self.unit_names()
+            nu, nt = self._counts()
             self.lbl_sum.setText(
-                f"<h2>5. Έτοιμο!</h2><p style='font-size:14px'>Θα δημιουργηθεί το έργο <b>{self.ed_name.text()}</b> με "
-                f"<b>{len(n)}</b> θεμέλια × <b>{len(it)}</b> εργασίες = <b>{len(n) * len(it)}</b> εργασίες, "
-                f"με αυτόματο πρόγραμμα από <b>{self.de.date().toString('dd/MM/yyyy')}</b>.</p>"
+                f"<h2>4. Έτοιμο!</h2><p style='font-size:14px'>Θα δημιουργηθεί το έργο <b>{_h(self.ed_name.text())}</b> με "
+                f"<b>{nu}</b> ομάδες και <b>{nt}</b> εργασίες, με αυτόματο πρόγραμμα από "
+                f"<b>{self.de.date().toString('dd/MM/yyyy')}</b>.</p>"
                 "<p style='font-size:14px'>Μετά:<br>• πατάς <b>▶ / ✔</b> στα πλακίδια όταν ξεκινά ή τελειώνει κάτι,<br>"
-                "• γράφεις <b>📓 τι έγινε</b> (ποσότητες, συνεργείο),<br>• βγάζεις <b>📄 PDF</b> με ένα κλικ.</p>")
+                "• γράφεις <b>📓 τι έγινε</b> (ποσότητες, συνεργείο),<br>• αλλάζεις επίπεδα/εργασίες από "
+                "<b>🏗 Δομή έργου</b>,<br>• βγάζεις <b>📄 PDF</b> με ένα κλικ.</p>")
 
     def build(self, p):
         """Γεμίζει το έργο p."""
-        p["name"] = self.ed_name.text().strip()
-        p["name"] = " ".join(p["name"].split())
+        p["name"] = " ".join(self.ed_name.text().split())
         p["location"] = " ".join(self.ed_loc.text().split())
         if self.coords:
             p["lat"], p["lon"] = f"{self.coords[0]:.4f}", f"{self.coords[1]:.4f}"
@@ -11732,26 +12236,9 @@ class NewProjectWizard(QDialog):
         p["contractor"] = self.ed_con.text().strip()
         p["day_mode"] = self.cb_mode.currentIndex()
         p.pop("_placeholder", None)
-        mode = p["day_mode"]
-        p["units"] = [{"id": new_id(), "name": n} for n in self.unit_names()]
-        p["tasks"] = []
-        base = next_work(self.de.date().toPyDate(), mode)
-        for k, u in enumerate(p["units"]):
-            d = base if not k or not self.sp_off.value() else next_work(add_work_days(base, self.sp_off.value() * k + 1, mode), mode)
-            prev = None
-            for x in self.items():
-                t = {"id": new_id(), "unit": u["id"], "name": x["name"], "category": x.get("category", ""),
-                     "weight": int(x.get("weight", 5)), "uom": x.get("uom", ""), "qty_total": float(x.get("qty", 0) or 0),
-                     "checklist": [{"text": c, "done": False} for c in x.get("checklist", [])]}
-                migrate_task(t, p)
-                if prev:
-                    t["deps"] = [prev["id"]]
-                ps = next_work(d, mode)
-                pe = add_work_days(ps, int(x.get("days", 1) or 1), mode)
-                t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
-                d = next_work(pe + dt.timedelta(days=1), mode)
-                p["tasks"].append(t)
-                prev = t
+        p["units"], p["tasks"] = [], []
+        apply_structure(p, self.editor.tree.structure(), self.de.date().toPyDate(), self.ck_chain.isChecked(),
+                        self.sp_off.value())
         if p["location"] and not p.get("lat"):
             try:
                 r = geocode(p["location"])
@@ -12732,6 +13219,7 @@ class MainWindow(QMainWindow):
         self._act(m, "🧙 Νέο έργο (οδηγός)", self.new_project, True)
         self._act(m, "Νέο κενό έργο (χωρίς οδηγό)", self.new_project_blank, True)
         self._act(m, "Στοιχεία έργου", self.edit_project, True)
+        self._act(m, "🏗 Δομή έργου (επίπεδα && εργασίες)…", self.structure_edit, True)
         self._act(m, "Διπλότυπο έργου", self.duplicate_project, True)
         self._act(m, "Διαγραφή έργου", self.delete_project, True)
         m.addSeparator()
@@ -12803,6 +13291,8 @@ class MainWindow(QMainWindow):
         self._btn(hb, "↺ Επαναφορά", self.reset_task, "Σβήνει έναρξη/λήξη/πρόοδο")
         self._btn(hb, "▲", lambda: self.move_task(-1))
         self._btn(hb, "▼", lambda: self.move_task(1))
+        self._btn(hb, "🏗 Δομή έργου", self.structure_edit, "Επίπεδα (π.χ. ΠΥΛΗ › ΖΥΓΟΣ) και εργασίες: προσθήκη, "
+                  "μετονομασία, μετακίνηση, αντιγραφή, διαγραφή")
         self._btn(hb, "🔢 Σειρά", self.order_tasks, "Σειρά εργασιών του θεμελίου (π.χ. Τοπογράφος → Εκσκαφή → Εξυγίανση…) "
                   "με σύνδεση στη σειρά. Ή σύρετε μια εργασία με το ποντίκι μέσα στον πίνακα.")
         self._btn(hb, "🗑 Διαγραφή", self.delete_task)
@@ -15357,6 +15847,11 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "📥 Ημερολόγιο από SiteDiary (βάση / PDF)…", self.import_sitediary, True)
 
+    def structure_edit(self):
+        if self._ro():
+            return
+        StructureDialog(self).exec()
+
     def daily_sheet(self, d=None):
         """📄 Ημερήσιο φύλλο ημερολογίου (επιλεγμένη ημέρα του ημερολογίου ή σήμερα)."""
         if not d:
@@ -16424,6 +16919,62 @@ class Splash(QWidget):
 
 # ── μεταφράσεις: (ελληνικά, είδος, en, ro, de, fr, es, it) – τα μεγάλα κείμενα μόνο en (οι άλλες γλώσσες παίρνουν τα en)
 _I18N_ROWS = [
+    ('Επίπεδο / εργασία', '', 'Level / task', 'Nivel / lucrare', 'Ebene / Arbeit', 'Niveau / tâche', 'Nivel / tarea', 'Livello / attività'),
+    ('Ημέρες', '', 'Days', 'Zile', 'Tage', 'Jours', 'Días', 'Giorni'),
+    ('Βαρύτητα', '', 'Weight', 'Pondere', 'Gewicht', 'Poids', 'Peso', 'Peso'),
+    ('📁 Νέο επίπεδο', '', '📁 New level', '📁 Nivel nou', '📁 Neue Ebene', '📁 Nouveau niveau', '📁 Nuevo nivel', '📁 Nuovo livello'),
+    ('📂 Υπο-επίπεδο', '', '📂 Sub-level', '📂 Sub-nivel', '📂 Unterebene', '📂 Sous-niveau', '📂 Subnivel', '📂 Sotto-livello'),
+    ('Νέα ομάδα στο ίδιο επίπεδο με την επιλεγμένη', '', 'New group at the same level as the selected one', 'Grup nou la același nivel cu cel selectat', 'Neue Gruppe auf derselben Ebene wie die gewählte', 'Nouveau groupe au même niveau que la sélection', 'Nuevo grupo en el mismo nivel que el seleccionado', 'Nuovo gruppo allo stesso livello del selezionato'),
+    ('Νέα ομάδα μέσα στην επιλεγμένη', '', 'New group inside the selected one', 'Grup nou în cel selectat', 'Neue Gruppe in der gewählten', 'Nouveau groupe dans la sélection', 'Nuevo grupo dentro del seleccionado', 'Nuovo gruppo dentro il selezionato'),
+    ('🔧 Εργασίες ▾', '', '🔧 Tasks ▾', '🔧 Lucrări ▾', '🔧 Arbeiten ▾', '🔧 Tâches ▾', '🔧 Tareas ▾', '🔧 Attività ▾'),
+    ('📚 Από τη βιβλιοθήκη…', '', '📚 From the library…', '📚 Din bibliotecă…', '📚 Aus der Bibliothek…', '📚 Depuis la bibliothèque…', '📚 Desde la biblioteca…', '📚 Dalla libreria…'),
+    ('✏️ Νέες (γράφω εγώ)…', '', '✏️ New (I type them)…', '✏️ Noi (le scriu eu)…', '✏️ Neue (selbst eingeben)…', '✏️ Nouvelles (je les saisis)…', '✏️ Nuevas (las escribo)…', '✏️ Nuove (le scrivo io)…'),
+    ('⧉ Αντιγραφή ▾', '', '⧉ Copy ▾', '⧉ Copiere ▾', '⧉ Kopieren ▾', '⧉ Copier ▾', '⧉ Copiar ▾', '⧉ Copia ▾'),
+    ('⧉ Διπλότυπο της επιλογής', '', '⧉ Duplicate selection', '⧉ Duplicat al selecției', '⧉ Auswahl duplizieren', '⧉ Dupliquer la sélection', '⧉ Duplicar selección', '⧉ Duplica selezione'),
+    ('📋 Οι εργασίες της ομάδας και σε άλλες ομάδες…', '', "📋 The group's tasks into other groups too…", '📋 Lucrările grupului și în alte grupuri…', '📋 Arbeiten der Gruppe auch in andere Gruppen…', "📋 Les tâches du groupe dans d'autres groupes…", '📋 Las tareas del grupo también en otros grupos…', '📋 Le attività del gruppo anche in altri gruppi…'),
+    ('Μετονομασία (ή διπλό κλικ)', '', 'Rename (or double-click)', 'Redenumire (sau dublu-clic)', 'Umbenennen (oder Doppelklick)', 'Renommer (ou double-clic)', 'Renombrar (o doble clic)', 'Rinomina (o doppio clic)'),
+    ('Πάνω', '', 'Up', 'Sus', 'Nach oben', 'Monter', 'Arriba', 'Su'),
+    ('Κάτω', '', 'Down', 'Jos', 'Nach unten', 'Descendre', 'Abajo', 'Giù'),
+    ('Διαγραφή (Del)', '', 'Delete (Del)', 'Ștergere (Del)', 'Löschen (Entf)', 'Supprimer (Suppr)', 'Eliminar (Supr)', 'Elimina (Canc)'),
+    ('🧱 Γρήγορο γέμισμα…', '', '🧱 Quick fill…', '🧱 Completare rapidă…', '🧱 Schnell füllen…', '🧱 Remplissage rapide…', '🧱 Relleno rápido…', '🧱 Riempimento rapido…'),
+    ('Π.χ. 10 θεμέλια Θ1…Θ10 με τις ίδιες εργασίες', '', 'E.g. 10 foundations F1…F10 with the same tasks', 'Ex. 10 fundații F1…F10 cu aceleași lucrări', 'Z. B. 10 Fundamente F1…F10 mit denselben Arbeiten', 'P. ex. 10 fondations F1…F10 avec les mêmes tâches', 'P. ej. 10 cimientos C1…C10 con las mismas tareas', 'Es. 10 fondazioni F1…F10 con le stesse attività'),
+    ('📁 {0} επίπεδα  ·  🔧 {1} εργασίες', '', '📁 {0} levels  ·  🔧 {1} tasks', '📁 {0} niveluri  ·  🔧 {1} lucrări', '📁 {0} Ebenen  ·  🔧 {1} Arbeiten', '📁 {0} niveaux  ·  🔧 {1} tâches', '📁 {0} niveles  ·  🔧 {1} tareas', '📁 {0} livelli  ·  🔧 {1} attività'),
+    ('Όνομα{0} (πολλά με κόμμα ή εύρος, π.χ. ΖΥΓΟΣ 1-5):', '', 'Name{0} (several with commas or a range, e.g. BAY 1-5):', 'Nume{0} (mai multe cu virgulă sau interval, ex. TRAVEE 1-5):', 'Name{0} (mehrere mit Komma oder Bereich, z. B. FELD 1-5):', 'Nom{0} (plusieurs avec virgules ou plage, p. ex. TRAVÉE 1-5) :', 'Nombre{0} (varios con comas o rango, p. ej. VANO 1-5):', 'Nome{0} (più nomi con virgole o intervallo, es. CAMPATA 1-5):'),
+    (' μέσα σε «{0}»', '', ' inside "{0}"', ' în „{0}”', ' in „{0}“', ' dans « {0} »', ' dentro de «{0}»', ' dentro «{0}»'),
+    ('📚 Εργασίες από τη βιβλιοθήκη', '', '📚 Tasks from the library', '📚 Lucrări din bibliotecă', '📚 Arbeiten aus der Bibliothek', '📚 Tâches depuis la bibliothèque', '📚 Tareas desde la biblioteca', '📚 Attività dalla libreria'),
+    ('✏️ Νέες εργασίες', '', '✏️ New tasks', '✏️ Lucrări noi', '✏️ Neue Arbeiten', '✏️ Nouvelles tâches', '✏️ Nuevas tareas', '✏️ Nuove attività'),
+    ('Στο «{0}» – μία εργασία ανά γραμμή:', '', 'In "{0}" – one task per line:', 'În „{0}” – o lucrare pe rând:', 'In „{0}“ – eine Arbeit pro Zeile:', 'Dans « {0} » – une tâche par ligne :', 'En «{0}» – una tarea por línea:', "In «{0}» – un'attività per riga:"),
+    ('πάνω επίπεδο', '', 'top level', 'nivelul de sus', 'oberste Ebene', 'niveau supérieur', 'nivel superior', 'livello superiore'),
+    ('Επιλέξτε πρώτα μια ομάδα (επίπεδο).', '', 'Select a group (level) first.', 'Selectați întâi un grup (nivel).', 'Zuerst eine Gruppe (Ebene) wählen.', "Sélectionnez d'abord un groupe (niveau).", 'Seleccione primero un grupo (nivel).', 'Seleziona prima un gruppo (livello).'),
+    ('📋 Αντιγραφή εργασιών', '', '📋 Copy tasks', '📋 Copiere lucrări', '📋 Arbeiten kopieren', '📋 Copier les tâches', '📋 Copiar tareas', '📋 Copia attività'),
+    ('✅ Όλα', '', '✅ All', '✅ Toate', '✅ Alle', '✅ Tout', '✅ Todo', '✅ Tutto'),
+    ('Θα διαγραφούν {0} υπάρχουσες εργασίες (με την πρόοδο και το ημερολόγιό τους) όταν πατήσετε «Αποθήκευση». Συνέχεια;', '', '{0} existing tasks (with their progress and diary) will be deleted when you press "Save". Continue?', '{0} lucrări existente (cu progresul și jurnalul lor) vor fi șterse la „Salvare”. Continuați?', '{0} vorhandene Arbeiten (mit Fortschritt und Tagebuch) werden beim „Speichern“ gelöscht. Fortfahren?', "{0} tâches existantes (avec avancement et journal) seront supprimées à l'« Enregistrement ». Continuer ?", 'Se eliminarán {0} tareas existentes (con su avance y diario) al pulsar «Guardar». ¿Continuar?', '{0} attività esistenti (con avanzamento e giornale) verranno eliminate al «Salva». Continuare?'),
+    ('🧱 Γρήγορο γέμισμα', '', '🧱 Quick fill', '🧱 Completare rapidă', '🧱 Schnell füllen', '🧱 Remplissage rapide', '🧱 Relleno rápido', '🧱 Riempimento rapido'),
+    ('Ομάδες (π.χ. Θ1-10 ή ΖΥΓΟΣ 1-5):', '', 'Groups (e.g. F1-10 or BAY 1-5):', 'Grupuri (ex. F1-10 sau TRAVEE 1-5):', 'Gruppen (z. B. F1-10 oder FELD 1-5):', 'Groupes (p. ex. F1-10 ou TRAVÉE 1-5) :', 'Grupos (p. ej. C1-10 o VANO 1-5):', 'Gruppi (es. F1-10 o CAMPATA 1-5):'),
+    ('μέσα στο «{0}»', '', 'inside "{0}"', 'în „{0}”', 'in „{0}“', 'dans « {0} »', 'dentro de «{0}»', 'dentro «{0}»'),
+    ('στο πάνω επίπεδο', '', 'at the top level', 'la nivelul de sus', 'auf oberster Ebene', 'au niveau supérieur', 'en el nivel superior', 'al livello superiore'),
+    ('Εργασίες σε κάθε ομάδα (τσεκάρετε, σύρετε για τη σειρά):', '', 'Tasks in each group (tick, drag for the order):', 'Lucrări în fiecare grup (bifați, trageți pentru ordine):', 'Arbeiten in jeder Gruppe (ankreuzen, ziehen für Reihenfolge):', "Tâches dans chaque groupe (cochez, glissez pour l'ordre) :", 'Tareas en cada grupo (marque, arrastre para el orden):', "Attività in ogni gruppo (spunta, trascina per l'ordine):"),
+    ('🏗 Δομή έργου – {0}', '', '🏗 Project structure – {0}', '🏗 Structura proiectului – {0}', '🏗 Projektstruktur – {0}', '🏗 Structure du projet – {0}', '🏗 Estructura del proyecto – {0}', '🏗 Struttura del progetto – {0}'),
+    ('Νέες εργασίες ξεκινούν από:', '', 'New tasks start from:', 'Lucrările noi încep de la:', 'Neue Arbeiten beginnen ab:', 'Les nouvelles tâches commencent le :', 'Las nuevas tareas empiezan el:', 'Le nuove attività iniziano dal:'),
+    ('🔗 οι νέες εργασίες κάθε ομάδας γίνονται η μία μετά την άλλη', '', '🔗 new tasks of each group are done one after the other', '🔗 lucrările noi ale fiecărui grup se fac una după alta', '🔗 neue Arbeiten jeder Gruppe nacheinander', '🔗 les nouvelles tâches de chaque groupe se suivent', '🔗 las nuevas tareas de cada grupo van una tras otra', "🔗 le nuove attività di ogni gruppo una dopo l'altra"),
+    ('🏗 Δομή έργου', '', '🏗 Project structure', '🏗 Structura proiectului', '🏗 Projektstruktur', '🏗 Structure du projet', '🏗 Estructura del proyecto', '🏗 Struttura del progetto'),
+    ('🏗 Δομή έργου (επίπεδα && εργασίες)…', '', '🏗 Project structure (levels && tasks)…', '🏗 Structura proiectului (niveluri && lucrări)…', '🏗 Projektstruktur (Ebenen && Arbeiten)…', '🏗 Structure du projet (niveaux && tâches)…', '🏗 Estructura del proyecto (niveles && tareas)…', '🏗 Struttura del progetto (livelli && attività)…'),
+    ('🏗 Δομή έργου ενημερώθηκε', '', '🏗 Project structure updated', '🏗 Structura proiectului actualizată', '🏗 Projektstruktur aktualisiert', '🏗 Structure du projet mise à jour', '🏗 Estructura del proyecto actualizada', '🏗 Struttura del progetto aggiornata'),
+    ('Πώς θέλεις να στήσεις το έργο;', '', 'How do you want to set up the project?', 'Cum vrei să configurezi proiectul?', 'Wie möchten Sie das Projekt anlegen?', 'Comment voulez-vous créer le projet ?', '¿Cómo quiere crear el proyecto?', 'Come vuoi impostare il progetto?'),
+    ('Τρόπος', '', 'Mode', 'Mod', 'Art', 'Mode', 'Modo', 'Modalità'),
+    ('Δομή', '', 'Structure', 'Structură', 'Struktur', 'Structure', 'Estructura', 'Struttura'),
+    ('Πρόγραμμα', '', 'Schedule', 'Program', 'Zeitplan', 'Planning', 'Programa', 'Programma'),
+    ('Έτοιμο', '', 'Ready', 'Gata', 'Fertig', 'Prêt', 'Listo', 'Pronto'),
+    ('2. Επίπεδα και εργασίες', '', '2. Levels and tasks', '2. Niveluri și lucrări', '2. Ebenen und Arbeiten', '2. Niveaux et tâches', '2. Niveles y tareas', '2. Livelli e attività'),
+    ('🔗 Οι εργασίες κάθε ομάδας γίνονται η μία μετά την άλλη (με τη σειρά του δέντρου)', '', '🔗 The tasks of each group are done one after the other (tree order)', '🔗 Lucrările fiecărui grup se fac una după alta (ordinea arborelui)', '🔗 Arbeiten jeder Gruppe nacheinander (Reihenfolge im Baum)', "🔗 Les tâches de chaque groupe se suivent (ordre de l'arbre)", '🔗 Las tareas de cada grupo van una tras otra (orden del árbol)', "🔗 Le attività di ogni gruppo una dopo l'altra (ordine dell'albero)"),
+    ('Έναρξη:', '', 'Start:', 'Început:', 'Start:', 'Début :', 'Inicio:', 'Inizio:'),
+    ('Κάθε επόμενη ομάδα ξεκινά μετά από:', '', 'Each next group starts after:', 'Fiecare grup următor începe după:', 'Jede weitere Gruppe beginnt nach:', 'Chaque groupe suivant commence après :', 'Cada grupo siguiente empieza tras:', 'Ogni gruppo successivo inizia dopo:'),
+    ('Προσθέστε τουλάχιστον μία εργασία.', '', 'Add at least one task.', 'Adăugați cel puțin o lucrare.', 'Mindestens eine Arbeit hinzufügen.', 'Ajoutez au moins une tâche.', 'Añada al menos una tarea.', "Aggiungi almeno un'attività."),
+    (' ημέρες', '', ' days', ' zile', ' Tage', ' jours', ' días', ' giorni'),
+    ('📅  ΑΥΤΟΜΑΤΑ – δίνω χρονοδιάγραμμα', '', '📅  AUTOMATIC – I provide a schedule', '📅  AUTOMAT – am un grafic', '📅  AUTOMATISCH – ich habe einen Zeitplan', '📅  AUTOMATIQUE – je fournis un planning', '📅  AUTOMÁTICO – aporto un cronograma', '📅  AUTOMATICO – fornisco un cronoprogramma'),
+    ('✍  ΧΕΙΡΟΚΙΝΗΤΑ – βάζω τις εργασίες μόνος μου', '', '✍  MANUAL – I enter the tasks myself', '✍  MANUAL – introduc singur lucrările', '✍  MANUELL – ich gebe die Arbeiten selbst ein', '✍  MANUEL – je saisis les tâches moi-même', '✍  MANUAL – introduzco yo las tareas', '✍  MANUALE – inserisco io le attività'),
+    ('MS Project (.mpp / .xml / .mpx) ή Primavera (.xer). Εργασίες, ομάδες, ημερομηνίες και εξαρτήσεις περνούν μόνα τους. Μετά αλλάζεις ό,τι θέλεις (🏗 Δομή έργου).', '', 'MS Project (.mpp / .xml / .mpx) or Primavera (.xer). Tasks, groups, dates and dependencies come in by themselves. Then change whatever you like (🏗 Project structure).'),
+    ('Φτιάχνεις τα δικά σου επίπεδα: π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › εργασίες, ή ΗΛΕΚΤΡΟΜΗΧΑΝΟΛΟΓΙΚΑ › εργασίες. Το πρόγραμμα βγαίνει από τις διάρκειες.', '', 'Build your own levels: e.g. GATE 830 › BAY 3 › tasks, or ELECTROMECHANICAL › tasks. The schedule comes from the durations.'),
     ('Στο έργο: <b>{0}</b>', '', 'To project: <b>{0}</b>', 'În proiectul: <b>{0}</b>', 'In das Projekt: <b>{0}</b>', 'Dans le projet : <b>{0}</b>', 'En el proyecto: <b>{0}</b>', 'Nel progetto: <b>{0}</b>'),
     ('Περνούν: στοιχεία έργου, λογότυπα, υπογραφές, φύλλα (προσωπικό, μηχανήματα, εργασίες, καιρός, αρ. φύλλου), φωτογραφίες και το γλωσσάρι. Τίποτα από όσα έχεις δεν σβήνεται.', '', 'Imported: project details, logos, signatures, sheets (personnel, machinery, works, weather, sheet no.), photos and the glossary. Nothing you already have is deleted.', 'Se preiau: detalii proiect, logo-uri, semnături, fișe (personal, utilaje, lucrări, vreme, nr. fișă), fotografii și glosarul. Nimic din ce ai nu se șterge.', 'Übernommen werden: Projektdaten, Logos, Unterschriften, Blätter (Personal, Geräte, Arbeiten, Wetter, Blatt-Nr.), Fotos und das Glossar. Nichts Vorhandenes wird gelöscht.', "Sont importés : infos du projet, logos, signatures, feuilles (personnel, engins, travaux, météo, n° de feuille), photos et le glossaire. Rien de ce que vous avez n'est supprimé.", 'Se importan: datos del proyecto, logotipos, firmas, hojas (personal, maquinaria, trabajos, tiempo, n.º de hoja), fotos y el glosario. No se borra nada de lo que ya tiene.', 'Vengono importati: dati del progetto, loghi, firme, fogli (personale, mezzi, lavori, meteo, n. foglio), foto e il glossario. Nulla di ciò che hai viene cancellato.'),
     ('έως:', '', 'to:', 'până la:', 'bis:', 'au :', 'hasta:', 'a:'),
