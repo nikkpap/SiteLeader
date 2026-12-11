@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.24.0"
+APP_VERSION = "1.24.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -55,6 +55,15 @@ import unicodedata
 import urllib.request
 import urllib.parse
 import datetime as dt
+
+# Windows: καμία εξωτερική εντολή (tailscale, java, ping…) δεν ανοίγει μαύρο παράθυρο cmd
+if sys.platform == "win32":
+    class _QuietPopen(subprocess.Popen):
+        def __init__(self, *a, **k):
+            if not k.get("creationflags"):
+                k["creationflags"] = 0x08000000          # CREATE_NO_WINDOW
+            super().__init__(*a, **k)
+    subprocess.Popen = _QuietPopen
 
 # ════════════════════════════════════════════════════════════════════
 #  1. ΑΥΤΟΜΑΤΗ ΕΓΚΑΤΑΣΤΑΣΗ ΒΙΒΛΙΟΘΗΚΩΝ
@@ -2335,11 +2344,12 @@ def build_view(data, pid=None):
 # ════════════════════════════════════════════════════════════════════
 def local_ips():
     ips = []
-    try:
-        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
-        ips += [x for x in out if "." in x]
-    except Exception:
-        pass
+    if sys.platform.startswith("linux"):          # μόνο Linux (Windows/macOS: χωρίς εξωτερική εντολή)
+        try:
+            out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
+            ips += [x for x in out if "." in x]
+        except Exception:
+            pass
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
@@ -2458,18 +2468,25 @@ def pick_server(cands, allow_ts=True, log=None):
     return None, started
 
 
+_TS_URLS = {"t": 0.0, "port": None, "urls": []}
+
+
 def tailscale_urls(port):
+    """Διευθύνσεις Tailscale αυτού του μηχανήματος (κρατιούνται 5′ – όχι εντολή σε κάθε αίτημα)."""
+    if _TS_URLS["port"] == port and time.time() - _TS_URLS["t"] < 300:
+        return list(_TS_URLS["urls"])
     out = []
     try:
-        r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=3)
-        for ip in r.stdout.split():
+        r = _ts_run(["ip", "-4"], 4)
+        for ip in (r.stdout.split() if r else []):
             out.append(f"http://{ip}:{port}")
-        r = subprocess.run(["tailscale", "status", "--peers=false", "--json"], capture_output=True, text=True, timeout=3)
-        dn = (json.loads(r.stdout).get("Self") or {}).get("DNSName", "").rstrip(".")
+        r = _ts_run(["status", "--peers=false", "--json"], 4)
+        dn = (json.loads(r.stdout).get("Self") or {}).get("DNSName", "").rstrip(".") if r and r.stdout else ""
         if dn:
             out.append(f"http://{dn}:{port}")
     except Exception:
         pass
+    _TS_URLS.update(t=time.time(), port=port, urls=out)
     return out
 
 
