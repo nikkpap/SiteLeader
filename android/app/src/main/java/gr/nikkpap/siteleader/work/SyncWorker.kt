@@ -19,6 +19,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import gr.nikkpap.siteleader.MainActivity
 import gr.nikkpap.siteleader.data.Api
+import gr.nikkpap.siteleader.data.Net
 import gr.nikkpap.siteleader.data.Outbox
 import gr.nikkpap.siteleader.data.Prefs
 import gr.nikkpap.siteleader.data.parseView
@@ -33,8 +34,19 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prefs = Prefs(applicationContext)
         if (!prefs.configured) return@withContext Result.success()
-        val api = Api(prefs.server, prefs.pin, prefs.device.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" })
+        val dev = prefs.device.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" }
+        var base = prefs.server
+        var started = false
+        // 🌍 ο server δεν απαντά εδώ → άλλη διεύθυνση / Tailscale (μόνο αν περιμένουν ενέργειες στην ουρά)
+        if (!Net.alive(base)) {
+            val r = Net.pick(applicationContext, listOf(prefs.server) + prefs.alts,
+                prefs.tsAuto && prefs.queue().isNotEmpty())
+            r.url?.let { base = it }
+            started = r.startedTs
+        }
+        val api = Api(base, prefs.pin, dev)
         runCatching { Outbox.flush(prefs, api) }
+        if (started && prefs.tsOff) Net.tsSend(applicationContext, false)    // το ανοίξαμε εμείς → το κλείνουμε
         runCatching {
             val js = api.view(prefs.projectId)
             prefs.cachedView = js.toString()

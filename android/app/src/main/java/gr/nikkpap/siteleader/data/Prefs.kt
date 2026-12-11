@@ -36,6 +36,22 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("reminders", true)
         set(v) = sp.edit().putBoolean("reminders", v).apply()
 
+    /** Άλλες διευθύνσεις του ίδιου server (τοπικές + Tailscale), μία ανά γραμμή. */
+    var alts: List<String>
+        get() = (sp.getString("alts", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("alts", v.distinct().joinToString("\n")).apply()
+    /** 🌍 Tailscale αυτόματα όταν ο server δεν βρίσκεται στο τοπικό δίκτυο */
+    var tsAuto: Boolean
+        get() = sp.getBoolean("ts_auto", true)
+        set(v) = sp.edit().putBoolean("ts_auto", v).apply()
+    /** κλείσιμο του Tailscale όταν κλείνει η εφαρμογή (μόνο αν το άνοιξε η εφαρμογή) */
+    var tsOff: Boolean
+        get() = sp.getBoolean("ts_off", true)
+        set(v) = sp.edit().putBoolean("ts_off", v).apply()
+    var tsStartedByApp: Boolean
+        get() = sp.getBoolean("ts_started", false)
+        set(v) = sp.edit().putBoolean("ts_started", v).apply()
+
     val configured: Boolean get() = server.isNotBlank()
 
     // ── ουρά ενεργειών ──

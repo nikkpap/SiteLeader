@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.23.0"
+APP_VERSION = "1.24.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2357,6 +2357,105 @@ def local_ips():
         if x not in seen and not x.startswith("127.") and not x.startswith("169.254."):
             seen.append(x)
     return seen
+
+
+def http_call(url, method="GET", body=None, pin="", device="", timeout=25, ctype="application/json"):
+    data = body if isinstance(body, (bytes, type(None))) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}", "X-PIN": pin or "",
+                                          "X-Device": device or "", "Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    return raw
+
+
+def norm_url(u):
+    u = (u or "").strip().rstrip("/")
+    if not u:
+        return ""
+    if not u.startswith("http"):
+        u = "http://" + u
+    if u.count(":") < 2:
+        u += f":{SERVER_PORT}"
+    return u
+
+
+# ── 🌍 Tailscale από παντού: αν ο server δεν βρίσκεται στο τοπικό δίκτυο → Tailscale αυτόματα ──
+def ts_cli():
+    for c in ("tailscale", r"C:\Program Files\Tailscale\tailscale.exe",
+              "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        f = shutil.which(c) if not os.path.isabs(c) else (c if os.path.exists(c) else None)
+        if f:
+            return f
+    return None
+
+
+def _ts_run(args, timeout=25):
+    cli = ts_cli()
+    if not cli:
+        return None
+    kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}     # χωρίς μαύρο παράθυρο
+    try:
+        return subprocess.run([cli] + args, capture_output=True, text=True, timeout=timeout, **kw)
+    except Exception:
+        return None
+
+
+def ts_state():
+    r = _ts_run(["status", "--json"], 8)
+    try:
+        return json.loads(r.stdout).get("BackendState", "") if r and r.stdout else ""
+    except Exception:
+        return ""
+
+
+def ts_up():
+    r = _ts_run(["up"], 40)
+    return bool(r) and r.returncode == 0
+
+
+def ts_down():
+    r = _ts_run(["down"], 15)
+    return bool(r) and r.returncode == 0
+
+
+def is_ts_url(u):
+    h = urllib.parse.urlparse(u if "://" in u else "http://" + u).hostname or ""
+    return h.endswith(".ts.net") or (h.startswith("100.") and 64 <= int((h.split(".") + ["0"])[1] or 0) <= 127)
+
+
+def server_alive(url, timeout=2.5):
+    try:
+        j = json.loads(http_call(norm_url(url) + "/api/status", timeout=timeout).decode("utf-8"))
+        return j.get("app") == APP_NAME
+    except Exception:
+        return False
+
+
+def pick_server(cands, allow_ts=True, log=None):
+    """Πρώτα το τοπικό δίκτυο, μετά Tailscale (το ανοίγει μόνο του αν χρειαστεί). → (url ή None, ανοίξαμε_tailscale)"""
+    seen = []
+    for u in cands:
+        u = norm_url(u)
+        if u and u not in seen:
+            seen.append(u)
+    for u in [x for x in seen if not is_ts_url(x)] + [x for x in seen if is_ts_url(x)]:
+        if server_alive(u):
+            return u, False
+    tsu = [x for x in seen if is_ts_url(x)]
+    if not (allow_ts and tsu and ts_cli()):
+        return None, False
+    started = False
+    if ts_state() != "Running":
+        if log:
+            log("🌍 Tailscale: ενεργοποίηση…")
+        started = ts_up()
+    for _ in range(10):
+        for u in tsu:
+            if server_alive(u, 3):
+                return u, started
+        time.sleep(1.5)
+    return None, started
 
 
 def tailscale_urls(port):
@@ -7651,6 +7750,16 @@ class SettingsDialog(QDialog):
         fc.addRow("PIN:", self.ed_pin)
         self.lbl_test = QLabel()
         fc.addRow("", self.lbl_test)
+        self.ck_ts = QCheckBox("🌍 Tailscale αυτόματα: αν ο server δεν βρίσκεται στο τοπικό δίκτυο, άνοιγμα Tailscale και σύνδεση από παντού")
+        self.ck_ts.setChecked(bool(cfg.get("ts_auto", True)))
+        self.ck_ts_off = QCheckBox("Κλείσιμο του Tailscale όταν κλείνει η εφαρμογή (μόνο αν το άνοιξε η εφαρμογή)")
+        self.ck_ts_off.setChecked(bool(cfg.get("ts_auto_off", True)))
+        fc.addRow("", self.ck_ts)
+        fc.addRow("", self.ck_ts_off)
+        if not ts_cli():
+            lb = QLabel("<a href='https://tailscale.com/download'>⬇ Εγκατάσταση Tailscale</a> (δεν βρέθηκε σε αυτόν τον υπολογιστή)")
+            lb.setOpenExternalLinks(True)
+            fc.addRow("", lb)
         v0.addWidget(self.box_cli)
         self.box_host = QWidget()
         fh = QFormLayout(self.box_host)
@@ -7747,7 +7856,8 @@ class SettingsDialog(QDialog):
                         theme=self.cb_theme.currentData(), lang=self.cb_lang.currentData() or "el",
                         sync_mode="client" if self.r_cli.isChecked() else "host" if self.r_host.isChecked() else "off",
                         server_url=norm_url(self.ed_url.text()), server_pin=self.ed_pin.text().strip(),
-                        host_port=self.sp_port.value(), host_pin=self.ed_hpin.text().strip())
+                        host_port=self.sp_port.value(), host_pin=self.ed_hpin.text().strip(),
+                        ts_auto=self.ck_ts.isChecked(), ts_auto_off=self.ck_ts_off.isChecked())
         self.accept()
 
 
@@ -12569,27 +12679,6 @@ def run_bg(parent, fn, cb):
     return w
 
 
-def http_call(url, method="GET", body=None, pin="", device="", timeout=25, ctype="application/json"):
-    data = body if isinstance(body, (bytes, type(None))) else json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}", "X-PIN": pin or "",
-                                          "X-Device": device or "", "Content-Type": ctype})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
-    return raw
-
-
-def norm_url(u):
-    u = (u or "").strip().rstrip("/")
-    if not u:
-        return ""
-    if not u.startswith("http"):
-        u = "http://" + u
-    if u.count(":") < 2:
-        u += f":{SERVER_PORT}"
-    return u
-
-
 def discover_servers(timeout=0.6):
     """Ψάχνει SiteLeader servers στο τοπικό δίκτυο (θύρα 8766) + siteleader.local."""
     from concurrent.futures import ThreadPoolExecutor
@@ -12645,8 +12734,10 @@ class PhoneDialog(QDialog):
                                 "→ σκανάρετε το QR δεξιά. Τέλος."))
         h = QHBoxLayout()
         apk = f"https://github.com/{GITHUB_REPO}/releases/latest"
-        url = urls[0] if urls else ""
-        link = f"siteleader://connect?url={urllib.parse.quote(url)}&pin={urllib.parse.quote(pin or '')}"
+        url = next((u for u in urls if not is_ts_url(u)), urls[0] if urls else "")
+        tsu = [u for u in urls if is_ts_url(u)]
+        link = f"siteleader://connect?url={urllib.parse.quote(url)}&pin={urllib.parse.quote(pin or '')}" + \
+            (f"&ts={urllib.parse.quote(','.join(tsu[:2]))}" if tsu else "")
         for title, txt in (("1. Εφαρμογή Android", apk), ("2. Σύνδεση με τον server", link)):
             v = QVBoxLayout()
             v.addWidget(QLabel(f"<b>{title}</b>"))
@@ -16130,7 +16221,7 @@ class MainWindow(QMainWindow):
             if host is not None:
                 r = host.diary_lock(pid, action, who, name)
             elif self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url"):
-                r = json.loads(http_call(norm_url(self.cfg["server_url"]) + "/api/lock", "POST",
+                r = json.loads(http_call((getattr(self, "_active_url", None) or norm_url(self.cfg["server_url"])) + "/api/lock", "POST",
                                          {"project": pid, "action": action, "name": name},
                                          self.cfg.get("server_pin", ""), who, timeout=4).decode("utf-8"))
             else:
@@ -17785,14 +17876,36 @@ class MainWindow(QMainWindow):
     def sync_now(self):
         if self.cfg.get("sync_mode") != "client" or self.sync_busy or not self.cfg.get("server_url"):
             return
-        url = norm_url(self.cfg["server_url"])
+        url = getattr(self, "_active_url", None) or norm_url(self.cfg["server_url"])
         pin = self.cfg.get("server_pin", "")
         body = self._payload()
         pdir = os.path.join(self.store.dir, "photos")
         self.sync_busy = True
+        cands = [url, self.cfg["server_url"]] + list(self.cfg.get("server_alt", []))
+        allow_ts = bool(self.cfg.get("ts_auto", True))
 
         def work():
-            j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
+            nonlocal url
+            meta = {}
+            try:
+                j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
+            except urllib.error.HTTPError:
+                raise
+            except Exception:
+                # ο server δεν απαντά εδώ → άλλη διεύθυνση (τοπική / Tailscale, που ανοίγει μόνο του)
+                found, started = pick_server(cands, allow_ts)
+                meta["ts_started"] = started
+                if not found:
+                    raise
+                url = found
+                j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
+            meta["url"] = url
+            try:
+                st = json.loads(http_call(url + "/api/status", timeout=5).decode("utf-8"))
+                meta["alt"] = [x.get("url") for x in st.get("urls", []) if x.get("url")]
+            except Exception:
+                pass
+            j["_meta"] = meta
             try:      # φωτογραφίες: ό,τι λείπει από τη μία πλευρά πάει στην άλλη
                 remote = set(json.loads(http_call(url + "/api/photos", pin=pin).decode("utf-8")).get("files", []))
                 local = set()
@@ -17818,6 +17931,7 @@ class MainWindow(QMainWindow):
     def _sync_done(self, j, err):
         self.sync_busy = False
         if err:
+            self._active_url = None
             code = getattr(err, "code", 0)
             if code == 401:
                 self._sync_label("🔴 Λάθος PIN server", "#c0392b")
@@ -17827,8 +17941,17 @@ class MainWindow(QMainWindow):
         if QApplication.activeModalWidget() is not None:
             QTimer.singleShot(3000, lambda: self._sync_done(j, None))
             return
+        meta = j.pop("_meta", {}) or {}
+        if meta.get("ts_started"):
+            self._ts_started = True
+        if meta.get("url"):
+            self._active_url = meta["url"]
+        if meta.get("alt") and meta["alt"] != self.cfg.get("server_alt"):
+            self.cfg["server_alt"] = meta["alt"]
+            c_ = load_config(); c_["server_alt"] = meta["alt"]; save_config(c_)
         self._sync_apply(j.get("data") or {})
-        self._sync_label(f"🟢 Συγχρονισμένο {dt.datetime.now():%H:%M}", "#27ae60")
+        via = " · 🌍 Tailscale" if self._active_url and is_ts_url(self._active_url) else ""
+        self._sync_label(f"🟢 Συγχρονισμένο {dt.datetime.now():%H:%M}{via}", "#27ae60")
 
     def _sync_apply(self, remote):
         local = self.store.data
@@ -17864,9 +17987,9 @@ class MainWindow(QMainWindow):
     def phone_dialog(self):
         mode = self.cfg.get("sync_mode", "off")
         if mode == "client" and self.cfg.get("server_url"):
-            urls, pin = [norm_url(self.cfg["server_url"])], self.cfg.get("server_pin", "")
+            urls, pin = [norm_url(self.cfg["server_url"])] + list(self.cfg.get("server_alt", [])), self.cfg.get("server_pin", "")
         elif mode == "host" and self.host:
-            urls = [f"http://{ip}:{self.host.port}" for ip in local_ips()]
+            urls = [f"http://{ip}:{self.host.port}" for ip in local_ips()] + tailscale_urls(self.host.port)
             pin = self.cfg.get("host_pin", "")
         else:
             if ask(self, "Κινητά", "Για να συνδεθούν κινητά χρειάζεται server:\n\n"
@@ -17883,6 +18006,8 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._sync_teardown()
+        if getattr(self, "_ts_started", False) and self.cfg.get("ts_auto_off", True):
+            threading.Thread(target=ts_down, daemon=False).start()     # το ανοίξαμε εμείς → το κλείνουμε
         if not self.readonly:
             remove_lock(self.store.dir, self.me)
         super().closeEvent(ev)

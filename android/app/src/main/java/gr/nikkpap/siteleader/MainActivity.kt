@@ -35,14 +35,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        vm.appForeground()
         if (vm.configured) vm.refresh()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) vm.appBackground()
     }
 
     /** siteleader://connect?url=…&pin=… → συνδέεται μόνο του */
     private fun handleInvite(i: android.content.Intent?) {
         val u = i?.data ?: return
         if (u.scheme == "siteleader" && u.host == "connect") {
-            vm.applyInvite(u.getQueryParameter("url").orEmpty(), u.getQueryParameter("pin"))
+            vm.applyInvite(u.getQueryParameter("url").orEmpty(), u.getQueryParameter("pin"), u.getQueryParameter("ts"))
             i.data = null
         }
     }

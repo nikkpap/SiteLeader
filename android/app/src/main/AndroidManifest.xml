@@ -7,6 +7,14 @@
     <!-- OTA: εγκατάσταση νεότερου SiteLeader APK από τα GitHub Releases -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- 🌍 Tailscale: έλεγχος αν είναι εγκατεστημένο + άνοιγμα/κλείσιμο VPN -->
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SiteApp"
         android:allowBackup="true"

@@ -132,13 +132,20 @@ fun ConnectScreen(vm: MainViewModel) {
     var busy by remember { mutableStateOf(false) }
     var prog by remember { mutableFloatStateOf(0f) }
     val found = remember { mutableStateListOf<String>() }
+    val tsList = remember { mutableStateListOf<String>() }
 
     fun tryConnect(u: String, p: String) {
         busy = true; status = "… δοκιμή σύνδεσης"
         scope.launch {
             val err = vm.test(u, p)
+            if (err == null) { busy = false; vm.connect(u, p, tsList); return@launch }
+            if (tsList.isNotEmpty()) {          // όχι στο ίδιο WiFi → δοκιμή μέσω Tailscale
+                status = "🌍 Δοκιμή μέσω Tailscale…"
+                val r = gr.nikkpap.siteleader.data.Net.pick(ctx, tsList, true)
+                if (r.url != null && vm.test(r.url, p) == null) { busy = false; vm.connect(u, p, tsList); return@launch }
+                if (r.needTsApp) status = "✖ Δεν βρέθηκε στο WiFi – χρειάζεται η εφαρμογή Tailscale" else status = "✖ $err"
+            } else status = "✖ $err"
             busy = false
-            if (err == null) vm.connect(u, p) else status = "✖ $err"
         }
     }
 
@@ -159,6 +166,8 @@ fun ConnectScreen(vm: MainViewModel) {
                             val uri = android.net.Uri.parse(raw)
                             url = uri.getQueryParameter("url") ?: ""
                             pin = uri.getQueryParameter("pin") ?: ""
+                            tsList.clear()
+                            tsList.addAll((uri.getQueryParameter("ts") ?: "").split(',').map { it.trim() }.filter { it.isNotBlank() })
                         } else url = raw
                         if (url.isNotBlank()) tryConnect(url, pin)
                     }
@@ -306,7 +315,7 @@ fun SyncChip(vm: MainViewModel) {
         vm.pinError -> "🔒 PIN" to Red
         vm.online == false -> (if (vm.pending > 0) "📴 ${vm.pending}" else "📴") to Orange
         vm.pending > 0 -> "⏳ ${vm.pending}" to Orange
-        vm.online == true -> "🟢" to Green
+        vm.online == true -> (if (vm.viaTs) "🌍" else "🟢") to Green
         else -> "…" to Grey
     }
     Text(txt, color = col, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp))
@@ -336,6 +345,15 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
                         if (vm.updProgress >= 0f) LinearProgressIndicator(progress = { vm.updProgress }, Modifier.fillMaxWidth().padding(top = 6.dp))
                         else Button(onClick = { vm.installUpdate() }, Modifier.padding(top = 6.dp)) { Text("⬇ Ενημέρωση τώρα") }
                     }
+                }
+            }
+        }
+        if (vm.needTsApp) item(span = full) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFDEBD0))) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("🌍 Είσαι εκτός εργοταξίου: για σύνδεση από παντού χρειάζεται η εφαρμογή Tailscale " +
+                        "(μία φορά: εγκατάσταση + σύνδεση στον ίδιο λογαριασμό με τον server).", color = Color(0xFF3D3D3D))
+                    Button(onClick = { vm.openTsStore() }) { Text("⬇ Εγκατάσταση Tailscale") }
                 }
             }
         }
@@ -1031,6 +1049,31 @@ fun SettingsScreen(vm: MainViewModel) {
                 OutlinedTextField(dev, { dev = it; vm.prefs.device = it }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("π.χ. Γιώργος – εργοδηγός") })
                 Text("Φαίνεται στο ημερολόγιο ποιος έγραψε τι.", fontSize = 12.sp, color = Grey)
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val ctx = LocalContext.current
+                var tsA by remember { mutableStateOf(vm.prefs.tsAuto) }
+                var tsO by remember { mutableStateOf(vm.prefs.tsOff) }
+                Text("🌍 Από παντού (Tailscale)", fontWeight = FontWeight.Bold)
+                Text(if (vm.viaTs) "Τώρα: μέσω Tailscale · ${vm.activeBase}" else "Τώρα: τοπικό δίκτυο", fontSize = 13.sp, color = Grey)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(tsA, { tsA = it; vm.prefs.tsAuto = it }); Spacer(Modifier.width(8.dp))
+                    Text("Αυτόματα: όταν ο server δεν είναι στο WiFi, ανοίγει το Tailscale και συνδέεται")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(tsO, { tsO = it; vm.prefs.tsOff = it }); Spacer(Modifier.width(8.dp))
+                    Text("Κλείσιμο του Tailscale όταν κλείνει η εφαρμογή (μόνο αν το άνοιξε η εφαρμογή)")
+                }
+                if (vm.prefs.alts.any { gr.nikkpap.siteleader.data.Net.isTs(it) })
+                    Text("Διευθύνσεις Tailscale: " + vm.prefs.alts.filter { gr.nikkpap.siteleader.data.Net.isTs(it) }.joinToString(", "),
+                        fontSize = 12.sp, color = Grey)
+                else Text("Ο server δεν έχει ακόμα Tailscale (στην πλακέτα: siteleader tailscale on).", fontSize = 12.sp, color = Grey)
+                if (!gr.nikkpap.siteleader.data.Net.tsInstalled(ctx)) OutlinedButton(onClick = { vm.openTsStore() }) {
+                    Text("⬇ Εγκατάσταση Tailscale")
+                } else Text("ℹ Την πρώτη φορά άνοιξε το Tailscale και σύνδεσέ το μία φορά χειροκίνητα (άδεια VPN).",
+                    fontSize = 12.sp, color = Grey)
             }
         }
         Card(Modifier.fillMaxWidth()) {

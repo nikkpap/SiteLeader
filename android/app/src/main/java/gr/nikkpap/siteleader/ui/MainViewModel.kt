@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import gr.nikkpap.siteleader.data.Api
 import gr.nikkpap.siteleader.data.CrewLine
 import gr.nikkpap.siteleader.data.LockV
+import gr.nikkpap.siteleader.data.Net
 import gr.nikkpap.siteleader.data.Discovery
 import gr.nikkpap.siteleader.data.HttpError
 import gr.nikkpap.siteleader.data.Outbox
@@ -65,7 +66,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     data class UiMsg(val text: String, val undo: List<JSONObject>? = null, val id: Long = System.nanoTime())
 
     val project: ProjectV? get() = view?.project
-    fun api() = Api(prefs.server, prefs.pin, deviceName())
+
+    // ── 🌍 τοπικά ή Tailscale ──
+    /** η διεύθυνση που απαντά τώρα (τοπική ή Tailscale) */
+    var activeBase by mutableStateOf<String?>(null); private set
+    /** ο server δεν βρίσκεται και χρειάζεται η εφαρμογή Tailscale */
+    var needTsApp by mutableStateOf(false); private set
+    private var lastAltCheck = 0L
+    private var bgJob: Job? = null
+    val viaTs: Boolean get() = activeBase?.let { Net.isTs(it) } == true
+
+    fun api() = Api(activeBase ?: prefs.server, prefs.pin, deviceName())
+
+    /** Ο server δεν απαντά: δοκιμή άλλων διευθύνσεων και, αν χρειάζεται, άνοιγμα του Tailscale. */
+    private suspend fun resolve(): Boolean {
+        val ctx = getApplication<Application>()
+        val r = Net.pick(ctx, listOf(prefs.server) + prefs.alts, prefs.tsAuto)
+        needTsApp = r.needTsApp
+        if (r.startedTs) prefs.tsStartedByApp = true
+        if (r.url != null) {
+            val changed = r.url != activeBase
+            activeBase = r.url
+            if (changed && Net.isTs(r.url)) message = UiMsg("🌍 Σύνδεση από παντού μέσω Tailscale")
+            return true
+        }
+        return false
+    }
+
+    /** Η εφαρμογή πήγε στο παρασκήνιο: αν άνοιξε εκείνη το Tailscale, το κλείνει σε 30″ (αφού στείλει την ουρά). */
+    fun appBackground() {
+        bgJob?.cancel()
+        if (!prefs.tsStartedByApp || !prefs.tsOff) return
+        bgJob = viewModelScope.launch {
+            delay(30_000)
+            runCatching { flush() }
+            Net.tsSend(getApplication(), false)
+            prefs.tsStartedByApp = false
+            activeBase = null
+        }
+    }
+
+    fun appForeground() {
+        bgJob?.cancel(); bgJob = null
+    }
+
+    fun openTsStore() = Net.openTsStore(getApplication())
 
     fun deviceName(): String = prefs.device.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" }
 
@@ -91,7 +136,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         loading = true
         flush()
         try {
-            val js = withContext(Dispatchers.IO) { api().view(prefs.projectId) }
+            val js = try {
+                withContext(Dispatchers.IO) { api().view(prefs.projectId) }
+            } catch (e: HttpError) {
+                throw e
+            } catch (e: Exception) {
+                if (!resolve()) throw e
+                flush()
+                withContext(Dispatchers.IO) { api().view(prefs.projectId) }
+            }
+            needTsApp = false
+            if (System.currentTimeMillis() - lastAltCheck > 600_000) {
+                lastAltCheck = System.currentTimeMillis()
+                val base = activeBase ?: prefs.server
+                val alts = withContext(Dispatchers.IO) { Net.serverUrls(base) }
+                if (alts.isNotEmpty()) prefs.alts = (prefs.alts + alts).distinct().takeLast(12)
+            }
             prefs.cachedView = js.toString()
             view = parseView(js)
             view?.project?.let { if (prefs.projectId != it.id) prefs.projectId = it.id }
@@ -314,7 +374,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun connect(url: String, pin: String) {
+    fun connect(url: String, pin: String, ts: List<String> = emptyList()) {
+        if (ts.isNotEmpty()) prefs.alts = (prefs.alts + ts).distinct()
+        activeBase = null
         prefs.server = Api.normUrl(url)
         prefs.pin = pin
         prefs.projectId = ""
@@ -332,9 +394,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         configured = false
     }
 
-    fun applyInvite(url: String, pin: String?) {
+    fun applyInvite(url: String, pin: String?, ts: String? = null) {
         if (url.isBlank()) return
-        connect(url, pin ?: "")
+        connect(url, pin ?: "", ts?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList())
         message = UiMsg("✔ Συνδέθηκε με $url")
     }
 
