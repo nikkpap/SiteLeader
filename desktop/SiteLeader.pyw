@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.22.0"
+APP_VERSION = "1.22.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -13113,27 +13113,64 @@ class SiteDiaryImportDialog(QDialog):
 #  (από δικό σου πρότυπο), αρχεία PDF/φωτογραφίες, ημερομηνίες λήξης και ειδοποίηση πριν λήξουν.
 # ════════════════════════════════════════════════════════════════════
 HS_KINDS = {"sub": "🏢 Υπεργολάβος", "person": "👷 Άτομο", "machine": "🚜 Μηχάνημα"}
-HS_DEFAULT_TPL = {
-    "sub": [{"name": "Σύμβαση υπεργολαβίας", "exp": False}, {"name": "Τεχνικός ασφαλείας (ανάθεση)", "exp": True},
-            {"name": "Ασφαλιστική ενημερότητα (ΕΦΚΑ)", "exp": True}, {"name": "Φορολογική ενημερότητα", "exp": True},
-            {"name": "Ασφάλιση αστικής ευθύνης", "exp": True}, {"name": "Εκτίμηση επαγγελματικού κινδύνου", "exp": False},
-            {"name": "Method statement / μεθοδολογία", "exp": False}, {"name": "Κατάσταση προσωπικού (Εργάνη)", "exp": False}],
-    "person": [{"name": "Ταυτότητα / διαβατήριο", "exp": True}, {"name": "Αναγγελία πρόσληψης (Εργάνη)", "exp": False},
-               {"name": "Ιατρική καταλληλότητα", "exp": True}, {"name": "Εκπαίδευση ασφάλειας (induction)", "exp": False},
-               {"name": "Παραλαβή ΜΑΠ", "exp": False}, {"name": "Άδεια / πτυχίο ειδικότητας", "exp": True},
-               {"name": "Εργασία σε ύψος (πιστοποίηση)", "exp": True}],
-    "machine": [{"name": "Άδεια κυκλοφορίας / πινακίδα ΜΕ", "exp": False}, {"name": "Ασφάλεια μηχανήματος", "exp": True},
-                {"name": "Πιστοποίηση / έλεγχος μηχανήματος", "exp": True}, {"name": "Άδεια χειριστή", "exp": True},
-                {"name": "Βιβλίο συντήρησης", "exp": False}, {"name": "Ημερήσιος έλεγχος (checklist)", "exp": False}],
+HS_DEFAULT_TPL = {   # σύμφωνα με το ΣΑΥ του έργου (λίστα απαιτούμενων εγγράφων υπεργολάβου)
+    "sub": [
+        {"name": "1. Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", "exp": True,
+         "hint": "Για το συγκεκριμένο έργο, Α΄ κατηγορία επικινδυνότητας, τηλέφωνο και email. Μηχανικός αντίστοιχης "
+                 "ειδικότητας με τις εργασίες – όχι ο ίδιος ο εργοδότης."},
+        {"name": "2. Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας", "exp": False},
+        {"name": "3. Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)", "exp": False,
+         "hint": "Αποδεικνύει ότι εργάζονται στην επιχείρηση ή συνεργάζονται με αυτή."},
+        {"name": "6. Πιστοποιητικά και έγγραφα εξοπλισμού", "exp": False,
+         "hint": "π.χ. CE, έγγραφα ικριωμάτων, φορητών κλιμάκων, ανυψωτικού εξοπλισμού."},
+        {"name": "7. Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)", "exp": False,
+         "hint": "Για τις εργασίες που θα εκτελέσει ο υπεργολάβος."},
+        {"name": "9. Βιβλίο ατυχημάτων (αθεώρητο)", "exp": False},
+        {"name": "11. Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)", "exp": False,
+         "hint": "Άτομο από το προσωπικό του υπεργολάβου που συνεργάζεται με τον Τεχνικό Ασφαλείας του εργοταξίου "
+                 "και μεριμνά για την υλοποίηση των υποδείξεων."},
+        {"name": "12. Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)", "exp": False,
+         "hint": "Από τον νόμιμο εκπρόσωπο της εταιρείας, αφού διαβαστεί και γίνει αποδεκτό το ΣΑΥ του έργου."},
+        {"name": "14. Λίστα προσωπικού", "exp": False}],
+    "person": [
+        {"name": "4. Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", "exp": True,
+         "hint": "Αν το απαιτεί η εργασία τους (άδειες ηλεκτρολόγων κ.λπ.)."},
+        {"name": "8. Χρεωστικό έντυπο Μ.Α.Π.", "exp": False},
+        {"name": "13. Ιατρική βεβαίωση", "exp": True,
+         "hint": "Ότι είναι υγιής, μπορεί να εργαστεί και δεν φέρει καρδιακό βηματοδότη."}],
+    "machine": [
+        {"name": "5. Άδεια μηχανήματος", "exp": False},
+        {"name": "5. Ασφάλεια μηχανήματος", "exp": True},
+        {"name": "5. Τέλη χρήσης", "exp": True},
+        {"name": "5. Συντήρηση", "exp": False},
+        {"name": "5. Πιστοποιητικό ανυψωτικής ικανότητας", "exp": True},
+        {"name": "10. Φάρος", "exp": False},
+        {"name": "10. Ήχος οπισθοπορείας", "exp": False},
+        {"name": "10. Φαρμακείο", "exp": False},
+        {"name": "10. Τρίγωνο", "exp": False},
+        {"name": "10. Spill kit", "exp": False}],
 }
 HS_ST = {"ok": ("✔", "Εντάξει", "#27ae60"), "warn": ("⚠", "Λήγει σύντομα", "#e67e22"),
          "exp": ("⛔", "Έληξε", "#c0392b"), "miss": ("✖", "Λείπει", "#c0392b"), "na": ("➖", "Δεν απαιτείται", "#7f8c8d")}
 HS_RANK = {"exp": 4, "miss": 3, "warn": 2, "ok": 1, "na": 0}
 
 
+_HS_OLD_DEFAULT = {"Σύμβαση υπεργολαβίας", "Ταυτότητα / διαβατήριο", "Άδεια κυκλοφορίας / πινακίδα ΜΕ"}
+
+
+def _hs_is_old(tpl):
+    """Το παλιό προεπιλεγμένο πρότυπο της v1.22.0 → αντικαθίσταται από το πρότυπο του ΣΑΥ."""
+    names = {r.get("name") for k in ("sub", "person", "machine") for r in (tpl or {}).get(k, [])}
+    return bool(tpl) and _HS_OLD_DEFAULT <= names
+
+
 def hs_root(p, store=None):
     hs = p.setdefault("hs", {})
     hs.setdefault("items", [])
+    if store is not None and _hs_is_old(store.data.get("hs_tpl")):
+        store.data.pop("hs_tpl", None)
+    if _hs_is_old(hs.get("tpl")):
+        hs.pop("tpl", None)
     if not hs.get("tpl"):
         base = (store.data.get("hs_tpl") if store is not None else None) or HS_DEFAULT_TPL
         hs["tpl"] = copy.deepcopy(base)
@@ -13230,7 +13267,10 @@ class HsItemDialog(QDialog):
             self.cb_sub.setCurrentText(it.get("sub", sub))
             f.addRow("Υπεργολάβος:", self.cb_sub)
         self.ed = {}
-        fields = {"sub": (("hs_tech", "Τεχνικός ασφαλείας:"), ("contact", "Υπεύθυνος / τηλέφωνο:")),
+        fields = {"sub": (("hs_tech", "Τεχνικός ασφαλείας:"), ("hs_tech_phone", "Τηλ. τεχνικού ασφαλείας:"),
+                          ("hs_tech_email", "Email τεχνικού ασφαλείας:"),
+                          ("safety_rep", "Υπεύθυνος ασφαλείας (από το προσωπικό):"),
+                          ("contact", "Νόμιμος εκπρόσωπος / τηλέφωνο:")),
                   "person": (("role", "Ειδικότητα:"), ("phone", "Τηλέφωνο:")),
                   "machine": (("plate", "Αρ. κυκλοφορίας / σειράς:"), ("operator", "Χειριστής:"))}[kind]
         for k, lbl in fields:
@@ -13272,19 +13312,21 @@ class HsTemplateDialog(QDialog):
         self.tabs = QTabWidget()
         self.tbl = {}
         for k, lbl in HS_KINDS.items():
-            t = QTableWidget(0, 2)
-            t.setHorizontalHeaderLabels(["Απαίτηση", "Έχει λήξη"])
+            t = QTableWidget(0, 3)
+            t.setHorizontalHeaderLabels(["Απαίτηση", "Έχει λήξη", "Οδηγία / σχόλιο"])
             t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            t.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
             t.verticalHeader().setVisible(False)
             for r in hs["tpl"].get(k, []):
-                self._row(t, r["name"], r.get("exp"))
+                self._row(t, r["name"], r.get("exp"), r.get("hint", ""))
             self.tbl[k] = t
             self.tabs.addTab(t, lbl)
         v.addWidget(self.tabs, 1)
         h = QHBoxLayout()
         for txt, fn in (("➕ Γραμμή", lambda: self._row(self._t(), "", False)), ("🗑 Αφαίρεση", self._del),
                         ("▲", lambda: self._mv(-1)), ("▼", lambda: self._mv(1)),
-                        ("📥 Από Excel / CSV…", self._import), ("📤 Πρότυπο Excel", self._export)):
+                        ("📥 Από Excel / CSV…", self._import), ("📤 Πρότυπο Excel", self._export),
+                        ("↺ Λίστα ΣΑΥ", self._sau)):
             b = QPushButton(txt); b.clicked.connect(fn); h.addWidget(b)
         h.addStretch(); v.addLayout(h)
         self.ck_def = QCheckBox("Να χρησιμοποιείται και σε νέα έργα")
@@ -13299,12 +13341,20 @@ class HsTemplateDialog(QDialog):
     def _t(self):
         return self.tbl[list(HS_KINDS)[self.tabs.currentIndex()]]
 
-    def _row(self, t, name, exp):
+    def _sau(self):
+        if ask(self, "Πρότυπο", "Επαναφορά στη λίστα απαιτούμενων εγγράφων του ΣΑΥ;"):
+            for k, t in self.tbl.items():
+                t.setRowCount(0)
+                for r in HS_DEFAULT_TPL.get(k, []):
+                    self._row(t, r["name"], r.get("exp"), r.get("hint", ""))
+
+    def _row(self, t, name, exp, hint=""):
         r = t.rowCount(); t.insertRow(r)
         t.setItem(r, 0, QTableWidgetItem(name))
         c_ = QTableWidgetItem(); c_.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
         c_.setCheckState(Qt.CheckState.Checked if exp else Qt.CheckState.Unchecked)
         t.setItem(r, 1, c_)
+        t.setItem(r, 2, QTableWidgetItem(hint or ""))
         if not name:
             t.editItem(t.item(r, 0))
 
@@ -13317,9 +13367,10 @@ class HsTemplateDialog(QDialog):
         t = self._t(); r = t.currentRow(); j = r + d
         if r < 0 or not 0 <= j < t.rowCount():
             return
-        a = (t.item(r, 0).text(), t.item(r, 1).checkState()); b = (t.item(j, 0).text(), t.item(j, 1).checkState())
-        for row, (n, cs) in ((r, b), (j, a)):
-            t.item(row, 0).setText(n); t.item(row, 1).setCheckState(cs)
+        a = (t.item(r, 0).text(), t.item(r, 1).checkState(), t.item(r, 2).text())
+        b = (t.item(j, 0).text(), t.item(j, 1).checkState(), t.item(j, 2).text())
+        for row, (n, cs, hn) in ((r, b), (j, a)):
+            t.item(row, 0).setText(n); t.item(row, 1).setCheckState(cs); t.item(row, 2).setText(hn)
         t.setCurrentCell(j, 0)
 
     def _import(self):
@@ -13333,11 +13384,11 @@ class HsTemplateDialog(QDialog):
                 wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
                 for ws in wb.worksheets:
                     for r in ws.iter_rows(values_only=True):
-                        rows.append([("" if c_ is None else str(c_)).strip() for c_ in r[:3]])
+                        rows.append([("" if c_ is None else str(c_)).strip() for c_ in r[:4]])
             else:
                 txt = open(f, encoding=detect_text_encoding(f) if "detect_text_encoding" in globals() else "utf-8").read()
                 for ln in txt.splitlines():
-                    rows.append([x.strip() for x in re.split(r"[;\t,]", ln)][:3])
+                    rows.append([x.strip() for x in re.split(r"[;\t]", ln)][:4])
         except Exception as ex:
             QMessageBox.warning(self, "Πρότυπο", f"Δεν διαβάζεται:\n{ex}")
             return
@@ -13346,17 +13397,17 @@ class HsTemplateDialog(QDialog):
                 "machine": "machine", "μηχανημα": "machine", "μηχανηματα": "machine", "equipment": "machine"}
         n = 0
         for r in rows:
-            r += ["", "", ""]
+            r += ["", "", "", ""]
             k = kmap.get(ds_fold(r[0]).replace(" ", ""))
             if not k or not r[1] or ds_fold(r[1]) in ("απαιτηση", "requirement"):
                 continue
             exp = ds_fold(r[2]) in ("ναι", "ν", "yes", "y", "x", "1", "λήξη", "ληξη", "true")
             have = {self.tbl[k].item(i, 0).text() for i in range(self.tbl[k].rowCount())}
             if r[1] not in have:
-                self._row(self.tbl[k], r[1], exp); n += 1
+                self._row(self.tbl[k], r[1], exp, r[3]); n += 1
         QMessageBox.information(self, "Πρότυπο", f"Προστέθηκαν {n} απαιτήσεις." if n else
                                 "Δεν βρέθηκαν γραμμές. Στήλες: Κατηγορία (Υπεργολάβος / Άτομο / Μηχάνημα) · "
-                                "Απαίτηση · Λήξη (Ναι/Όχι).")
+                                "Απαίτηση · Λήξη (Ναι/Όχι) · Οδηγία.")
 
     def _export(self):
         f, _ = QFileDialog.getSaveFileName(self, "Πρότυπο Excel", self.win._docs("HS_protypo.xlsx"), "Excel (*.xlsx)")
@@ -13365,14 +13416,16 @@ class HsTemplateDialog(QDialog):
         import openpyxl
         from openpyxl.styles import Font, PatternFill
         wb = openpyxl.Workbook(); ws = wb.active; ws.title = "H&S"
-        ws.append(["Κατηγορία", "Απαίτηση", "Λήξη"])
+        ws.append(["Κατηγορία", "Απαίτηση", "Λήξη", "Οδηγία"])
         for c_ in ws[1]:
             c_.font = Font(bold=True, color="FFFFFF"); c_.fill = PatternFill("solid", fgColor="1F3A5F")
         names = {"sub": "Υπεργολάβος", "person": "Άτομο", "machine": "Μηχάνημα"}
         for k, t in self.tbl.items():
             for i in range(t.rowCount()):
-                ws.append([names[k], t.item(i, 0).text(), "Ναι" if t.item(i, 1).checkState() == Qt.CheckState.Checked else "Όχι"])
-        ws.column_dimensions["A"].width = 16; ws.column_dimensions["B"].width = 52; ws.column_dimensions["C"].width = 8
+                ws.append([names[k], t.item(i, 0).text(), "Ναι" if t.item(i, 1).checkState() == Qt.CheckState.Checked else "Όχι",
+                           t.item(i, 2).text() if t.item(i, 2) else ""])
+        ws.column_dimensions["A"].width = 16; ws.column_dimensions["B"].width = 60; ws.column_dimensions["C"].width = 8
+        ws.column_dimensions["D"].width = 70
         try:
             wb.save(f)
         except PermissionError:
@@ -13388,7 +13441,8 @@ class HsTemplateDialog(QDialog):
                 n = " ".join((t.item(i, 0).text() if t.item(i, 0) else "").split())
                 if n and n not in seen:
                     seen.add(n)
-                    lst.append({"name": n, "exp": t.item(i, 1).checkState() == Qt.CheckState.Checked})
+                    lst.append({"name": n, "exp": t.item(i, 1).checkState() == Qt.CheckState.Checked,
+                                "hint": (t.item(i, 2).text().strip() if t.item(i, 2) else "")})
             tpl[k] = lst
         self.hs["tpl"] = tpl
         self.hs["warn"] = self.sp.value()
@@ -13449,6 +13503,9 @@ class HsPanel(QWidget):
         self.q = QLineEdit(); self.q.setPlaceholderText("🔍 Αναζήτηση…"); self.q.textChanged.connect(lambda _t: self.refresh())
         h.addWidget(self.q, 1)
         b = QPushButton("📋 Πρότυπο προαπαιτούμενων…"); b.clicked.connect(self.templates); h.addWidget(b)
+        b = QPushButton("📧 Εκκρεμότητες"); b.setToolTip("Κείμενο με ό,τι λείπει από τον επιλεγμένο υπεργολάβο "
+                                                        "(και τα άτομα/μηχανήματά του) – αντιγράφεται για email / Viber")
+        b.clicked.connect(self.pending_text); h.addWidget(b)
         b = QPushButton("📊 Excel"); b.setToolTip("Αναφορά H&S σε Excel"); b.clicked.connect(self.export_xlsx); h.addWidget(b)
         v.addLayout(h)
         self.lbl_alert = QLabel(); self.lbl_alert.setWordWrap(True); self.lbl_alert.setTextFormat(Qt.TextFormat.RichText)
@@ -13612,7 +13669,9 @@ class HsPanel(QWidget):
                 "Τα προαπαιτούμενα έρχονται από το <b>📋 Πρότυπο</b> (το αλλάζεις ή το φέρνεις από Excel).") + "</span>")
             return
         hs = self.hs
-        info = {"sub": [("Τεχνικός ασφαλείας", x.get("hs_tech")), ("Υπεύθυνος", x.get("contact"))],
+        info = {"sub": [("Τεχνικός ασφαλείας", " ".join(v for v in (x.get("hs_tech"), x.get("hs_tech_phone"),
+                                                                       x.get("hs_tech_email")) if v)),
+                        ("Υπεύθυνος ασφαλείας", x.get("safety_rep")), ("Εκπρόσωπος", x.get("contact"))],
                 "person": [("Υπεργολάβος", x.get("sub")), ("Ειδικότητα", x.get("role")), ("Τηλ.", x.get("phone"))],
                 "machine": [("Υπεργολάβος", x.get("sub")), ("Αρ.", x.get("plate")), ("Χειριστής", x.get("operator"))]}[x["kind"]]
         self.lbl.setText(f"<span style='font-size:15px'><b>{HS_KINDS[x['kind']].split(' ')[0]} {_h(x['name'])}</b></span>  "
@@ -13626,6 +13685,9 @@ class HsPanel(QWidget):
             ic, lab, col = HS_ST[st]
             i = self.tbl.rowCount(); self.tbl.insertRow(i)
             a = QTableWidgetItem(tr(r["name"]) + ("  ⏱" if r.get("exp") else ""))
+            if r.get("hint"):
+                a.setToolTip(r["hint"])
+                a.setText(a.text() + "  ⓘ")
             if r in x.get("extra_reqs", []):
                 a.setToolTip("Επιπλέον απαίτηση μόνο για αυτό")
             self.tbl.setItem(i, 0, a)
@@ -13849,6 +13911,57 @@ class HsPanel(QWidget):
         if HsTemplateDialog(self.win, self.hs).exec():
             self._save()
 
+    def pending_text(self):
+        x = self.cur()
+        if x is None:
+            QMessageBox.information(self, "H&S", "Επιλέξτε υπεργολάβο.")
+            return
+        hs = self.hs
+        sub = x if x["kind"] == "sub" else next((y for y in hs["items"] if y["kind"] == "sub"
+                                                 and ds_fold(y["name"]) == ds_fold(x.get("sub"))), x)
+        group = [sub] + [y for y in hs["items"] if y["kind"] != "sub" and ds_fold(y.get("sub")) == ds_fold(sub["name"])
+                         and not y.get("inactive")]
+        warn = int(hs.get("warn", 10))
+        lines = [f"Προς: {sub['name']}", f"Έργο: {self.win.project['name']}", "",
+                 "Σύμφωνα με το ΣΑΥ του έργου, εκκρεμούν τα παρακάτω έγγραφα:", ""]
+        n = 0
+        for y in group:
+            miss = []
+            for r in hs_reqs(hs, y):
+                st, days = hs_doc_status(r, (y.get("docs") or {}).get(r["name"]), warn)
+                if st in ("miss", "exp", "warn"):
+                    e = parse_date(((y.get("docs") or {}).get(r["name"]) or {}).get("expiry"))
+                    extra = {"miss": "", "exp": f" – έληξε {e:%d/%m/%Y}" if e else "",
+                             "warn": f" – λήγει {e:%d/%m/%Y}" if e else " – λείπει η ημερομηνία λήξης"}[st]
+                    miss.append(f"   • {r['name']}{extra}" + (f"\n     ({r['hint']})" if r.get("hint") and st == "miss" else ""))
+            if miss:
+                head = {"sub": "Εταιρεία", "person": "Εργαζόμενος", "machine": "Μηχάνημα"}[y["kind"]]
+                lines.append(f"{head}: {y['name']}" + (f" ({y.get('plate') or y.get('role')})"
+                                                       if y.get("plate") or y.get("role") else ""))
+                lines += miss + [""]
+                n += len(miss)
+        if not n:
+            QMessageBox.information(self, "H&S", f"✔ Δεν εκκρεμεί τίποτα για «{sub['name']}».")
+            return
+        lines += ["Παρακαλούμε για την αποστολή τους πριν την έναρξη / συνέχιση των εργασιών.", "",
+                  "Με εκτίμηση,", self.win.project.get("site_manager") or self.win.project.get("contractor") or ""]
+        txt = "\n".join(lines)
+        QApplication.clipboard().setText(txt)
+        d = QDialog(self); d.setWindowTitle(f"📧 Εκκρεμότητες – {sub['name']}"); d.resize(680, 560)
+        v = QVBoxLayout(d)
+        v.addWidget(QLabel(f"✔ Αντιγράφηκε ({n} εκκρεμότητες) – επικόλληση σε email / Viber με Ctrl+V."))
+        e = QPlainTextEdit(txt); v.addWidget(e, 1)
+        h = QHBoxLayout(); h.addStretch()
+        b = QPushButton("📋 Αντιγραφή ξανά"); b.clicked.connect(lambda: QApplication.clipboard().setText(e.toPlainText()))
+        h.addWidget(b)
+        b = QPushButton("📧 Email…"); b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
+            "mailto:?subject=" + urllib.parse.quote(f"Εκκρεμότητες H&S – {self.win.project['name']}") +
+            "&body=" + urllib.parse.quote(e.toPlainText()))))
+        h.addWidget(b)
+        b = QPushButton("Κλείσιμο"); b.clicked.connect(d.accept); h.addWidget(b)
+        v.addLayout(h)
+        d.exec()
+
     def export_xlsx(self):
         hs = self.hs
         f, _ = QFileDialog.getSaveFileName(self, "Excel H&S", self.win._docs(
@@ -13859,7 +13972,7 @@ class HsPanel(QWidget):
         from openpyxl.styles import Font, PatternFill, Alignment
         wb = openpyxl.Workbook()
         ws = wb.active; ws.title = "H&S"
-        hd = ["Κατηγορία", "Υπεργολάβος", "Όνομα", "Στοιχεία", "Απαίτηση", "Κατάσταση", "Λήξη", "Ημέρες", "Αρχεία", "Σημειώσεις"]
+        hd = ["Κατηγορία", "Υπεργολάβος", "Όνομα", "Στοιχεία", "Απαίτηση", "Κατάσταση", "Ημ. λήξης", "Ημέρες", "Αρχεία", "Σημειώσεις"]
         ws.append([tr(x) for x in hd])
         for c_ in ws[1]:
             c_.font = Font(bold=True, color="FFFFFF"); c_.fill = PatternFill("solid", fgColor="1F3A5F")
@@ -17718,6 +17831,16 @@ class Splash(QWidget):
 
 # ── μεταφράσεις: (ελληνικά, είδος, en, ro, de, fr, es, it) – τα μεγάλα κείμενα μόνο en (οι άλλες γλώσσες παίρνουν τα en)
 _I18N_ROWS = [
+    ('Τηλ. τεχνικού ασφαλείας:', '', 'Safety technician phone:', 'Tel. tehnician securitate:', 'Tel. Sicherheitsfachkraft:', 'Tél. technicien sécurité :', 'Tel. técnico de seguridad:', 'Tel. tecnico sicurezza:'),
+    ('Email τεχνικού ασφαλείας:', '', 'Safety technician email:', 'Email tehnician securitate:', 'E-Mail Sicherheitsfachkraft:', 'Email technicien sécurité :', 'Email técnico de seguridad:', 'Email tecnico sicurezza:'),
+    ('Υπεύθυνος ασφαλείας (από το προσωπικό):', '', 'Safety representative (from staff):', 'Responsabil securitate (din personal):', 'Sicherheitsbeauftragter (aus dem Personal):', 'Responsable sécurité (du personnel) :', 'Responsable de seguridad (del personal):', 'Preposto alla sicurezza (dal personale):'),
+    ('Νόμιμος εκπρόσωπος / τηλέφωνο:', '', 'Legal representative / phone:', 'Reprezentant legal / telefon:', 'Gesetzlicher Vertreter / Telefon:', 'Représentant légal / téléphone :', 'Representante legal / teléfono:', 'Legale rappresentante / telefono:'),
+    ('Υπεύθυνος ασφαλείας', '', 'Safety representative', 'Responsabil securitate', 'Sicherheitsbeauftragter', 'Responsable sécurité', 'Responsable de seguridad', 'Preposto alla sicurezza'),
+    ('Εκπρόσωπος', '', 'Representative', 'Reprezentant', 'Vertreter', 'Représentant', 'Representante', 'Rappresentante'),
+    ('📧 Εκκρεμότητες', '', '📧 Pending items', '📧 Restanțe', '📧 Offene Punkte', '📧 En attente', '📧 Pendientes', '📧 In sospeso'),
+    ('Οδηγία / σχόλιο', '', 'Instruction / comment', 'Instrucțiune / comentariu', 'Hinweis / Kommentar', 'Instruction / commentaire', 'Instrucción / comentario', 'Istruzione / commento'),
+    ('↺ Λίστα ΣΑΥ', '', '↺ H&S plan list', '↺ Listă PSS', '↺ SiGe-Plan-Liste', '↺ Liste PGC', '↺ Lista PSS', '↺ Elenco PSC'),
+    ('Επιλέξτε υπεργολάβο.', '', 'Select a subcontractor.', 'Selectați un subcontractant.', 'Subunternehmer wählen.', 'Sélectionnez un sous-traitant.', 'Seleccione un subcontratista.', 'Seleziona un subappaltatore.'),
     ('Ημ. λήξης', '', 'Expiry date', 'Data expirării', 'Ablaufdatum', "Date d'expiration", 'Fecha de vencimiento', 'Data di scadenza'),
     ('Έχει λήξη', '', 'Expires', 'Expiră', 'Läuft ab', 'Expire', 'Vence', 'Scade'),
     ('⏰ <b>{0} λήξεις</b> (ειδοποίηση {1} ημέρες πριν):', '', '⏰ <b>{0} expiries</b> (alert {1} days before):', '⏰ <b>{0} expirări</b> (alertă cu {1} zile înainte):', '⏰ <b>{0} Abläufe</b> (Hinweis {1} Tage vorher):', '⏰ <b>{0} expirations</b> (alerte {1} jours avant) :', '⏰ <b>{0} vencimientos</b> (aviso {1} días antes):', '⏰ <b>{0} scadenze</b> (avviso {1} giorni prima):'),
