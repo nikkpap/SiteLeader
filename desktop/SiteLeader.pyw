@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.29.0"
+APP_VERSION = "1.30.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1758,6 +1758,9 @@ def _iter_entities(data):
     for x in data.get("users", []):
         if x.get("id"):
             yield f"user:{x['id']}", x, x
+    for k in ("mail", "site_cfg"):
+        if isinstance(data.get(k), dict):
+            yield f"cfg:{k}", data[k], data[k]
     for p in data.get("projects", []):
         yield f"project:{p['id']}", p, _proj_head(p)
         for u in p.get("units", []):
@@ -1830,10 +1833,15 @@ def merge(a, b):
                 best[k] = newer(best[k], e)
         return [copy.deepcopy(best[k]) for k in order if alive(k, best[k])]
 
-    out = {k: copy.deepcopy(v) for k, v in a.items() if k not in ("library", "projects", "_deleted", "users")}
+    _SK = ("library", "projects", "_deleted", "users", "mail", "site_cfg")
+    out = {k: copy.deepcopy(v) for k, v in a.items() if k not in _SK}
     for k, v in b.items():
-        if k not in out and k not in ("library", "projects", "_deleted", "last_project", "first_run", "users"):
+        if k not in out and k not in _SK + ("last_project", "first_run"):
             out[k] = copy.deepcopy(v)
+    for k in ("mail", "site_cfg"):                    # κοινές ρυθμίσεις: νικά η πιο πρόσφατη
+        xa, xb = a.get(k), b.get(k)
+        if isinstance(xa, dict) or isinstance(xb, dict):
+            out[k] = copy.deepcopy(newer(xa or {}, xb or {}) if isinstance(xa, dict) and isinstance(xb, dict) else (xa or xb))
     out["_deleted"] = dl
     out["library"] = mlist(a.get("library", []), b.get("library", []), lambda x: f"lib:{x.get('name')}")
     if a.get("users") or b.get("users"):
@@ -2039,6 +2047,10 @@ OP_CAPS = {"log_add": "diary", "log_edit": "diary", "log_del": "diary", "start":
            "next": "diary", "stop_add": "diary", "stop_del": "diary", "hs_doc": "hs"}
 
 
+def shared_role(data):
+    return (data.get("site_cfg") or {}).get("shared_role") or data.get("shared_role") or "site_engineer"
+
+
 def role_label(role):
     return ROLES.get(role, ROLES["viewer"])[0]
 
@@ -2128,6 +2140,14 @@ def restrict_merge(old, new, user):
             if not any(x["id"] == i for x in nu):
                 nu.append(copy.deepcopy(u)); undone.append("διαγραφή Admin")
         new["users"] = nu
+    if "users" not in caps:                      # email & κοινές ρυθμίσεις: μόνο Admin / Site Manager
+        for k in ("mail", "site_cfg"):
+            if new.get(k) != old.get(k):
+                if k in old:
+                    new[k] = copy.deepcopy(old[k])
+                else:
+                    new.pop(k, None)
+                undone.append("ρυθμίσεις email" if k == "mail" else "κοινές ρυθμίσεις")
     op_ = {p["id"]: p for p in old.get("projects", [])}
     for p in list(new.get("projects", [])):
         o = op_.get(p["id"])
@@ -2207,6 +2227,8 @@ def strip_secrets(data, user):
         return data
     d = dict(data)
     d["users"] = [dict(u, pin="") for u in data.get("users", [])]
+    if isinstance(data.get("mail"), dict):
+        d["mail"] = dict(data["mail"], password="")
     return d
 
 
@@ -3515,6 +3537,8 @@ class ServerAdmin:
         c("backup", g, "💾 Backup δεδομένων τώρα", internal="backup", tip="Αντίγραφο στον φάκελο backups του server")
         c("backups", g, "Λίστα backups", internal="backups")
         c("unlock", g, "🔓 Ξεκλείδωμα ημερολογίου", internal="unlock", confirm="Να ελευθερωθεί το ημερολόγιο για όλους;")
+        c("mailw", g, "📧 Εβδομαδιαία αναφορά τώρα", internal="mailw", tip="Στέλνει τώρα το email προόδου στους παραλήπτες")
+        c("mailh", g, "📧 Email εκκρεμοτήτων H&S τώρα", internal="mailh")
         if B or not self.restart_cb:
             c("reload", g, "Επαναφόρτωση δεδομένων από δίσκο", internal="reload")
         if B:
@@ -3572,6 +3596,14 @@ class ServerAdmin:
                     grp = c_["group"]; out.append(f"\n\x1b[1;36m── {grp} ──\x1b[0m")
                 out.append(f"  {mark[c_['state']]} {c_['name']:<26} {c_['value']}" + (f"  \x1b[2m→ {c_['hint']}\x1b[0m" if c_["hint"] else ""))
             return "\n".join(out) + "\n"
+        if name in ("mailw", "mailh"):
+            data = self.srv.run(lambda: copy.deepcopy(st.data))
+            cfg = mail_cfg(data)
+            if name == "mailw":
+                n = mail_weekly_now(data, cfg)
+                return f"📧 Η εβδομαδιαία αναφορά στάλθηκε ({n} αποστολές) → {cfg.get('weekly_to')}\n"
+            n = mail_hs_now(data, cfg)
+            return f"📧 Email H&S στάλθηκε ({n} εκκρεμότητες) → {cfg.get('hs_to')}\n"
         if name == "reports":
             d = os.path.join(st.dir, "reports")
             fs = sorted(os.listdir(d), reverse=True) if os.path.isdir(d) else []
@@ -3740,6 +3772,287 @@ class _DoneJob(AdminJob):
         return False
 
 
+# ════════════════════════════════════════════════════════════════════
+#  📧 ΑΥΤΟΜΑΤΑ EMAIL: εβδομαδιαία αναφορά προόδου + εκκρεμότητες H&S
+#  Τρέχει στον server (πλακέτα / PC-server) ή στο PC χωρίς server. Μόνο Python stdlib.
+#  data["mail"] = {host, port, security(starttls|ssl|none), user, password, sender,
+#                  weekly_on, weekly_to, weekly_day(0=Δευ..6), weekly_hour,
+#                  hs_on, hs_to, hs_day, hs_hour, last_weekly, last_hs}
+# ════════════════════════════════════════════════════════════════════
+MAIL_PRESETS = {"Gmail": ("smtp.gmail.com", 587, "starttls"), "Outlook / Office 365": ("smtp.office365.com", 587, "starttls"),
+                "Yahoo": ("smtp.mail.yahoo.com", 465, "ssl"), "Άλλο": ("", 587, "starttls")}
+DAYS_GR = ["Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο", "Κυριακή"]
+MAIL_DEFAULT = {"host": "", "port": 587, "security": "starttls", "user": "", "password": "", "sender": "",
+                "weekly_on": False, "weekly_to": "", "weekly_day": 4, "weekly_hour": 16,
+                "hs_on": False, "hs_to": "", "hs_day": 0, "hs_hour": 8}
+
+
+def mail_cfg(data):
+    m = dict(MAIL_DEFAULT)
+    m.update(data.get("mail") or {})
+    return m
+
+
+def _addr_list(s):
+    import re
+    return [x for x in re.split(r"[;,\s]+", s or "") if "@" in x]
+
+
+def send_mail(cfg, to, subject, html, text="", attachments=()):
+    """Αποστολή με SMTP. attachments: [(όνομα, bytes, mime)]"""
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+    rcpt = _addr_list(to) if isinstance(to, str) else list(to)
+    if not rcpt:
+        raise RuntimeError("Δεν υπάρχουν παραλήπτες")
+    if not cfg.get("host"):
+        raise RuntimeError("Δεν έχει οριστεί SMTP server")
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = cfg.get("sender") or cfg.get("user")
+    msg["To"] = ", ".join(rcpt)
+    msg.set_content(text or strip_html(html))
+    msg.add_alternative(html, subtype="html")
+    for name, data, mime in attachments:
+        mt, _, st = (mime or "application/octet-stream").partition("/")
+        msg.add_attachment(data, maintype=mt, subtype=st, filename=name)
+    port, sec = int(cfg.get("port") or 587), cfg.get("security", "starttls")
+    ctx = ssl.create_default_context()
+    if sec == "ssl":
+        s = smtplib.SMTP_SSL(cfg["host"], port, context=ctx, timeout=30)
+    else:
+        s = smtplib.SMTP(cfg["host"], port, timeout=30)
+        if sec == "starttls":
+            s.starttls(context=ctx)
+    try:
+        if cfg.get("user"):
+            s.login(cfg["user"], cfg.get("password", ""))
+        s.send_message(msg)
+    except smtplib.SMTPAuthenticationError:
+        raise RuntimeError("Λάθος χρήστης/κωδικός email. Στο Gmail χρειάζεται «App password» "
+                           "(Λογαριασμός Google → Ασφάλεια → Κωδικοί εφαρμογών).")
+    finally:
+        try:
+            s.quit()
+        except Exception:
+            pass
+    return len(rcpt)
+
+
+def strip_html(h):
+    import re
+    t = re.sub(r"<(br|/tr|/p|/h\d|/li)[^>]*>", "\n", h, flags=re.I)
+    t = re.sub(r"<[^>]+>", " ", t)
+    import html as _html
+    return re.sub(r"[ \t]+", " ", _html.unescape(t)).strip()
+
+
+def real_projects(data):
+    return [p for p in data.get("projects", []) if p.get("tasks") and not p.get("_placeholder")]
+
+
+def weekly_summary(p, d1, d2):
+    """Στοιχεία εβδομάδας για ένα έργο (για email/αναφορά)."""
+    c = Calc(p)
+    tasks = p["tasks"]
+    before = c.overall_actual_at(tasks, d1 - dt.timedelta(days=1))
+    after = c.overall_actual_at(tasks, min(d2, c.today)) if d2 < c.today else c.overall(tasks)
+    names = {t["id"]: t.get("name", "") for t in tasks}
+    units = {u["id"]: u.get("name", "") for u in p.get("units", [])}
+    unit_of = {t["id"]: units.get(t.get("unit"), "") for t in tasks}
+    started = [t for t in tasks if parse_date(t.get("start")) and d1 <= parse_date(t["start"]) <= d2]
+    finished = [t for t in tasks if parse_date(t.get("end")) and d1 <= parse_date(t["end"]) <= d2]
+    logs = [e for e in p.get("log", []) if parse_date(e.get("date")) and d1 <= parse_date(e["date"]) <= d2]
+    days = {}
+    for e in logs:
+        dd = days.setdefault(e["date"], {"workers": 0, "machines": set(), "n": 0, "by": set()})
+        dd["n"] += 1
+        dd["workers"] += int(e.get("workers") or 0)
+        for m in (e.get("machines") or "").split(","):
+            if m.strip():
+                dd["machines"].add(m.strip())
+        if e.get("by"):
+            dd["by"].add(e["by"].split(",")[0].strip())
+    late = []
+    for t in tasks:
+        pe = parse_date(t.get("plan_end"))
+        if pe and pe <= d2 and not t.get("end"):
+            late.append((t, (d2 - pe).days))
+    late.sort(key=lambda x: -x[1])
+    stops = sorted(s for s in c.stops if d1 <= s <= d2)
+    sc = c.schedule(tasks)
+    wx = p.get("weather") or {}
+    return {"name": p.get("name", ""), "d1": d1, "d2": d2, "before": before, "after": after,
+            "started": [(unit_of[t["id"]], t["name"]) for t in started],
+            "finished": [(unit_of[t["id"]], t["name"]) for t in finished],
+            "logs": [(e.get("date"), unit_of.get(e.get("task"), ""), names.get(e.get("task"), "?"), e.get("qty") or 0,
+                      e.get("workers") or 0, e.get("by", "").split(",")[0], e.get("notes", "")) for e in
+                     sorted(logs, key=lambda e: e.get("date", ""))],
+            "days": days, "late": [(unit_of[t["id"]], t["name"], n) for t, n in late[:15]], "stops": stops,
+            "work_days": count_days(d1, d2, c.mode, c.stops), "sched": sc,
+            "hs": hs_alerts(p)[:20], "weather": {k: v for k, v in wx.items() if d1.isoformat() <= k <= d2.isoformat()}}
+
+
+def _mail_frame(title, sub, body):
+    return f"""<!doctype html><html><body style="margin:0;background:#f2f4f7;font-family:Segoe UI,Roboto,Arial,sans-serif;color:#1f2937">
+<div style="max-width:720px;margin:0 auto;padding:16px">
+<div style="background:#1e3a5f;color:#fff;border-radius:12px 12px 0 0;padding:16px 20px">
+<div style="font-size:13px;opacity:.8">🏗 SiteLeader</div><div style="font-size:21px;font-weight:700">{_h(title)}</div>
+<div style="font-size:13px;opacity:.85">{_h(sub)}</div></div>
+<div style="background:#fff;border-radius:0 0 12px 12px;padding:16px 20px">{body}</div>
+<div style="font-size:11px;color:#8a94a6;text-align:center;padding:10px">Αυτόματο μήνυμα από το SiteLeader · {_h(CREDIT)} · {_h(TEAM)}</div>
+</div></body></html>"""
+
+
+def _kpi(v, l, col="#1e3a5f"):
+    return (f'<td style="padding:8px;text-align:center;border:1px solid #e5e7eb;border-radius:8px">'
+            f'<div style="font-size:20px;font-weight:700;color:{col}">{_h(v)}</div><div style="font-size:12px;color:#6b7280">{_h(l)}</div></td>')
+
+
+def _tbl(head, rows):
+    th = "".join(f'<th style="text-align:left;padding:6px;border-bottom:2px solid #1e3a5f;font-size:12px">{_h(h)}</th>' for h in head)
+    tr = "".join("<tr>" + "".join(f'<td style="padding:5px 6px;border-bottom:1px solid #eee;font-size:13px">{_h(str(c))}</td>'
+                                  for c in r) + "</tr>" for r in rows)
+    return f'<table style="width:100%;border-collapse:collapse;margin:6px 0 14px">{th and "<tr>" + th + "</tr>"}{tr}</table>'
+
+
+def weekly_html(p, d1, d2):
+    s = weekly_summary(p, d1, d2)
+    sc = s["sched"]
+    delta = s["after"] - s["before"]
+    man = sum(v["workers"] for v in s["days"].values())
+    k = "<table style='width:100%;border-spacing:6px;margin:0 -6px'><tr>" + _kpi(f"{s['after']:.1f}%", "Πρόοδος") + \
+        _kpi(f"{delta:+.1f}%", "Αυτή την εβδομάδα", "#27ae60" if delta > 0 else "#6b7280") + \
+        _kpi(str(len(s["finished"])), "Ολοκληρώθηκαν") + _kpi(f"{man}", "Ημερομίσθια") + "</tr></table>"
+    pct = max(0, min(100, s["after"]))
+    k += (f'<div style="background:#e5e7eb;border-radius:6px;height:12px;margin:8px 0 14px"><div style="background:#27ae60;'
+          f'width:{pct:.0f}%;height:12px;border-radius:6px"></div></div>')
+    if sc:
+        col = "#c0392b" if sc["delay"] > 0 else "#27ae60"
+        k += (f'<p style="margin:4px 0 12px">📅 Πρόγραμμα: πραγματικό <b>{sc["actual"]:.1f}%</b> · προγραμματισμένο '
+              f'<b>{(sc["planned"] or 0):.1f}%</b> · <span style="color:{col}"><b>' +
+              (f'καθυστέρηση {sc["delay"]} εργάσιμες' if sc["delay"] > 0 else "εντός προγράμματος") + "</b></span></p>")
+    body = k
+    if s["finished"]:
+        body += "<h3 style='margin:10px 0 4px'>✔ Ολοκληρώθηκαν</h3>" + _tbl(["Θέση", "Εργασία"], s["finished"])
+    if s["started"]:
+        body += "<h3 style='margin:10px 0 4px'>▶ Ξεκίνησαν</h3>" + _tbl(["Θέση", "Εργασία"], s["started"])
+    if s["late"]:
+        body += "<h3 style='margin:10px 0 4px;color:#c0392b'>⚠ Καθυστερούν</h3>" + _tbl(
+            ["Θέση", "Εργασία", "Ημέρες"], [(a, b, f"+{n}") for a, b, n in s["late"]])
+    if s["days"]:
+        rows = []
+        for d in sorted(s["days"]):
+            v = s["days"][d]
+            rows.append((fmt_date(d), v["n"], v["workers"], ", ".join(sorted(v["machines"]))[:60], ", ".join(sorted(v["by"]))))
+        body += "<h3 style='margin:10px 0 4px'>📓 Ημερολόγιο</h3>" + _tbl(["Ημέρα", "Εγγραφές", "Άτομα", "Μηχανήματα", "Από"], rows)
+    if s["stops"]:
+        body += f"<p>⛔ Ημέρες διακοπής: {', '.join(d.strftime('%d/%m') for d in s['stops'])}</p>"
+    if s["hs"]:
+        body += "<h3 style='margin:10px 0 4px;color:#e67e22'>🦺 Λήξεις H&S</h3>" + _tbl(
+            ["Ποιος", "Απαίτηση", "Λήξη"], [(n, r, hs_days_text(d)) for d, n, r, _i in s["hs"]])
+    return _mail_frame(f"Εβδομαδιαία αναφορά – {s['name']}", f"{d1:%d/%m/%Y} – {d2:%d/%m/%Y} · "
+                                                             f"{s['work_days']} εργάσιμες", body)
+
+
+def hs_mail_html(data):
+    """Εκκρεμότητες H&S όλων των έργων (λείπουν / λήγουν / έληξαν)."""
+    body, n = "", 0
+    for p in real_projects(data):
+        hs = p.get("hs") or {}
+        if not hs.get("items"):
+            continue
+        hs = dict(hs); hs.setdefault("tpl", HS_DEFAULT_TPL)
+        warn = int(hs.get("warn", 10))
+        rows = []
+        for it in hs["items"]:
+            if it.get("inactive"):
+                continue
+            for r in hs_reqs(hs, it):
+                st, days = hs_doc_status(r, (it.get("docs") or {}).get(r["name"]), warn)
+                if st in ("exp", "miss", "warn"):
+                    rows.append((("⛔ " if st == "exp" else "✖ " if st == "miss" else "⚠ ") + it.get("name", ""),
+                                 (it.get("sub") or ""), r["name"],
+                                 hs_days_text(days) if days is not None else HS_ST[st][1]))
+        if rows:
+            n += len(rows)
+            rows.sort(key=lambda x: (0 if x[0].startswith("⛔") else 1 if x[0].startswith("✖") else 2))
+            body += f"<h3 style='margin:12px 0 4px'>🏗 {_h(p.get('name'))}</h3>" + _tbl(["Ποιος", "Υπεργολάβος", "Απαίτηση", "Κατάσταση"], rows)
+    if not n:
+        body = "<p style='font-size:16px;color:#27ae60'><b>✔ Όλα τα έγγραφα H&S είναι εντάξει.</b></p>"
+    return n, _mail_frame("🦺 Εκκρεμότητες H&S", f"{dt.date.today():%d/%m/%Y} · {n} εκκρεμότητες", body)
+
+
+def last_week(today=None):
+    """Η εβδομάδα που τελειώνει σήμερα (Δευ–σήμερα) ή, Δευτέρα, η προηγούμενη."""
+    today = today or dt.date.today()
+    mon = today - dt.timedelta(days=today.weekday())
+    if today.weekday() == 0:
+        mon -= dt.timedelta(days=7)
+        return mon, mon + dt.timedelta(days=6)
+    return mon, today
+
+
+def mail_weekly_now(data, cfg=None):
+    cfg = cfg or mail_cfg(data)
+    d1, d2 = last_week()
+    sent = 0
+    for p in real_projects(data):
+        sent += send_mail(cfg, cfg.get("weekly_to"), f"📊 {p.get('name')} – εβδομάδα {d1:%d/%m}–{d2:%d/%m}",
+                          weekly_html(p, d1, d2))
+    if not sent:
+        raise RuntimeError("Δεν υπάρχει έργο με εργασίες")
+    return sent
+
+
+def mail_hs_now(data, cfg=None):
+    cfg = cfg or mail_cfg(data)
+    n, html = hs_mail_html(data)
+    send_mail(cfg, cfg.get("hs_to"), f"🦺 H&S: {n} εκκρεμότητες" if n else "🦺 H&S: όλα εντάξει", html)
+    return n
+
+
+class MailScheduler:
+    """Ελέγχει κάθε 5′ αν ήρθε η ώρα για εβδομαδιαία αναφορά / H&S email (μία φορά τη βδομάδα)."""
+
+    def __init__(self, get_data, run, on_sent=None):
+        self.get_data, self.run, self.on_sent = get_data, run, on_sent
+        self.stop_ev = threading.Event()
+        self.last = {}
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        time.sleep(30)
+        while not self.stop_ev.is_set():
+            try:
+                self.tick()
+            except Exception as ex:
+                print("📧 email:", ex, flush=True)
+            self.stop_ev.wait(300)
+
+    def tick(self, now=None):
+        now = now or dt.datetime.now()
+        data = self.run(lambda: copy.deepcopy(self.get_data()))
+        cfg = mail_cfg(data)
+        wk = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]}"
+        for kind, fn in (("weekly", mail_weekly_now), ("hs", mail_hs_now)):
+            if not cfg.get(f"{kind}_on") or not cfg.get(f"{kind}_to") or not cfg.get("host"):
+                continue
+            if now.weekday() != int(cfg.get(f"{kind}_day", 0)) or now.hour < int(cfg.get(f"{kind}_hour", 8)):
+                continue
+            if cfg.get(f"last_{kind}") == wk or self.last.get(kind) == wk:
+                continue
+            self.last[kind] = wk
+            fn(data, cfg)
+            print(f"📧 {kind}: στάλθηκε ({wk})", flush=True)
+            if self.on_sent:
+                self.on_sent(kind, wk)
+
+    def stop(self):
+        self.stop_ev.set()
+
+
 class SiteServer:
     """HTTP API για κινητά και υπολογιστές.
     run(fn): εκτελεί fn() με ασφάλεια (κλείδωμα στην πλακέτα · στο κύριο νήμα στο PC)."""
@@ -3778,9 +4091,9 @@ class SiteServer:
         if u:
             return u
         if self.pin and given == self.pin:           # κοινό PIN (παλιά κινητά)
-            return {"name": "", "role": self.store.data.get("shared_role", "site_engineer"), "shared": True}
+            return {"name": "", "role": shared_role(self.store.data), "shared": True}
         if not self.pin and not given:
-            return {"name": "", "role": self.store.data.get("shared_role", "site_engineer"), "shared": True}
+            return {"name": "", "role": shared_role(self.store.data), "shared": True}
         return None
 
     # ── δεδομένα ──
@@ -4124,12 +4437,22 @@ class SiteServer:
             allow_reuse_address = True
 
         self.httpd = TS(("0.0.0.0", self.port), H)
+        if getattr(self, "mailer", None) is None:
+            def _sent(kind, wk):
+                def fn():
+                    self.store.data.setdefault("mail", {})[f"last_{kind}"] = wk
+                    self.changed()
+                self.run(fn, True)
+            self.mailer = MailScheduler(lambda: self.store.data, self.run, _sent)
         if background:
             threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         else:
             self.httpd.serve_forever()
 
     def stop(self):
+        if getattr(self, "mailer", None):
+            self.mailer.stop()
+            self.mailer = None
         if self.httpd:
             try:
                 self.httpd.shutdown()
@@ -15164,7 +15487,7 @@ class UsersDialog(QDialog):
         self.cb_shared = QComboBox()
         for r in ("site_engineer", "viewer", "hs_engineer", "site_manager"):
             self.cb_shared.addItem(role_label(r), r)
-        self.cb_shared.setCurrentIndex(max(0, self.cb_shared.findData(win.store.data.get("shared_role", "site_engineer"))))
+        self.cb_shared.setCurrentIndex(max(0, self.cb_shared.findData(shared_role(win.store.data))))
         self.cb_shared.setToolTip("Όποιος μπαίνει με το παλιό κοινό PIN του server (ή χωρίς PIN) παίρνει αυτόν τον ρόλο")
         h.addWidget(self.cb_shared)
         lay.addLayout(h)
@@ -15278,7 +15601,9 @@ class UsersDialog(QDialog):
             return
         mine = next((u for u in self.users if u.pop("_me", False)), None)
         self.win.store.data["users"] = self.users
-        self.win.store.data["shared_role"] = self.cb_shared.currentData()
+        sc = self.win.store.data.setdefault("site_cfg", {})
+        sc["shared_role"] = self.cb_shared.currentData()
+        self.win.store.data.pop("shared_role", None)
         if mine and self.win.cfg.get("sync_mode") == "client":
             self.win.cfg["server_pin"] = mine["pin"]
             c_ = load_config(); c_["server_pin"] = mine["pin"]; save_config(c_)
@@ -15301,6 +15626,152 @@ class UsersDialog(QDialog):
         # αποθήκευση πρώτα, ώστε ο server να γνωρίζει το PIN
         self.save()
         QTimer.singleShot(100, lambda: self.win.phone_dialog(user=u))
+
+
+class MailDialog(QDialog):
+    """📧 Αυτόματα email: εβδομαδιαία αναφορά προόδου + εκκρεμότητες H&S (τα στέλνει ο server μόνος του)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("📧 Αυτόματα email")
+        self.resize(760, 720)
+        self.m = mail_cfg(win.store.data)
+        self.workers = []
+        lay = QVBoxLayout(self)
+        mode = win.cfg.get("sync_mode", "off")
+        who = {"client": "ο <b>server</b> (πλακέτα / PC-server) – ακόμα κι αν αυτό το PC είναι κλειστό",
+               "host": "<b>αυτό το PC</b> (που είναι ο server) όσο είναι ανοιχτό",
+               "off": "<b>αυτό το PC</b> όσο είναι ανοιχτό (χωρίς server)"}[mode if mode in ("client", "host") else "off"]
+        lay.addWidget(WrapLabel(f"<h2>📧 Αυτόματα email</h2>Τα στέλνει {who}. Μία φορά την εβδομάδα, την ημέρα και ώρα που διαλέγεις."))
+
+        # ── λογαριασμός ──
+        g = QGroupBox("1️⃣ Λογαριασμός αποστολής"); f = QFormLayout(g)
+        self.cb_pre = QComboBox(); self.cb_pre.addItems(list(MAIL_PRESETS))
+        pre = next((k for k, v in MAIL_PRESETS.items() if v[0] and v[0] == self.m.get("host")), "Άλλο" if self.m.get("host") else "Gmail")
+        self.cb_pre.setCurrentText(pre)
+        self.cb_pre.currentTextChanged.connect(self._preset)
+        f.addRow("Υπηρεσία:", self.cb_pre)
+        self.ed_host = QLineEdit(self.m.get("host") or MAIL_PRESETS["Gmail"][0])
+        self.sp_port = QSpinBox(); self.sp_port.setRange(1, 65535); self.sp_port.setValue(int(self.m.get("port") or 587))
+        self.cb_sec = QComboBox()
+        for k, t in (("starttls", "STARTTLS"), ("ssl", "SSL/TLS"), ("none", "χωρίς")):
+            self.cb_sec.addItem(t, k)
+        self.cb_sec.setCurrentIndex(max(0, self.cb_sec.findData(self.m.get("security", "starttls"))))
+        h = QHBoxLayout(); h.addWidget(self.ed_host, 1); h.addWidget(QLabel("θύρα")); h.addWidget(self.sp_port); h.addWidget(self.cb_sec)
+        f.addRow("SMTP:", h)
+        self.ed_user = QLineEdit(self.m.get("user", "")); self.ed_user.setPlaceholderText("π.χ. onoma@gmail.com")
+        f.addRow("Email:", self.ed_user)
+        self.ed_pass = QLineEdit(self.m.get("password", "")); self.ed_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_pass.setPlaceholderText("Gmail: «App password» 16 γραμμάτων (όχι ο κανονικός κωδικός)")
+        b = QPushButton("❓"); b.setFixedWidth(34); b.clicked.connect(self._pass_help)
+        h = QHBoxLayout(); h.addWidget(self.ed_pass, 1); h.addWidget(b)
+        f.addRow("Κωδικός:", h)
+        self.ed_from = QLineEdit(self.m.get("sender", "")); self.ed_from.setPlaceholderText("προαιρετικό: «Εργοτάξιο BESS <onoma@gmail.com>»")
+        f.addRow("Αποστολέας:", self.ed_from)
+        lay.addWidget(g)
+
+        # ── εβδομαδιαία ──
+        self.rows = {}
+        for kind, title, tip in (("weekly", "2️⃣ 📊 Εβδομαδιαία αναφορά προόδου",
+                                  "Πρόοδος %, τι ολοκληρώθηκε/ξεκίνησε, καθυστερήσεις, ημερολόγιο, άτομα, λήξεις H&S"),
+                                 ("hs", "3️⃣ 🦺 Εκκρεμότητες H&S", "Ό,τι λείπει, λήγει ή έληξε – όλα τα έργα")):
+            g = QGroupBox(title); v = QVBoxLayout(g)
+            v.addWidget(QLabel(f"<i>{tip}</i>"))
+            ck = QCheckBox("Ενεργό"); ck.setChecked(bool(self.m.get(f"{kind}_on")))
+            to = QLineEdit(self.m.get(f"{kind}_to", "")); to.setPlaceholderText("παραλήπτες, χωρισμένοι με κόμμα")
+            day = QComboBox(); day.addItems(DAYS_GR); day.setCurrentIndex(int(self.m.get(f"{kind}_day", 0)))
+            hr = QSpinBox(); hr.setRange(0, 23); hr.setValue(int(self.m.get(f"{kind}_hour", 8))); hr.setSuffix(":00")
+            bt = QPushButton("📤 Αποστολή τώρα"); bt.clicked.connect(lambda _=False, k=kind: self.send_now(k))
+            h = QHBoxLayout(); h.addWidget(ck); h.addWidget(QLabel("κάθε")); h.addWidget(day); h.addWidget(QLabel("στις")); h.addWidget(hr)
+            h.addStretch(1); h.addWidget(bt)
+            v.addLayout(h); v.addWidget(to)
+            last = self.m.get(f"last_{kind}")
+            if last:
+                v.addWidget(QLabel(f"<small>Τελευταία αυτόματη αποστολή: εβδομάδα {last}</small>"))
+            self.rows[kind] = (ck, to, day, hr)
+            lay.addWidget(g)
+        self.lbl = WrapLabel("")
+        lay.addWidget(self.lbl)
+        h = QHBoxLayout()
+        b = QPushButton("✉ Δοκιμαστικό email σε μένα"); b.clicked.connect(self.test); h.addWidget(b)
+        b = QPushButton("👁 Προεπισκόπηση αναφοράς"); b.clicked.connect(self.preview); h.addWidget(b)
+        h.addStretch(1)
+        lay.addLayout(h)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _preset(self, name):
+        host, port, sec = MAIL_PRESETS.get(name, ("", 587, "starttls"))
+        if host:
+            self.ed_host.setText(host)
+        self.sp_port.setValue(port)
+        self.cb_sec.setCurrentIndex(max(0, self.cb_sec.findData(sec)))
+
+    def _pass_help(self):
+        QMessageBox.information(self, "Κωδικός email", (
+            "Gmail:\n1. myaccount.google.com → Ασφάλεια → ενεργή «Επαλήθευση σε 2 βήματα»\n"
+            "2. Αναζήτηση «Κωδικοί εφαρμογών» (App passwords) → όνομα «SiteLeader» → Δημιουργία\n"
+            "3. Αντιγράφεις τον κωδικό 16 γραμμάτων εδώ.\n\n"
+            "Outlook / Office 365: ο κωδικός του λογαριασμού (ή app password αν έχει 2 βήματα).\n\n"
+            "Ο κωδικός φυλάγεται στα δεδομένα του έργου και τον βλέπουν μόνο Admin / Site Manager."))
+        QDesktopServices.openUrl(QUrl("https://myaccount.google.com/apppasswords"))
+
+    def _cfg(self):
+        m = dict(self.m)
+        m.update(host=self.ed_host.text().strip(), port=self.sp_port.value(), security=self.cb_sec.currentData(),
+                 user=self.ed_user.text().strip(), password=self.ed_pass.text(), sender=self.ed_from.text().strip())
+        for k, (ck, to, day, hr) in self.rows.items():
+            m.update({f"{k}_on": ck.isChecked(), f"{k}_to": to.text().strip(), f"{k}_day": day.currentIndex(),
+                      f"{k}_hour": hr.value()})
+        return m
+
+    def _bg(self, fn, ok_msg):
+        self.lbl.setText("⏳ Αποστολή…")
+
+        def cb(r, e):
+            self.lbl.setText(f"<span style='color:#c0392b'>✖ {_h(str(e))}</span>" if e else f"✔ {_h(ok_msg(r))}")
+        self.workers.append(run_bg(self, fn, cb))
+
+    def test(self):
+        m = self._cfg()
+        to = m.get("user") or ""
+        self._bg(lambda: send_mail(m, to, "✉ SiteLeader – δοκιμαστικό",
+                                   _mail_frame("Δοκιμαστικό email", dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
+                                               "<p>Αν το βλέπεις, τα αυτόματα email δουλεύουν 👍</p>")),
+                 lambda r: f"Στάλθηκε στο {to}")
+
+    def send_now(self, kind):
+        m = self._cfg()
+        data = copy.deepcopy(self.win.store.data)
+        if kind == "weekly":
+            self._bg(lambda: mail_weekly_now(data, m), lambda n: f"Η αναφορά στάλθηκε ({n} αποστολές)")
+        else:
+            self._bg(lambda: mail_hs_now(data, m), lambda n: f"Στάλθηκε ({n} εκκρεμότητες)")
+
+    def preview(self):
+        p = self.win.project
+        d1, d2 = last_week()
+        import tempfile
+        fn = os.path.join(tempfile.gettempdir(), "siteleader_weekly_preview.html")
+        with open(fn, "w", encoding="utf-8") as f:
+            f.write(weekly_html(p, d1, d2))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(fn))
+
+    def save(self):
+        m = self._cfg()
+        for k, (ck, to, *_r) in self.rows.items():
+            if ck.isChecked() and not _addr_list(to.text()):
+                QMessageBox.warning(self, "Email", "Βάλε παραλήπτες για ό,τι είναι ενεργό.")
+                return
+        if any(ck.isChecked() for ck, *_r in self.rows.values()) and not m["host"]:
+            QMessageBox.warning(self, "Email", "Βάλε SMTP server (π.χ. Gmail).")
+            return
+        self.win.store.data["mail"] = m
+        self.win._save()
+        self.win.sync_soon()
+        self.accept()
 
 
 class PhoneDialog(QDialog):
@@ -16999,6 +17470,7 @@ class MainWindow(QMainWindow):
         self._act(m, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control)
         self._act(m, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec())
         self._act(m, "👥 Χρήστες & ρόλοι…", self.users_dialog)
+        self._act(m, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&S)…", self.mail_dialog)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)
@@ -20547,8 +21019,27 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Server", f"Δεν ξεκίνησε ο server στη θύρα {port}:\n{ex}")
         else:
             self._sync_label("📴 Χωρίς server", T["faint"])
+            self._local_mailer(True)
+
+    def _local_mailer(self, on):
+        """Χωρίς server: τα αυτόματα email τα στέλνει αυτό το PC όσο είναι ανοιχτό."""
+        if getattr(self, "mailer", None):
+            self.mailer.stop()
+            self.mailer = None
+        if not on or self.readonly:
+            return
+        br = GuiBridge()
+        self._mail_bridge = br
+
+        def sent(kind, wk):
+            def fn():
+                self.store.data.setdefault("mail", {})[f"last_{kind}"] = wk
+                self._save()
+            br.run(fn)
+        self.mailer = MailScheduler(lambda: self.store.data, br.run, sent)
 
     def _sync_teardown(self):
+        self._local_mailer(False)
         if getattr(self, "sync_timer", None):
             self.sync_timer.stop()
         if self.host:
@@ -20748,6 +21239,10 @@ class MainWindow(QMainWindow):
             self.btn_role.setText(f"{role_label(u.get('role'))}" + (f" · {u.get('name')}" if u.get("name") else ""))
             self.btn_role.setToolTip("Τι επιτρέπει ο ρόλος σου:\n" + "\n".join(
                 f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
+
+    def mail_dialog(self):
+        if self.need("users"):
+            MailDialog(self).exec()
 
     def users_dialog(self):
         if not self.can("users"):
