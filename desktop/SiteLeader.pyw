@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.35.0"
+APP_VERSION = "1.35.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4905,6 +4905,8 @@ CLI_HELP = f"""{APP_NAME} v{APP_VERSION} – {CREDIT} · {TEAM}
   --server [--data DIR] [--port N]  server χωρίς οθόνη (Raspberry Pi / Luckfox) – μόνο Python 3
   --status [--data DIR]             σύνοψη δεδομένων
   --set-pin [ΑΡΙΘΜΟΣ] [--data DIR]  PIN για κινητά/web (κενό = χωρίς PIN)
+  --users                           λίστα χρηστών και ρόλων
+  --reset-pin "ΟΝΟΜΑ" PIN           νέο PIN για χρήστη (π.χ. ξεχάστηκε το PIN του Admin)
   --set-admin [ΚΩΔΙΚΟΣ]             κωδικός απομακρυσμένου ελέγχου (http://…:8766/admin · κενό = κλειστό)
   --admin-shell on|off              ελεύθερες εντολές στον απομακρυσμένο έλεγχο (προεπιλογή on)
   --version                         έκδοση
@@ -4952,6 +4954,34 @@ def cli_main(argv):
         print("✔ Ελεύθερες εντολές: " + ("ναι" if cfg["admin_shell"] else "όχι (μόνο έτοιμες)"))
         return 0
     store = Store(data_dir, create_default=False)
+    if "--users" in argv or "--reset-pin" in argv:
+        users = store.data.get("users", [])
+        if "--reset-pin" in argv:
+            i = argv.index("--reset-pin")
+            name = argv[i + 1] if i + 1 < len(argv) else ""
+            pin = argv[i + 2] if i + 2 < len(argv) else ""
+            u = next((x for x in users if (x.get("name") or "").strip().lower() == name.strip().lower()), None)
+            if not u:
+                print(f"✖ Δεν βρέθηκε χρήστης «{name}». Χρήστες: " + ", ".join(x.get("name", "") for x in users))
+                return 1
+            if not (pin.isdigit() and 4 <= len(pin) <= 8):
+                print("✖ Το PIN θέλει 4 έως 8 ψηφία, π.χ.:  siteleader reset-pin \"" + u["name"] + "\" 1234")
+                return 1
+            if any(pin_ok(x, pin) for x in users if x is not u):
+                print("✖ Αυτό το PIN το έχει ήδη άλλος χρήστης – διάλεξε άλλο")
+                return 1
+            u["pin_h"] = pin_hash(pin)
+            u.pop("pin", None)
+            u["active"] = True
+            u["_u"] = now_ms()
+            store.save(stamp_changes=False)
+            print(f"✔ Νέο PIN για «{u['name']}» ({role_label(u.get('role'))}). Αποθηκεύτηκε κρυπτογραφημένο.")
+            return 0
+        if not users:
+            print("Δεν υπάρχουν χρήστες (όλοι μπαίνουν με το κοινό PIN του server).")
+        for x in users:
+            print(f"  {x.get('name', ''):<24} {role_label(x.get('role'))}{'' if x.get('active', True) else '  (ανενεργός)'}")
+        return 0
     if "--status" in argv:
         print(f"{APP_NAME} v{APP_VERSION} · δεδομένα: {store.file} · βάσεις έργων: {store.pdir}")
         for p in store.projects:
@@ -4973,7 +5003,7 @@ def cli_main(argv):
     return 0
 
 
-SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--set-admin", "--admin-shell", "--help-cli", "--version", "--headless"))
+SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--set-admin", "--admin-shell", "--users", "--reset-pin", "--help-cli", "--version", "--headless"))
 if SERVER_MODE and __name__ == "__main__":
     if "--headless" in sys.argv and "--server" not in sys.argv:
         sys.argv.append("--server")

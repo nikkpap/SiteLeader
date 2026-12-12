@@ -151,6 +151,9 @@ case "${1:-status}" in
             echo "NTP servers: $(grep -h '^NTP=' /etc/systemd/timesyncd.conf.d/*.conf 2>/dev/null | cut -d= -f2)"
             timedatectl timesync-status 2>/dev/null | grep -E 'Server|Poll|Offset' | sed 's/^ */  /' ;;
   set-pin)  cfgapp --set-pin "${2:-}" ;;
+  users)    app --users ;;
+  reset-pin) [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "Χρήση: siteleader reset-pin \"ΟΝΟΜΑ\" ΝΕΟ_PIN"; app --users; exit 1; }
+             cfgapp --reset-pin "$2" "$3" ;;
   set-admin) cfgapp --set-admin "${2:-}" ;;
   admin-shell) cfgapp --admin-shell "${2:-on}" ;;
   tailscale)
@@ -189,6 +192,8 @@ siteleader restart             restart the server
 siteleader update              check GitHub + update now
 siteleader autoupdate [on|off] automatic updates (every 6 hours)
 siteleader set-pin 1234        PIN for phones / web page (empty = none)
+siteleader users               list users and roles
+siteleader reset-pin "NAME" 1234   new PIN for a user (e.g. forgotten Admin PIN)
 siteleader set-admin KEY       remote control password (SiteLeader PC → 🖥 Server, or http://IP:8766/admin · empty = off)
 siteleader admin-shell on|off  allow free commands (terminal) in the remote control
 siteleader tailscale [on|off]  Tailscale (login / ON / OFF)
