@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.41.5"
+APP_VERSION = "1.42.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -5191,7 +5191,7 @@ bootstrap()
 #  2. IMPORTS
 # ════════════════════════════════════════════════════════════════════
 from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint
-from PyQt6.QtWidgets import QLayout
+from PyQt6.QtWidgets import QLayout, QTabBar
 from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices
 from PyQt6.QtWidgets import QStyledItemDelegate
 from PyQt6.QtWidgets import (
@@ -6719,7 +6719,7 @@ DS_LBL = {
                instructions="ΕΝΤΟΛΕΣ / ΟΔΗΓΙΕΣ ΕΠΙΒΛΕΨΗΣ", incidents="ΣΥΜΒΑΝΤΑ / ΚΑΘΥΣΤΕΡΗΣΕΙΣ / ΑΣΦΑΛΕΙΑ",
                visitors="ΕΠΙΣΚΕΠΤΕΣ", remarks="ΠΑΡΑΤΗΡΗΣΕΙΣ", photos="ΦΩΤΟΓΡΑΦΙΕΣ ΕΡΓΟΤΑΞΙΟΥ",
                photo="Φωτογραφία", page="Σελίδα", sheet_s="Φύλλο", for_con="Για τον Ανάδοχο",
-               for_cli="Για τον Πελάτη", stop="ΔΕΝ ΕΡΓΑΣΤΗΚΑΜΕ"),
+               for_cli="Για τον Πελάτη", for_admie="Για τον ΑΔΜΗΕ", stop="ΔΕΝ ΕΡΓΑΣΤΗΚΑΜΕ"),
     "en": dict(title="SITE DIARY", project="Project:", sheet="Sheet no.:", loc="Location:", date="Date:",
                client="Client:", contract="Contract no.:", contractor="Contractor:", hours="Working hours:",
                sup="Supervisor:", sm="Site manager:", wam="Weather AM:", wpm="Weather PM:", temp="Temperature:",
@@ -6728,7 +6728,7 @@ DS_LBL = {
                planned="ACTIVITIES PLANNED FOR TOMORROW", materials="MATERIALS RECEIVED",
                instructions="SUPERVISION INSTRUCTIONS", incidents="INCIDENTS / DELAYS / SAFETY", visitors="VISITORS",
                remarks="REMARKS", photos="SITE PHOTOS", photo="Photo", page="Page", sheet_s="Sheet",
-               for_con="For the Contractor", for_cli="For the Client", stop="NO WORK"),
+               for_con="For the Contractor", for_cli="For the Client", for_admie="For IPTO (ADMIE)", stop="NO WORK"),
     "ro": dict(title="JURNAL DE ȘANTIER", project="Proiect:", sheet="Nr. fișă:", loc="Locație:", date="Data:",
                client="Beneficiar:", contract="Nr. contract:", contractor="Antreprenor:", hours="Program:",
                sup="Diriginte:", sm="Șef de șantier:", wam="Vreme dimineața:", wpm="Vreme după-amiaza:",
@@ -7265,7 +7265,9 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
         d0 = {"left": {"title": L["for_con"], "company": p.get("contractor", ""), "name": p.get("site_manager", ""),
                        "role": ""},
               "right": {"title": L["for_cli"], "company": p.get("client", ""), "name": p.get("supervisor", ""),
-                        "role": ""}}[side]
+                        "role": ""},
+              "admie": {"title": L.get("for_admie", "Για τον ΑΔΜΗΕ"), "company": "ΑΔΜΗΕ Α.Ε.", "name": "",
+                        "role": "Επιβλέπων μηχανικός"}}[side]
         x = dict(d0)
         x.update({k: v for k, v in (sig.get(side) or {}).items() if v})
         std = {"Για τον Ανάδοχο": L["for_con"], "For the Contractor": L["for_con"],
@@ -7275,7 +7277,10 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
 
     story = []
     footers = {}
-    for di, d in enumerate(days):
+    mode_ = p.get("sig_left") or "client"
+    whos = ["right", "admie"] if mode_ == "both" else ["admie" if mode_ == "admie" else "right"]
+    runs = [(d, w_) for d in days for w_ in whos]          # 📄📄 «και τα δύο» → δύο φύλλα ανά ημέρα
+    for di, (d, left_who) in enumerate(runs):
         day = ds_day(p, d, store)
         if tr_ is not None:
             day = tr_.day(day)
@@ -7397,7 +7402,7 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
                                         ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
             return [P(x.get("title"), s_sig_t), P(x.get("company"), s_sig_r), holder, P("_" * 34, s_c),
                     P(x.get("name"), s_sig_t), P(x.get("role"), s_sig_r)]
-        sg = Table([[sig_col("right"), sig_col("left")]], colWidths=[W / 2, W / 2])   # πελάτης αριστερά · ανάδοχος δεξιά
+        sg = Table([[sig_col(left_who), sig_col("left")]], colWidths=[W / 2, W / 2])   # πελάτης / ΑΔΜΗΕ αριστερά · ανάδοχος δεξιά
         sg.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
         story.append(KeepTogether(sg))
         # φωτογραφίες (2 ανά σελίδα)
@@ -9453,16 +9458,20 @@ class ProjectDialog(QDialog):
         h = QHBoxLayout(); h.addWidget(self.logo); h.addLayout(v); h.addStretch()
         form.addRow("Λογότυπο (PDF):", h)
         # ✍ υπογραφές: μπαίνουν αυτόματα στα ημερήσια φύλλα / ημερολόγια
+        #    αριστερά: Πελάτης ή Επιβλέπων ΑΔΜΗΕ (εναλλάσσονται) · δεξιά: Site Manager αναδόχου
         sig0 = copy.deepcopy(p.get("sig") or {})
-        self.sig = {s_: dict(sig0.get(s_) or {}) for s_ in ("left", "right")}
+        self.sig = {s_: dict(sig0.get(s_) or {}) for s_ in ("left", "right", "admie")}
         self.sig_ed, self.sig_img, self.sig_lbl = {}, {}, {}
-        hs = QHBoxLayout()
-        for side, title, nm0, role0 in (("right", "✍ Υπεύθυνος πελάτη (αριστερά)", p.get("supervisor", ""), "Επιβλέπων"),
-                                        ("left", "✍ Site Manager – ανάδοχος (δεξιά)", p.get("site_manager", ""), "Site Manager")):
-            gb = QGroupBox(title); fl = QFormLayout(gb)
+
+        def sig_form(side, nm0, role0):
+            w_ = QWidget(); fl = QFormLayout(w_); fl.setContentsMargins(0, 0, 0, 0)
             e_n = QLineEdit(self.sig[side].get("name") or nm0); e_n.setPlaceholderText("Ονοματεπώνυμο")
             e_r = QLineEdit(self.sig[side].get("role", "")); e_r.setPlaceholderText(role0)
             self.sig_ed[(side, "name")], self.sig_ed[(side, "role")] = e_n, e_r
+            if side == "admie":
+                e_c = QLineEdit(self.sig[side].get("company", "")); e_c.setPlaceholderText("ΑΔΜΗΕ Α.Ε.")
+                self.sig_ed[(side, "company")] = e_c
+                fl.addRow("Φορέας:", e_c)
             fl.addRow("Όνομα:", e_n); fl.addRow("Ιδιότητα:", e_r)
             lb = QLabel(); lb.setFixedSize(170, 54); lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lb.setStyleSheet(f"border:1px solid {T['border']};background:white;color:#888")
@@ -9472,12 +9481,50 @@ class ProjectDialog(QDialog):
             b2 = QPushButton("✕"); b2.setFixedWidth(34); b2.clicked.connect(lambda _=False, sd=side: self._sig_set(sd, ""))
             hb = QHBoxLayout(); hb.addWidget(lb); hb.addWidget(b1); hb.addWidget(b2); hb.addStretch()
             fl.addRow("Υπογραφή:", hb)
-            hs.addWidget(gb)
             self._sig_set(side, self.sig[side].get("img", ""))
+            return w_
+        from PyQt6.QtWidgets import QStackedWidget, QRadioButton, QButtonGroup
+        hs = QHBoxLayout()
+        gl_ = QGroupBox("✍ Αριστερά"); vl = QVBoxLayout(gl_)
+        rr = QHBoxLayout()
+        self.r_cli = QRadioButton("Πελάτης"); self.r_adm = QRadioButton("Επιβλέπων ΑΔΜΗΕ")
+        self.r_both = QRadioButton("Και τα δύο (2 φύλλα)")
+        self.r_both.setToolTip("Διπλό ημερολόγιο: για κάθε ημέρα ένα φύλλο με τον Πελάτη και ένα με τον ΑΔΜΗΕ")
+        grp_ = QButtonGroup(gl_)
+        for r_ in (self.r_cli, self.r_adm, self.r_both):
+            grp_.addButton(r_); rr.addWidget(r_)
+        rr.addStretch(1)
+        vl.addLayout(rr)
+        self.st_left = QStackedWidget()
+        self.st_left.addWidget(sig_form("right", p.get("supervisor", ""), "Επιβλέπων"))
+        self.st_left.addWidget(sig_form("admie", "", "Επιβλέπων μηχανικός ΑΔΜΗΕ"))
+        vl.addWidget(self.st_left)
+        who = p.get("sig_left", "client")
+        {"admie": self.r_adm, "both": self.r_both}.get(who, self.r_cli).setChecked(True)
+        # «και τα δύο»: εναλλαγή των στοιχείων με τα κουμπάκια πάνω από τη φόρμα
+        self.tab_left = QTabBar(); self.tab_left.addTab("Πελάτης"); self.tab_left.addTab("ΑΔΜΗΕ")
+        self.tab_left.currentChanged.connect(self.st_left.setCurrentIndex)
+        vl.insertWidget(1, self.tab_left)
+
+        def _left_mode(*_):
+            both = self.r_both.isChecked()
+            self.tab_left.setVisible(both)
+            i_ = self.tab_left.currentIndex() if both else (1 if self.r_adm.isChecked() else 0)
+            self.st_left.setCurrentIndex(i_)
+            if not both:
+                self.tab_left.setCurrentIndex(i_)
+        for r_ in (self.r_cli, self.r_adm, self.r_both):
+            r_.toggled.connect(_left_mode)
+        _left_mode()
+        hs.addWidget(gl_)
+        gr_ = QGroupBox("✍ Δεξιά – Site Manager αναδόχου"); vr = QVBoxLayout(gr_)
+        vr.addWidget(sig_form("left", p.get("site_manager", ""), "Site Manager"))
+        hs.addWidget(gr_)
         wsig = QWidget(); vs = QVBoxLayout(wsig); vs.setContentsMargins(0, 0, 0, 0)
         vs.addLayout(hs)
         vs.addWidget(WrapLabel("<small>Μπαίνουν <b>αυτόματα</b> στο ημερήσιο φύλλο / ημερολόγιο έργου (όνομα, ιδιότητα, "
-                               "υπογραφή). Τίτλος/εταιρεία: από Ανάδοχο / Κύριο έργου.</small>"))
+                               "υπογραφή). Αριστερά <b>Πελάτης</b> ή <b>Επιβλέπων ΑΔΜΗΕ</b> – ή <b>και τα δύο</b>: διπλό ημερολόγιο "
+                               "(2 φύλλα ανά ημέρα) · δεξιά ο ανάδοχος.</small>"))
         form.addRow("Υπογραφές:", wsig)
         self.ed_notes = QPlainTextEdit(p.get("notes", "")); self.ed_notes.setFixedHeight(64)
         form.addRow("Σημειώσεις έργου:", self.ed_notes)
@@ -9624,13 +9671,16 @@ class ProjectDialog(QDialog):
         self.p["logo"] = self.logo_rel
         self.p["notes"] = self.ed_notes.toPlainText()
         sig = copy.deepcopy(self.p.get("sig") or {})
-        for side in ("left", "right"):
+        for side in ("left", "right", "admie"):
             d_ = dict(sig.get(side) or {})
             d_["name"] = " ".join(self.sig_ed[(side, "name")].text().split())
             d_["role"] = self.sig_ed[(side, "role")].text().strip()
+            if (side, "company") in self.sig_ed:
+                d_["company"] = self.sig_ed[(side, "company")].text().strip()
             d_["img"] = self.sig_img.get(side, "")
             sig[side] = d_
         self.p["sig"] = sig
+        self.p["sig_left"] = "both" if self.r_both.isChecked() else ("admie" if self.r_adm.isChecked() else "client")
         self.p["site_manager"] = sig["left"]["name"] or self.p.get("site_manager", "")
         self.p["supervisor"] = sig["right"]["name"] or self.p.get("supervisor", "")
         self.accept()
