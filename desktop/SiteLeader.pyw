@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.38.5"
+APP_VERSION = "1.39.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -9761,7 +9761,7 @@ class LogDialog(QDialog):
         self.ed_m = QLineEdit(e.get("machines", "")); self.ed_m.setPlaceholderText("π.χ. JCB, αντλία σκυροδέματος")
         f.addRow("Μηχανήματα:", self.ed_m)
         from PyQt6.QtWidgets import QCompleter
-        machs = []
+        machs = [m["name"] for s_, m in subs_machines(p) if not m.get("inactive")]     # 🚜 από το μητρώο υπεργολάβων
         for x in sorted(p.get("log", []), key=lambda x: x.get("date", ""), reverse=True):
             if x.get("machines") and x["machines"] not in machs:
                 machs.append(x["machines"])
@@ -12972,63 +12972,285 @@ class TemplateApplyDialog(QDialog):
 
 
 class SubsDialog(QDialog):
-    """👷 Μητρώο εργολάβων / συνεργείων του έργου με τις ειδικότητές τους."""
+    """🏢 Υπεργολάβοι: ο καθένας με το προσωπικό του (ειδικότητες / άτομα) και – αν έχει – τα μηχανήματά του
+    (με κατανάλωση λίτρα/ώρα). Από εδώ τροφοδοτούνται ημερολόγιο, 👷 Προσωπικό, H&S και καύσιμα."""
+
+    KINDS = {"sub": "🏢", "machine": "🚜", "person": "👷"}
 
     def __init__(self, win, p):
         super().__init__(win)
-        self.setWindowTitle("👷 Εργολάβοι & ειδικότητες")
-        self.resize(860, 520)
+        self.setWindowTitle("🏢 Υπεργολάβοι · προσωπικό · μηχανήματα")
+        self.setSizeGripEnabled(True)
+        ag = (QApplication.primaryScreen() or self.screen()).availableGeometry()
+        self.resize(min(1020, int(ag.width() * 0.9)), min(640, int(ag.height() * 0.85)))
+        self.subs = copy.deepcopy([x for x in p.get("subs", []) if isinstance(x, dict)])
+        for s_ in self.subs:
+            s_.setdefault("id", new_id())
+            if isinstance(s_.get("trades"), str):
+                s_["trades"] = [t_.strip() for t_ in s_["trades"].split(",") if t_.strip()]
+            s_.setdefault("trades", []); s_.setdefault("machines", []); s_.setdefault("people", [])
+        self._busy = False
         lay = QVBoxLayout(self)
-        lay.addWidget(WrapLabel("Οι εργολάβοι εμφανίζονται στην εγγραφή ημερολογίου. Οι ειδικότητες (π.χ. Σιδεράδες, "
-                                "Καλουπατζήδες) γράφονται με κόμμα· η πρώτη προτείνεται αυτόματα. "
-                                "Όποιον γράψετε στο ημερολόγιο προστίθεται και εδώ μόνος του."))
-        self.tbl = QTableWidget(0, 3)
-        self.tbl.setHorizontalHeaderLabels(["Εργολάβος / συνεργείο", "Ειδικότητες (με κόμμα)", "Τηλέφωνο"])
-        self.tbl.verticalHeader().setVisible(False)
-        hh = self.tbl.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.tbl.setColumnWidth(2, 140)
-        lay.addWidget(self.tbl, 1)
-        self.ids = []
-        for x in p.get("subs", []):
-            self._add(x)
-        h = QHBoxLayout()
-        b = QPushButton("➕ Νέος εργολάβος"); b.clicked.connect(lambda: self._add({})); h.addWidget(b)
-        b = QPushButton("🗑 Αφαίρεση"); b.clicked.connect(self._del); h.addWidget(b)
-        h.addStretch()
-        h.addWidget(QLabel("Ειδικότητες: " + ", ".join(TRADES[:6]) + "…"))
-        lay.addLayout(h)
-        bb = ok_cancel(self)
-        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(WrapLabel("Κάθε <b>υπεργολάβος</b> έχει από κάτω του το <b>προσωπικό</b> του και – αν έχει – τα "
+                                "<b>μηχανήματά</b> του (με κατανάλωση <b>λίτρα/ώρα</b> για εκτίμηση καυσίμων). "
+                                "Από εδώ παίρνουν τα στοιχεία το ημερολόγιο, το 👷 Προσωπικό και το 🦺 H&S."))
+        tb = QHBoxLayout()
+        for txt, fn in (("➕ Υπεργολάβος", self.add_sub), ("🚜 ➕ Μηχάνημα", self.add_machine),
+                        ("👷 ➕ Άτομο", self.add_person), ("🗑 Αφαίρεση", self.remove)):
+            b = QPushButton(txt); b.clicked.connect(fn); tb.addWidget(b)
+        tb.addStretch(1)
+        lay.addLayout(tb)
+        from PyQt6.QtWidgets import QSplitter, QStackedWidget
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Υπεργολάβος ▸ μηχανήματα / προσωπικό", "Στοιχεία"])
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setStretchLastSection(True)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tree.setMinimumWidth(260)
+        self.tree.currentItemChanged.connect(lambda *_: self._show())
+        sp.addWidget(self.tree)
+        self.stack = QStackedWidget()
+        # ── φόρμα υπεργολάβου
+        fs = QWidget(); f = QFormLayout(fs)
+        self.s_name = QLineEdit(); self.s_name.setPlaceholderText("π.χ. ΚΕΜΕΡΛΗΣ CONSTRUCTION")
+        self.s_trades = QLineEdit(); self.s_trades.setPlaceholderText("Σιδεράδες, Καλουπατζήδες, Χειριστές μηχανημάτων…")
+        self.s_phone = QLineEdit()
+        f.addRow("🏢 Επωνυμία *:", self.s_name)
+        f.addRow("Ειδικότητες (με κόμμα):", self.s_trades)
+        f.addRow("Τηλέφωνο:", self.s_phone)
+        self.s_info = WrapLabel("")
+        f.addRow("", self.s_info)
+        f.addRow("", WrapLabel("<small>Μόνο προσωπικό; Βάλε απλώς ειδικότητες (και, αν θες, ονόματα με «👷 ➕ Άτομο»). "
+                               "Με μηχανήματα: «🚜 ➕ Μηχάνημα».</small>"))
+        # ── φόρμα μηχανήματος
+        fm = QWidget(); g = QFormLayout(fm)
+        self.m_name = QLineEdit(); self.m_name.setPlaceholderText("π.χ. JCB 3CX")
+        self.m_plate = QLineEdit()
+        self.m_op = QLineEdit()
+        self.m_lph = QDoubleSpinBox(); self.m_lph.setRange(0, 500); self.m_lph.setDecimals(1); self.m_lph.setSingleStep(0.5)
+        self.m_lph.setSuffix(" L/h"); self.m_lph.setSpecialValueText("—")
+        self.m_lph.setToolTip("Κατανάλωση καυσίμου σε λίτρα ανά ώρα λειτουργίας\n(π.χ. JCB 3CX ≈ 7–9 L/h · εκσκαφέας 20t ≈ 15–20 L/h)")
+        self.m_notes = QLineEdit()
+        self.m_off = QCheckBox("Ανενεργό (έφυγε από το έργο)")
+        g.addRow("🚜 Μηχάνημα *:", self.m_name)
+        g.addRow("Αρ. κυκλοφορίας / σειράς:", self.m_plate)
+        g.addRow("Χειριστής:", self.m_op)
+        g.addRow("⛽ Κατανάλωση:", self.m_lph)
+        g.addRow("Σημειώσεις:", self.m_notes)
+        g.addRow("", self.m_off)
+        # ── φόρμα ατόμου
+        fp = QWidget(); h_ = QFormLayout(fp)
+        self.p_name = QLineEdit(); self.p_name.setPlaceholderText("Ονοματεπώνυμο")
+        self.p_role = QComboBox(); self.p_role.setEditable(True)
+        self.p_phone = QLineEdit()
+        self.p_off = QCheckBox("Ανενεργό (έφυγε από το έργο)")
+        h_.addRow("👷 Όνομα *:", self.p_name)
+        h_.addRow("Ειδικότητα:", self.p_role)
+        h_.addRow("Τηλέφωνο:", self.p_phone)
+        h_.addRow("", self.p_off)
+        empty = QWidget(); ev = QVBoxLayout(empty)
+        ev.addWidget(WrapLabel("<p style='color:gray'>Διάλεξε κάτι από αριστερά ή πάτα «➕ Υπεργολάβος».</p>")); ev.addStretch(1)
+        for w_ in (empty, fs, fm, fp):
+            self.stack.addWidget(w_)
+        sp.addWidget(self.stack)
+        sp.setStretchFactor(0, 5); sp.setStretchFactor(1, 4)
+        sp.setSizes([int(self.width() * 0.55), int(self.width() * 0.45)])
+        lay.addWidget(sp, 1)
+        for w_ in (self.s_name, self.s_trades, self.s_phone, self.m_name, self.m_plate, self.m_op, self.m_notes,
+                   self.p_name, self.p_phone):
+            w_.textEdited.connect(self._edit)
+        self.p_role.editTextChanged.connect(self._edit)
+        self.m_lph.valueChanged.connect(self._edit)
+        self.m_off.toggled.connect(self._edit); self.p_off.toggled.connect(self._edit)
+        bb = ok_cancel(self); bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self._fill()
 
-    def _add(self, x):
-        r = self.tbl.rowCount()
-        self.tbl.insertRow(r)
-        for k, v in enumerate((x.get("name", ""), (x.get("trades") if isinstance(x.get("trades"), str) else ", ".join(x.get("trades") or [])), x.get("phone", ""))):
-            self.tbl.setItem(r, k, QTableWidgetItem(v))
-        self.ids.append(x.get("id") or new_id())
+    # ── δέντρο
+    def _label(self, kind, x):
+        if kind == "sub":
+            nm, nm_ = len([m for m in x["machines"] if not m.get("inactive")]), len(x["people"])
+            info = ", ".join(x["trades"][:3]) + ("…" if len(x["trades"]) > 3 else "")
+            info += (" · " if info else "") + (f"🚜 {nm}" if nm else "μόνο προσωπικό") + (f" · 👷 {nm_}" if nm_ else "")
+            return "🏢 " + (x.get("name") or "(χωρίς όνομα)"), info
+        if kind == "machine":
+            return "🚜 " + (x.get("name") or "(χωρίς όνομα)"), " · ".join(
+                v for v in (x.get("plate", ""), f"⛽ {float(x['lph']):g} L/h" if x.get("lph") else "",
+                            "ανενεργό" if x.get("inactive") else "") if v)
+        return "👷 " + (x.get("name") or "(χωρίς όνομα)"), " · ".join(
+            v for v in (x.get("role", ""), "ανενεργό" if x.get("inactive") else "") if v)
+
+    def _item(self, parent, kind, x, sub=None):
+        it = QTreeWidgetItem(list(self._label(kind, x)))
+        it.setData(0, Qt.ItemDataRole.UserRole, (kind, x, sub))
+        if kind == "sub":
+            fo = it.font(0); fo.setBold(True); it.setFont(0, fo)
+        if x.get("inactive"):
+            for c_ in range(2):
+                it.setForeground(c_, QColor(T["faint"]))
+        (parent.addChild(it) if parent is not None else self.tree.addTopLevelItem(it))
+        return it
+
+    def _fill(self, select=None):
+        self._busy = True
+        self.tree.clear()
+        sel = None
+        for s_ in sorted(self.subs, key=lambda s_: ds_fold(s_.get("name"))):
+            top = self._item(None, "sub", s_)
+            if s_ is select:
+                sel = top
+            for kind, key in (("machine", "machines"), ("person", "people")):
+                for x in sorted(s_[key], key=lambda x: ds_fold(x.get("name"))):
+                    it = self._item(top, kind, x, s_)
+                    if x is select:
+                        sel = it
+        self.tree.expandAll()
+        self._busy = False
+        self.tree.setCurrentItem(sel or self.tree.topLevelItem(0))
+        self._show()
+
+    def _cur(self):
+        it = self.tree.currentItem()
+        return (it, *it.data(0, Qt.ItemDataRole.UserRole)) if it is not None else (None, None, None, None)
+
+    def _show(self):
+        if self._busy:
+            return
+        it, kind, x, sub = self._cur()
+        self._busy = True
+        try:
+            if kind == "sub":
+                self.stack.setCurrentIndex(1)
+                self.s_name.setText(x.get("name", "")); self.s_trades.setText(", ".join(x["trades"]))
+                self.s_phone.setText(x.get("phone", ""))
+                self.s_info.setText(f"🚜 {len(x['machines'])} μηχανήματα · 👷 {len(x['people'])} άτομα")
+            elif kind == "machine":
+                self.stack.setCurrentIndex(2)
+                self.m_name.setText(x.get("name", "")); self.m_plate.setText(x.get("plate", ""))
+                self.m_op.setText(x.get("operator", "")); self.m_notes.setText(x.get("notes", ""))
+                self.m_lph.setValue(float(x.get("lph") or 0)); self.m_off.setChecked(bool(x.get("inactive")))
+            elif kind == "person":
+                self.stack.setCurrentIndex(3)
+                self.p_role.clear()
+                self.p_role.addItems([""] + list(dict.fromkeys(sub["trades"] + TRADES)))
+                self.p_name.setText(x.get("name", "")); self.p_role.setCurrentText(x.get("role", ""))
+                self.p_phone.setText(x.get("phone", "")); self.p_off.setChecked(bool(x.get("inactive")))
+            else:
+                self.stack.setCurrentIndex(0)
+        finally:
+            self._busy = False
+
+    def _edit(self, *_):
+        if self._busy:
+            return
+        it, kind, x, sub = self._cur()
         if not x:
-            self.tbl.setCurrentCell(r, 0)
-            self.tbl.editItem(self.tbl.item(r, 0))
+            return
+        if kind == "sub":
+            x["name"] = " ".join(self.s_name.text().split())
+            x["trades"] = [" ".join(t_.split()) for t_ in self.s_trades.text().split(",") if t_.strip()]
+            x["phone"] = self.s_phone.text().strip()
+        elif kind == "machine":
+            x.update(name=" ".join(self.m_name.text().split()), plate=self.m_plate.text().strip(),
+                     operator=self.m_op.text().strip(), notes=self.m_notes.text().strip(),
+                     lph=round(self.m_lph.value(), 1), inactive=self.m_off.isChecked())
+        else:
+            x.update(name=" ".join(self.p_name.text().split()), role=self.p_role.currentText().strip(),
+                     phone=self.p_phone.text().strip(), inactive=self.p_off.isChecked())
+        a, b = self._label(kind, x)
+        it.setText(0, a); it.setText(1, b)
+        if kind != "sub" and it.parent() is not None:
+            pa, pb = self._label("sub", sub)
+            it.parent().setText(1, pb)
 
-    def _del(self):
-        r = self.tbl.currentRow()
-        if r >= 0:
-            self.tbl.removeRow(r)
-            del self.ids[r]
+    def _sub_of_current(self):
+        it, kind, x, sub = self._cur()
+        return x if kind == "sub" else sub
+
+    # ── ενέργειες
+    def add_sub(self):
+        s_ = {"id": new_id(), "name": "", "trades": [], "phone": "", "machines": [], "people": []}
+        self.subs.append(s_)
+        self._fill(s_)
+        self.s_name.setFocus()
+
+    def add_machine(self):
+        s_ = self._sub_of_current()
+        if not s_:
+            QMessageBox.information(self, "Μηχάνημα", "Διάλεξε πρώτα (ή φτιάξε) τον υπεργολάβο που έχει το μηχάνημα.")
+            return
+        m = {"id": new_id(), "name": "", "plate": "", "operator": "", "lph": 0, "notes": ""}
+        s_["machines"].append(m)
+        if "Χειριστές μηχανημάτων" not in s_["trades"]:
+            s_["trades"].append("Χειριστές μηχανημάτων")
+        self._fill(m)
+        self.m_name.setFocus()
+
+    def add_person(self):
+        s_ = self._sub_of_current()
+        if not s_:
+            QMessageBox.information(self, "Άτομο", "Διάλεξε πρώτα (ή φτιάξε) τον υπεργολάβο.")
+            return
+        x = {"id": new_id(), "name": "", "role": (s_["trades"] or [""])[0], "phone": ""}
+        s_["people"].append(x)
+        self._fill(x)
+        self.p_name.setFocus()
+
+    def remove(self):
+        it, kind, x, sub = self._cur()
+        if not x:
+            return
+        if kind == "sub":
+            n = len(x["machines"]) + len(x["people"])
+            if not ask(self, "Αφαίρεση", f"Να αφαιρεθεί ο υπεργολάβος «{x.get('name')}»"
+                                         + (f" μαζί με {n} μηχανήματα/άτομα" if n else "") + ";\n"
+                                         "(Οι εγγραφές του ημερολογίου μένουν όπως είναι.)"):
+                return
+            self.subs.remove(x)
+            self._fill()
+        else:
+            sub["machines" if kind == "machine" else "people"].remove(x)
+            self._fill(sub)
+
+    def _ok(self):
+        for s_ in self.subs:
+            if not s_.get("name") and (s_["machines"] or s_["people"]):
+                QMessageBox.information(self, "Υπεργολάβοι", "Ένας υπεργολάβος δεν έχει όνομα.")
+                self._fill(s_)
+                return
+        self.accept()
 
     def result(self):
         out = []
-        for r in range(self.tbl.rowCount()):
-            nm = " ".join((self.tbl.item(r, 0).text() if self.tbl.item(r, 0) else "").split())
-            if not nm:
+        for s_ in self.subs:
+            if not s_.get("name"):
                 continue
-            trs = [" ".join(t_.split()) for t_ in (self.tbl.item(r, 1).text() if self.tbl.item(r, 1) else "").split(",")]
-            out.append({"id": self.ids[r], "name": nm, "trades": [t_ for t_ in trs if t_],
-                        "phone": (self.tbl.item(r, 2).text() if self.tbl.item(r, 2) else "").strip()})
+            s_["machines"] = [m for m in s_["machines"] if m.get("name")]
+            s_["people"] = [x for x in s_["people"] if x.get("name")]
+            out.append(s_)
         return out
+
+
+def subs_machines(p):
+    """🚜 Όλα τα μηχανήματα του μητρώου υπεργολάβων → [(υπεργολάβος, μηχάνημα)]."""
+    return [(s_, m) for s_ in p.get("subs", []) if isinstance(s_, dict)
+            for m in s_.get("machines") or [] if isinstance(m, dict) and m.get("name")]
+
+
+def match_machine(p, name):
+    """Όνομα μηχανήματος από το ημερολόγιο → (υπεργολάβος, μηχάνημα) του μητρώου ή (None, None)."""
+    f = ds_fold(name)
+    if not f:
+        return None, None
+    best = None
+    for s_, m in subs_machines(p):
+        mf = ds_fold(m["name"])
+        if mf == f or (m.get("plate") and ds_fold(m["plate"]) == f):
+            return s_, m
+        if best is None and (mf in f or f in mf) and min(len(mf), len(f)) >= 3:
+            best = (s_, m)
+    return best or (None, None)
 
 
 class PartDatesDialog(QDialog):
@@ -18040,9 +18262,13 @@ class HsItemDialog(QDialog):
         if kind != "sub":
             self.cb_sub = QComboBox(); self.cb_sub.setEditable(True)
             self.cb_sub.addItem("")
+            pr_ = getattr(getattr(parent, "win", None), "project", None) or {}
+            names = [x["name"] for x in pr_.get("subs", []) if isinstance(x, dict) and x.get("name")]  # 🏢 μητρώο υπεργολάβων
             for x in hs["items"]:
-                if x["kind"] == "sub":
-                    self.cb_sub.addItem(x["name"])
+                if x["kind"] == "sub" and ds_fold(x["name"]) not in {ds_fold(n_) for n_ in names}:
+                    names.append(x["name"])
+            for n_ in names:
+                self.cb_sub.addItem(n_)
             self.cb_sub.setCurrentText(it.get("sub", sub))
             f.addRow("Υπεργολάβος:", self.cb_sub)
         self.ed = {}
@@ -18055,6 +18281,13 @@ class HsItemDialog(QDialog):
         for k, lbl in fields:
             e = QLineEdit(it.get(k, "")); self.ed[k] = e
             f.addRow(lbl, e)
+        self.sp_lph = None
+        if kind == "machine":
+            self.sp_lph = QDoubleSpinBox(); self.sp_lph.setRange(0, 500); self.sp_lph.setDecimals(1)
+            self.sp_lph.setSuffix(" L/h"); self.sp_lph.setSpecialValueText("—")
+            self.sp_lph.setValue(float(it.get("lph") or 0))
+            self.sp_lph.setToolTip("Κατανάλωση καυσίμου (λίτρα/ώρα) – γράφεται και στο μητρώο υπεργολάβων")
+            f.addRow("⛽ Κατανάλωση:", self.sp_lph)
         self.ed_notes = QLineEdit(it.get("notes", ""))
         f.addRow("Σημειώσεις:", self.ed_notes)
         self.ck_off = QCheckBox("Ανενεργό (έφυγε από το έργο – χωρίς ειδοποιήσεις)")
@@ -18073,6 +18306,8 @@ class HsItemDialog(QDialog):
              "inactive": self.ck_off.isChecked()}
         if self.cb_sub is not None:
             v["sub"] = self.cb_sub.currentText().strip()
+        if self.sp_lph is not None:
+            v["lph"] = round(self.sp_lph.value(), 1)
         v.update({k: e.text().strip() for k, e in self.ed.items()})
         return v
 
@@ -18354,6 +18589,27 @@ class HsPanel(QWidget):
                 hs["items"].append({"id": new_id(), "kind": "sub", "name": s["name"], "contact": s.get("phone", ""),
                                     "docs": {}})
                 have.add(ds_fold(s["name"])); added = True
+        # 🚜 / 👷 μηχανήματα και άτομα του μητρώου → φάκελος H&S κάτω από τον υπεργολάβο τους
+        idx = {(x["kind"], ds_fold(x.get("sub")), ds_fold(x["name"])): x for x in hs["items"] if x["kind"] != "sub"}
+        for s in self.win.project.get("subs", []):
+            if not isinstance(s, dict) or not s.get("name"):
+                continue
+            for kind, key in (("machine", "machines"), ("person", "people")):
+                for m in s.get(key) or []:
+                    if not m.get("name"):
+                        continue
+                    k = (kind, ds_fold(s["name"]), ds_fold(m["name"]))
+                    x = idx.get(k)
+                    want = ({"plate": m.get("plate", ""), "operator": m.get("operator", ""), "lph": m.get("lph", 0)}
+                            if kind == "machine" else {"role": m.get("role", ""), "phone": m.get("phone", "")})
+                    if x is None:
+                        x = {"id": new_id(), "kind": kind, "name": m["name"], "sub": s["name"], "docs": {},
+                             "inactive": bool(m.get("inactive")), **want}
+                        hs["items"].append(x); idx[k] = x; added = True
+                    else:
+                        for kk, vv in want.items():
+                            if vv and x.get(kk) != vv:
+                                x[kk] = vv; added = True
         return added
 
     def refresh(self, keep=None):
@@ -18506,7 +18762,31 @@ class HsPanel(QWidget):
             subs = self.win.project.setdefault("subs", [])
             if not any(ds_fold(s.get("name")) == ds_fold(x["name"]) for s in subs):
                 subs.append({"id": new_id(), "name": x["name"], "trades": [], "phone": x.get("contact", "")})
+        else:
+            self._to_registry(x)
         self._save(x["id"])
+
+    def _to_registry(self, x, old_name=None):
+        """🏢 Μηχάνημα / άτομο από το H&S → και στο μητρώο υπεργολάβων (μία πηγή για όλη την εφαρμογή)."""
+        if x["kind"] not in ("machine", "person") or not x.get("sub"):
+            return
+        subs = self.win.project.setdefault("subs", [])
+        s_ = next((s for s in subs if isinstance(s, dict) and ds_fold(s.get("name")) == ds_fold(x["sub"])), None)
+        if s_ is None:
+            s_ = {"id": new_id(), "name": x["sub"], "trades": [], "phone": ""}
+            subs.append(s_)
+        key = "machines" if x["kind"] == "machine" else "people"
+        lst = s_.setdefault(key, [])
+        m = next((m for m in lst if ds_fold(m.get("name")) in {ds_fold(x["name"]), ds_fold(old_name or x["name"])}), None)
+        if m is None:
+            m = {"id": new_id()}
+            lst.append(m)
+        m["name"] = x["name"]
+        m["inactive"] = bool(x.get("inactive"))
+        if key == "machines":
+            m.update(plate=x.get("plate", ""), operator=x.get("operator", ""), lph=x.get("lph", 0) or m.get("lph", 0))
+        else:
+            m.update(role=x.get("role", ""), phone=x.get("phone", ""))
 
     def edit(self):
         x = self.cur()
@@ -18520,6 +18800,7 @@ class HsPanel(QWidget):
                 for y in self.hs["items"]:
                     if ds_fold(y.get("sub")) == ds_fold(old):
                         y["sub"] = x["name"]
+            self._to_registry(x, old)
             self._save(x["id"])
 
     def copy_item(self):
@@ -19195,7 +19476,7 @@ class MainWindow(QMainWindow):
         # ── Tab 👷 προσωπικό ανά εργολάβο / ειδικότητα
         w7 = QWidget(); l7 = QVBoxLayout(w7)
         hb = QHBoxLayout()
-        self._btn(hb, "👷 Εργολάβοι && ειδικότητες…", self.subs_dialog)
+        self._btn(hb, "🏢 Υπεργολάβοι · προσωπικό · μηχανήματα…", self.subs_dialog)
         hb.addSpacing(16)
         hb.addWidget(QLabel("Από:")); self.crew_d1 = make_date_edit(dt.date.today() - dt.timedelta(days=30))
         hb.addWidget(self.crew_d1)
@@ -19205,7 +19486,7 @@ class MainWindow(QMainWindow):
         hb.addWidget(QLabel("Ομαδοποίηση:"))
         self.cb_crew_mode = QComboBox()
         self.cb_crew_mode.addItems(["Εργολάβος ▸ Ειδικότητα", "Ειδικότητα ▸ Εργολάβος", "Ημέρα ▸ Εργολάβος",
-                                    "Εργασία ▸ Εργολάβος"])
+                                    "Εργασία ▸ Εργολάβος", "🚜 Μηχανήματα & ⛽ καύσιμα"])
         hb.addWidget(self.cb_crew_mode)
         hb.addStretch()
         l7.addLayout(hb)
@@ -20707,7 +20988,81 @@ class MainWindow(QMainWindow):
             self.crew_d1.setDate(qdate(min(ds)))
             self.crew_d2.setDate(qdate(max(max(ds), dt.date.today())))
 
+    CREW_HDR = ["👷 Προσωπικό", "Ημέρες", "Ανθρωποημέρες", "Ανθρωποώρες", "Μ.Ο. άτομα / ημέρα", "Από", "Έως"]
+    MACH_HDR = ["🚜 Εργολάβος ▸ μηχάνημα", "Ημέρες", "Μηχανοημέρες", "Μηχανοώρες", "L/h", "⛽ Λίτρα (εκτίμηση)", "Από – Έως"]
+
+    def refresh_machines(self):
+        """🚜 Μηχανήματα από το ημερολόγιο, ταιριασμένα με το μητρώο υπεργολάβων: ώρες × L/h = λίτρα."""
+        p, c = self.project, Calc(self.project)
+        d1, d2 = self.crew_d1.date().toPyDate(), self.crew_d2.date().toPyDate()
+        u = self.cur_unit()
+        es = [x for x in p.get("log", []) if x.get("task") in c.by_id and parse_date(x.get("date"))
+              and d1 <= parse_date(x["date"]) <= d2 and (not u or c.by_id[x["task"]].get("unit") == u)
+              and (x.get("machines") or "").strip()]
+        tr = self.crew_tree
+        tr.clear()
+        tr.setHeaderLabels(self.MACH_HDR)
+        agg = {}
+        for x in es:
+            d = parse_date(x["date"])
+            h = entry_hours(p, x)
+            seen = set()
+            for name, q in ds_parse_machines(x.get("machines")):
+                s_, m = match_machine(p, name)
+                sub = s_["name"] if s_ else "— εκτός μητρώου —"
+                mn = m["name"] if m else name
+                key = (sub, mn)
+                lph = float((m or {}).get("lph") or 0)
+                for k in ((sub,), key):
+                    r = agg.setdefault(k, {"days": set(), "n": 0, "h": 0.0, "lit": 0.0, "lph": lph, "first": d, "last": d,
+                                           "nolph": 0})
+                    r["days"].add(d)
+                    if (k, d) not in seen:
+                        r["first"] = min(r["first"], d); r["last"] = max(r["last"], d)
+                    r["n"] += q; r["h"] += q * h; r["lit"] += q * h * lph
+                    if not lph:
+                        r["nolph"] += 1
+                    seen.add((k, d))
+        tops = {}
+        for k in sorted([k for k in agg if len(k) == 1], key=lambda k: (k[0].startswith("—"), _nat_key(k[0]))):
+            r = agg[k]
+            it = SortItem(tr); it.setText(0, "🏢 " + k[0]); tops[k[0]] = it
+            self._mach_fill(it, r, True)
+        for k, r in sorted(agg.items(), key=lambda kv: _nat_key(kv[0][-1])):
+            if len(k) == 2:
+                it = SortItem(tops[k[0]]); it.setText(0, "🚜 " + k[1])
+                self._mach_fill(it, r)
+        tr.expandAll()
+        tree_resort(tr)
+        for k in range(7):
+            tr.resizeColumnToContents(k)
+        tr.setColumnWidth(0, max(300, tr.columnWidth(0)))
+        tot_h = sum(r["h"] for k, r in agg.items() if len(k) == 1)
+        tot_l = sum(r["lit"] for k, r in agg.items() if len(k) == 1)
+        miss = sorted({k[1] for k, r in agg.items() if len(k) == 2 and not r["lph"]})
+        self.lbl_crew.setText(f"🚜 {len([k for k in agg if len(k) == 2])} μηχανήματα  ·  {tot_h:g} μηχανοώρες  ·  "
+                              f"⛽ ≈ {tot_l:,.0f} λίτρα".replace(",", ".")
+                              + (f"  ·  ⚠ χωρίς L/h: {', '.join(miss[:6])}{'…' if len(miss) > 6 else ''} "
+                                 f"(🏢 Υπεργολάβοι → μηχάνημα → Κατανάλωση)" if miss else ""))
+
+    def _mach_fill(self, it, r, bold=False):
+        nd = len(r["days"])
+        vals = [str(nd), str(r["n"]), f"{r['h']:g}", f"{r['lph']:g}" if r["lph"] and not bold else ("" if bold else "—"),
+                f"{r['lit']:,.0f}".replace(",", ".") if r["lit"] else "—",
+                f"{r['first']:%d/%m} – {r['last']:%d/%m/%Y}"]
+        for k, v in enumerate(vals, 1):
+            it.setText(k, v)
+            it.setTextAlignment(k, Qt.AlignmentFlag.AlignCenter)
+        for k, v in ((1, nd), (2, r["n"]), (3, r["h"]), (4, r["lph"]), (5, r["lit"]), (6, r["first"].isoformat())):
+            it.setData(k, SORT_ROLE, v)
+        if bold:
+            for k in range(7):
+                fo = it.font(k); fo.setBold(True); it.setFont(k, fo)
+
     def refresh_crew(self):
+        if self.cb_crew_mode.currentIndex() == 4:
+            return self.refresh_machines()
+        self.crew_tree.setHeaderLabels(self.CREW_HDR)
         p, c = self.project, Calc(self.project)
         d1, d2 = self.crew_d1.date().toPyDate(), self.crew_d2.date().toPyDate()
         u = self.cur_unit()
