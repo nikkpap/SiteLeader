@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.39.3"
+APP_VERSION = "1.40.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2512,8 +2512,10 @@ HS_DEFAULT_TPL = {   # σύμφωνα με το ΣΑΥ του έργου (λίσ
         {"name": "4. Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", "exp": True,
          "hint": "Αν το απαιτεί η εργασία τους (άδειες ηλεκτρολόγων κ.λπ.)."},
         {"name": "8. Χρεωστικό έντυπο Μ.Α.Π.", "exp": False},
-        {"name": "13. Ιατρική βεβαίωση", "exp": True,
-         "hint": "Ότι είναι υγιής, μπορεί να εργαστεί και δεν φέρει καρδιακό βηματοδότη."}],
+        {"name": "Δελτίο καταλληλότητας – Παθολόγος", "exp": True,
+         "hint": "Ιατρική βεβαίωση παθολόγου ότι είναι υγιής και μπορεί να εργαστεί."},
+        {"name": "Δελτίο καταλληλότητας – Καρδιολόγος", "exp": True,
+         "hint": "Ιατρική βεβαίωση καρδιολόγου (και ότι δεν φέρει καρδιακό βηματοδότη)."}],
     "machine": [
         {"name": "5. Άδεια μηχανήματος", "exp": False},
         {"name": "5. Ασφάλεια μηχανήματος", "exp": True},
@@ -2540,6 +2542,26 @@ def _hs_is_old(tpl):
     return bool(tpl) and _HS_OLD_DEFAULT <= names
 
 
+HS_FIT = [r for r in HS_DEFAULT_TPL["person"] if r["name"].startswith("Δελτίο καταλληλότητας")]
+
+
+def hs_req_label(name, i):
+    """Εμφάνιση με σωστή, συνεχόμενη αρίθμηση: «14. Λίστα προσωπικού» στη θέση 9 → «9. Λίστα προσωπικού»."""
+    import re
+    return f"{i}. " + re.sub(r"^\s*\d+[.)]\s*", "", str(name or ""))
+
+
+def hs_short(name):
+    import re
+    return re.sub(r"^\s*\d+[.)]\s*", "", str(name or "")).strip()
+
+
+def hs_fname(s_):
+    """Όνομα αρχείου/φακέλου που διαβάζεται (ελληνικά, κενά) αλλά είναι ασφαλές σε Windows/Linux."""
+    out = "".join("_" if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch for ch in str(s_ or ""))
+    return " ".join(out.split()).strip(" .")[:80] or "έγγραφο"
+
+
 def hs_root(p, store=None):
     hs = p.setdefault("hs", {})
     hs.setdefault("items", [])
@@ -2551,6 +2573,16 @@ def hs_root(p, store=None):
         base = (store.data.get("hs_tpl") if store is not None else None) or HS_DEFAULT_TPL
         hs["tpl"] = copy.deepcopy(base)
     hs.setdefault("warn", 10)
+    if int(hs.get("tpl_v", 1)) < 2:              # 🩺 δελτία καταλληλότητας παθολόγου / καρδιολόγου
+        per = hs["tpl"].setdefault("person", [])
+        old = "13. Ιατρική βεβαίωση"
+        used = any(((it.get("docs") or {}).get(old) or {}).get("files") or ((it.get("docs") or {}).get(old) or {}).get("ok")
+                   for it in hs["items"])
+        if not used:
+            per[:] = [r for r in per if r.get("name") != old]
+        have = {r.get("name") for r in per}
+        per.extend(copy.deepcopy(r) for r in HS_FIT if r["name"] not in have)
+        hs["tpl_v"] = 2
     return hs
 
 
@@ -18904,6 +18936,22 @@ class HsPanel(QWidget):
                     v_ = s.get("phone", "")
                 if x.get(k, False if k == "inactive" else "") != v_:
                     x[k] = v_; added = True
+        # 📋 «Λίστα προσωπικού»: βγαίνει μόνη της από τα άτομα του υπεργολάβου στο μητρώο
+        lreq = next((r["name"] for r in hs["tpl"].get("sub", []) if "λιστα προσωπικου" in ds_fold(r.get("name"))), None)
+        if lreq:
+            for s in self.win.project.get("subs", []):
+                x = hsub.get(ds_fold(s.get("name"))) if isinstance(s, dict) else None
+                if x is None:
+                    continue
+                ppl = [y for y in s.get("people") or [] if y.get("name") and not y.get("inactive")]
+                doc = x.setdefault("docs", {}).setdefault(lreq, {})
+                want = (f"Από το μητρώο: {len(ppl)} άτομα – " + ", ".join(y["name"] for y in ppl)) if ppl else ""
+                if ppl and (not doc.get("auto") or doc.get("notes") != want or not doc.get("ok")):
+                    doc.update(ok=True, auto=True, notes=want); added = True
+                elif not ppl and doc.get("auto"):
+                    for k in ("ok", "auto", "notes"):
+                        doc.pop(k, None)
+                    added = True
         # 🚜 / 👷 μηχανήματα και άτομα του μητρώου → φάκελος H&S κάτω από τον υπεργολάβο τους
         idx = {(x["kind"], ds_fold(x.get("sub")), ds_fold(x["name"])): x for x in hs["items"] if x["kind"] != "sub"}
         for s in self.win.project.get("subs", []):
@@ -19029,12 +19077,13 @@ class HsPanel(QWidget):
                          + (f"<br><span style='color:{T['muted']}'>{_h(x.get('notes'))}</span>" if x.get("notes") else ""))
         warn = int(hs.get("warn", 10))
         self._reqs = hs_reqs(hs, x)
-        for r in self._reqs:
+        for n_, r in enumerate(self._reqs, 1):
             doc = (x.get("docs") or {}).get(r["name"]) or {}
             st, days = hs_doc_status(r, doc, warn)
             ic, lab, col = HS_ST[st]
             i = self.tbl.rowCount(); self.tbl.insertRow(i)
-            a = QTableWidgetItem(tr(r["name"]) + ("  ⏱" if r.get("exp") else ""))
+            a = QTableWidgetItem(hs_req_label(tr(r["name"]), n_) + ("  ⏱" if r.get("exp") else "")
+                                 + ("  🔄" if doc.get("auto") else ""))
             if r.get("hint"):
                 a.setToolTip(r["hint"])
                 a.setText(a.text() + "  ⓘ")
@@ -19178,13 +19227,21 @@ class HsPanel(QWidget):
         if not files:
             return
         pid = self.win.project["id"]
-        d = os.path.join(self.win.store.photo_dir(pid), "hs")
+        req = self._reqs[row]["name"]
+        # 📁 φάκελος του υπεργολάβου: hs/<Υπεργολάβος>/<Έγγραφο>/<Όνομα ατόμου ή μηχανήματος>.pdf
+        sub = x["name"] if x["kind"] == "sub" else (x.get("sub") or "Χωρίς υπεργολάβο")
+        parts = [hs_fname(sub)] + ([] if x["kind"] == "sub" else [hs_fname(hs_short(req))])
+        stem = hs_fname(hs_short(req) if x["kind"] == "sub" else x["name"])
+        rel = "hs/" + "/".join(parts)
+        d = os.path.join(self.win.store.photo_dir(pid), *rel.split("/"))
         os.makedirs(d, exist_ok=True)
         for f in files:
-            base = self.win._safe(os.path.splitext(os.path.basename(f))[0])[:60] or "doc"
-            name = f"{base}_{new_id()[:6]}{os.path.splitext(f)[1].lower()}"
+            ext = os.path.splitext(f)[1].lower()
+            name, k = f"{stem}{ext}", 2
+            while os.path.exists(os.path.join(d, name)):
+                name = f"{stem} ({k}){ext}"; k += 1
             shutil.copy2(f, os.path.join(d, name))
-            doc.setdefault("files", []).append(f"photos/{pid}/hs/{name}")
+            doc.setdefault("files", []).append(f"photos/{pid}/{rel}/{name}")
         doc.pop("na", None)
         r = self._reqs[row]
         self._save(x["id"])
@@ -19197,6 +19254,8 @@ class HsPanel(QWidget):
         if doc is None:
             return
         files = doc.get("files") or []
+        if not files and doc.get("auto") and x["kind"] == "sub":
+            return self._staff_pdf(x)
         if not files:
             self.attach(row)
             return
@@ -19211,6 +19270,27 @@ class HsPanel(QWidget):
             self.win.open_file(pth)
         else:
             QMessageBox.information(self, "H&S", "Το αρχείο δεν υπάρχει σε αυτόν τον υπολογιστή.")
+
+    def _staff_pdf(self, x):
+        """📋 Λίστα προσωπικού του υπεργολάβου (από το μητρώο) → PDF στον φάκελό του και άνοιγμα."""
+        from PyQt6.QtGui import QTextDocument, QPdfWriter, QPageSize
+        from PyQt6.QtCore import QSizeF
+        s_ = next((s for s in self.win.project.get("subs", []) if ds_fold(s.get("name")) == ds_fold(x["name"])), {})
+        ppl = [y for y in s_.get("people") or [] if y.get("name") and not y.get("inactive")]
+        rows = "".join(f"<tr><td align=center>{i}</td><td>{_h(y['name'])}</td><td>{_h(y.get('role', ''))}</td>"
+                       f"<td>{_h(y.get('phone', ''))}</td></tr>" for i, y in enumerate(ppl, 1))
+        html = (f"<h2>Λίστα προσωπικού – {_h(x['name'])}</h2>"
+                f"<p>Έργο: {_h(self.win.project.get('name', ''))}<br>Ημερομηνία: {dt.date.today():%d/%m/%Y}</p>"
+                "<table border=1 cellspacing=0 cellpadding=5 width=100%>"
+                "<tr><th>Α/Α</th><th>Ονοματεπώνυμο</th><th>Ειδικότητα</th><th>Τηλέφωνο</th></tr>"
+                f"{rows}</table><p><small>{APP_NAME} · από το μητρώο υπεργολάβων</small></p>")
+        d = os.path.join(self.win.store.photo_dir(self.win.project["id"]), "hs", hs_fname(x["name"]))
+        os.makedirs(d, exist_ok=True)
+        fn = os.path.join(d, "Λίστα προσωπικού.pdf")
+        w_ = QPdfWriter(fn); w_.setPageSize(QPageSize(QPageSize.PageSizeId.A4)); w_.setResolution(150)
+        doc_ = QTextDocument(); doc_.setHtml(html); doc_.setPageSize(QSizeF(w_.width(), w_.height()))
+        doc_.print(w_)
+        self.win.open_file(fn)
 
     def _expiry(self, row):
         x, doc = self._doc(row)
