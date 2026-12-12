@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.37.2"
+APP_VERSION = "1.38.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -16783,6 +16783,51 @@ class _PlanView(QGraphicsView):
         super().mousePressEvent(e)
 
 
+def dxf_to_png(fn, out, max_px=4000):
+    """📐 DXF (AutoCAD/ZWCAD/BricsCAD…) → PNG κάτοψης: modelspace, λευκό φόντο, χρώματα των layers."""
+    try:
+        import ezdxf  # noqa: F401
+    except ImportError:
+        _pip_install(["ezdxf"])
+    import ezdxf
+    from ezdxf import recover
+    from ezdxf.addons.drawing import RenderContext, Frontend
+    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    try:
+        doc, _aud = recover.readfile(fn)              # ανθεκτικό και σε «χαλασμένα» DXF
+    except Exception:
+        doc = ezdxf.readfile(fn)
+    msp = doc.modelspace()
+    if not len(msp):
+        raise RuntimeError("το DXF δεν έχει σχέδιο στο Model")
+    cfg = None
+    try:
+        from ezdxf.addons.drawing.config import Configuration, BackgroundPolicy, ColorPolicy
+        cfg = Configuration(background_policy=BackgroundPolicy.WHITE, color_policy=ColorPolicy.COLOR,
+                            min_lineweight=2.0)          # ευδιάκριτες γραμμές· το λευκό ACI 7 γίνεται μαύρο
+    except Exception:
+        pass
+    fig = plt.figure()
+    ax = fig.add_axes([0, 0, 1, 1])
+    ctx = RenderContext(doc)
+    fe = Frontend(ctx, MatplotlibBackend(ax), config=cfg) if cfg is not None else Frontend(ctx, MatplotlibBackend(ax))
+    fe.draw_layout(msp, finalize=True)
+    x0, x1 = ax.get_xlim(); y0, y1 = ax.get_ylim()
+    w_, h_ = max(abs(x1 - x0), 1e-9), max(abs(y1 - y0), 1e-9)
+    if w_ >= h_:
+        W, H = 20.0, max(2.0, 20.0 * h_ / w_)
+    else:
+        W, H = max(2.0, 20.0 * w_ / h_), 20.0
+    fig.set_size_inches(W, H)
+    fig.patch.set_facecolor("white"); ax.set_facecolor("white")
+    fig.savefig(out, dpi=max_px / 20.0, facecolor="white")
+    plt.close(fig)
+    return out
+
+
 class PlanPanel(QWidget):
     """🗺 Κάτοψη προόδου: εικόνα/PDF του έργου με ένα σημείο ανά θεμέλιο/ζώνη, χρωματισμένο με την πρόοδο."""
 
@@ -16796,7 +16841,7 @@ class PlanPanel(QWidget):
 
         def btn(t_, f_, tip=""):
             b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); h.addWidget(b); return b
-        btn("📂 Κάτοψη (εικόνα / PDF)…", self.load_plan, "Σχέδιο του έργου: PNG/JPG ή PDF (1η σελίδα)")
+        btn("📂 Κάτοψη (εικόνα / PDF / DXF)…", self.load_plan, "Σχέδιο του έργου: PNG/JPG, PDF (1η σελίδα) ή DXF (Model)")
         h.addWidget(QLabel("Σημείο για:"))
         self.cb = QComboBox(); self.cb.setMinimumWidth(220)
         h.addWidget(self.cb)
@@ -16907,8 +16952,11 @@ class PlanPanel(QWidget):
         self.win.statusBar().showMessage(msg, 4000)
 
     def load_plan(self):
-        fn, _ = QFileDialog.getOpenFileName(self, "Κάτοψη έργου", "", "Κάτοψη (*.png *.jpg *.jpeg *.pdf *.webp *.bmp)")
+        fn, _ = QFileDialog.getOpenFileName(self, "Κάτοψη έργου", "", "Κάτοψη (*.png *.jpg *.jpeg *.pdf *.dxf *.webp *.bmp)")
         if not fn:
+            return
+        if fn.lower().endswith(".dwg"):
+            QMessageBox.information(self, "Κάτοψη", "Το DWG δεν διαβάζεται απευθείας.\nΣτο CAD: «Αποθήκευση ως» → DXF, και φόρτωσε το DXF.")
             return
         p = self.win.project
         d = os.path.join(self.win.store.photo_dir(p["id"]), "plan")
@@ -16916,7 +16964,13 @@ class PlanPanel(QWidget):
         name = f"plan_{new_id()[:6]}.png"
         out = os.path.join(d, name)
         try:
-            if fn.lower().endswith(".pdf"):
+            if fn.lower().endswith(".dxf"):
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    dxf_to_png(fn, out)
+                finally:
+                    QApplication.restoreOverrideCursor()
+            elif fn.lower().endswith(".pdf"):
                 try:
                     import fitz
                 except ImportError:
