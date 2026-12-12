@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.41.1"
+APP_VERSION = "1.41.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -13331,6 +13331,8 @@ class SubsDialog(QDialog):
         f.addRow("🏢 Επωνυμία *:", self.s_name)
         f.addRow("Ειδικότητες (με κόμμα):", self.s_trades)
         f.addRow("Τηλέφωνο:", self.s_phone)
+        self.s_email = QLineEdit(); self.s_email.setPlaceholderText("email εταιρείας (για αποστολές)")
+        f.addRow("Email:", self.s_email)
         self.s_info = WrapLabel("")
         f.addRow("", self.s_info)
         hs_ = QLabel("<b>🦺 Υγεία & Ασφάλεια</b>"); hs_.setStyleSheet("margin-top:8px")
@@ -13384,6 +13386,7 @@ class SubsDialog(QDialog):
         h_.addRow("👷 Όνομα *:", self.p_name)
         h_.addRow("Ειδικότητα:", self.p_role)
         h_.addRow("Τηλέφωνο:", self.p_phone)
+        self.p_email = QLineEdit(); h_.addRow("Email:", self.p_email)
         h_.addRow("", self.p_off)
         empty = QWidget(); ev = QVBoxLayout(empty)
         ev.addWidget(WrapLabel("<p style='color:gray'>Διάλεξε κάτι από αριστερά ή πάτα «➕ Υπεργολάβος».</p>")); ev.addStretch(1)
@@ -13402,7 +13405,7 @@ class SubsDialog(QDialog):
             w_.setMinimumWidth(80)
         lay.addWidget(sp, 1)
         for w_ in (self.s_name, self.s_trades, self.s_phone, self.m_name, self.m_plate, self.m_op, self.m_notes,
-                   self.p_name, self.p_phone, self.s_notes, *self.s_hs.values()):
+                   self.p_name, self.p_phone, self.s_notes, self.s_email, self.p_email, *self.s_hs.values()):
             w_.textEdited.connect(self._edit)
         self.s_rep.editTextChanged.connect(self._edit)
         self.s_off.toggled.connect(self._edit)
@@ -13478,7 +13481,7 @@ class SubsDialog(QDialog):
             if kind == "sub":
                 self.stack.setCurrentIndex(1)
                 self.s_name.setText(x.get("name", "")); self.s_trades.setText(", ".join(x["trades"]))
-                self.s_phone.setText(x.get("phone", ""))
+                self.s_phone.setText(x.get("phone", "")); self.s_email.setText(x.get("email", ""))
                 self.s_info.setText(f"🚜 {len(x['machines'])} μηχανήματα · 👷 {len(x['people'])} άτομα")
                 for k, e_ in self.s_hs.items():
                     e_.setText(x.get(k, ""))
@@ -13497,6 +13500,7 @@ class SubsDialog(QDialog):
                 self.p_role.addItems([""] + list(dict.fromkeys(sub["trades"] + TRADES)))
                 self.p_name.setText(x.get("name", "")); self.p_role.setCurrentText(x.get("role", ""))
                 self.p_phone.setText(x.get("phone", "")); self.p_off.setChecked(bool(x.get("inactive")))
+                self.p_email.setText(x.get("email", ""))
             else:
                 self.stack.setCurrentIndex(0)
         finally:
@@ -13512,6 +13516,7 @@ class SubsDialog(QDialog):
             x["name"] = " ".join(self.s_name.text().split())
             x["trades"] = [" ".join(t_.split()) for t_ in self.s_trades.text().split(",") if t_.strip()]
             x["phone"] = self.s_phone.text().strip()
+            x["email"] = self.s_email.text().strip()
             for k, e_ in self.s_hs.items():
                 x[k] = e_.text().strip()
             x["safety_rep"] = self.s_rep.currentText().strip()
@@ -13524,7 +13529,7 @@ class SubsDialog(QDialog):
                      lph=round(self.m_lph.value(), 1), inactive=self.m_off.isChecked())
         else:
             x.update(name=" ".join(self.p_name.text().split()), role=self.p_role.currentText().strip(),
-                     phone=self.p_phone.text().strip(), inactive=self.p_off.isChecked())
+                     phone=self.p_phone.text().strip(), email=self.p_email.text().strip(), inactive=self.p_off.isChecked())
         a, b = self._label(kind, x)
         it.setText(0, a); it.setText(1, b)
         if kind != "sub" and it.parent() is not None:
@@ -17279,6 +17284,32 @@ class UsersDialog(QDialog):
         QTimer.singleShot(100, lambda: self.win.phone_dialog(user=u))
 
 
+def known_emails(data):
+    """📧 Όλα τα γνωστά email: υπεργολάβοι (εταιρεία, τεχνικός ασφαλείας, προσωπικό) όλων των έργων + χρήστες
+    → [(ομάδα, ετικέτα, email)] χωρίς διπλά."""
+    import re
+    out, seen = [], set()
+
+    def add(g, l, em):
+        for e_ in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", str(em or "")):
+            if e_.lower() not in seen:
+                seen.add(e_.lower()); out.append((g, l, e_))
+    for p in data.get("projects", []):
+        for s_ in p.get("subs", []) or []:
+            if not isinstance(s_, dict) or s_.get("inactive"):
+                continue
+            g = "🏢 " + (s_.get("name") or "")
+            add(g, "εταιρεία", s_.get("email"))
+            add(g, "τεχν. ασφαλείας" + (f" {s_['hs_tech']}" if s_.get("hs_tech") else ""), s_.get("hs_tech_email"))
+            for y in s_.get("people") or []:
+                if not y.get("inactive"):
+                    add(g, "👷 " + (y.get("name") or ""), y.get("email"))
+    for u in data.get("users", []) or []:
+        if u.get("active", True) is not False:
+            add("👥 Χρήστες", f"{u.get('name', '')} ({role_label(u.get('role'))})", u.get("email"))
+    return out
+
+
 class MailDialog(QDialog):
     """📧 Αυτόματα email: εβδομαδιαία αναφορά προόδου + εκκρεμότητες H&S (τα στέλνει ο server μόνος του)."""
 
@@ -17326,7 +17357,7 @@ class MailDialog(QDialog):
         self.rows = {}
         for kind, title, tip in (("weekly", "2️⃣ 📊 Εβδομαδιαία αναφορά προόδου",
                                   "Πρόοδος %, τι ολοκληρώθηκε/ξεκίνησε, καθυστερήσεις, ημερολόγιο, άτομα, λήξεις H&S"),
-                                 ("hs", "3️⃣ 🦺 Εκκρεμότητες H&S", "Ό,τι λείπει, λήγει ή έληξε – όλα τα έργα")):
+                                 ("hs", "3️⃣ 🦺 Εκκρεμότητες H&&S", "Ό,τι λείπει, λήγει ή έληξε – όλα τα έργα")):
             g = QGroupBox(title); v = QVBoxLayout(g)
             v.addWidget(QLabel(f"<i>{tip}</i>"))
             ck = QCheckBox("Ενεργό"); ck.setChecked(bool(self.m.get(f"{kind}_on")))
@@ -17334,9 +17365,13 @@ class MailDialog(QDialog):
             day = QComboBox(); day.addItems(DAYS_GR); day.setCurrentIndex(int(self.m.get(f"{kind}_day", 0)))
             hr = QSpinBox(); hr.setRange(0, 23); hr.setValue(int(self.m.get(f"{kind}_hour", 8))); hr.setSuffix(":00")
             bt = QPushButton("📤 Αποστολή τώρα"); bt.clicked.connect(lambda _=False, k=kind: self.send_now(k))
+            bp = QPushButton("👥 Επιλογή…"); bp.setToolTip("Παραλήπτες από υπεργολάβους (εταιρεία, τεχνικός ασφαλείας, "
+                                                          "προσωπικό) και χρήστες της εφαρμογής")
+            bp.clicked.connect(lambda _=False, to=to: self.pick(to))
             h = QHBoxLayout(); h.addWidget(ck); h.addWidget(QLabel("κάθε")); h.addWidget(day); h.addWidget(QLabel("στις")); h.addWidget(hr)
             h.addStretch(1); h.addWidget(bt)
-            v.addLayout(h); v.addWidget(to)
+            v.addLayout(h)
+            h2 = QHBoxLayout(); h2.addWidget(to, 1); h2.addWidget(bp); v.addLayout(h2)
             last = self.m.get(f"last_{kind}")
             if last:
                 v.addWidget(QLabel(f"<small>Τελευταία αυτόματη αποστολή: εβδομάδα {last}</small>"))
@@ -17352,6 +17387,50 @@ class MailDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def pick(self, to):
+        """👥 Λίστα email από το μητρώο υπεργολάβων και τους χρήστες → τσεκάρεις όποιους θέλεις."""
+        import re
+        have = [x.strip() for x in re.split(r"[,;\s]+", to.text()) if "@" in x]
+        cands = known_emails(self.win.store.data)
+        d = QDialog(self); d.setWindowTitle("👥 Παραλήπτες")
+        ag = (QApplication.primaryScreen() or d.screen()).availableGeometry()
+        d.resize(min(640, int(ag.width() * 0.9)), min(620, int(ag.height() * 0.85)))
+        v = QVBoxLayout(d)
+        v.addWidget(WrapLabel("Τσέκαρε τους παραλήπτες. Τα email έρχονται από <b>🏢 Υπεργολάβους</b> (εταιρεία, τεχνικός "
+                              "ασφαλείας, προσωπικό) και <b>👥 Χρήστες</b>." if cands else
+                              "Δεν υπάρχουν ακόμα email. Βάλ' τα στο 👷 Προσωπικό → 🏢 Υπεργολάβοι (πεδίο «Email») "
+                              "ή στους 👥 Χρήστες."))
+        q = QLineEdit(); q.setPlaceholderText("🔍 Αναζήτηση…"); v.addWidget(q)
+        lst = QListWidget(); v.addWidget(lst, 1)
+        low = {h.lower() for h in have}
+        for grp, label, em in cands:
+            it = QListWidgetItem(f"{grp}  ·  {label}  <{em}>")
+            it.setData(Qt.ItemDataRole.UserRole, em)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if em.lower() in low else Qt.CheckState.Unchecked)
+            lst.addItem(it)
+        q.textChanged.connect(lambda t: [lst.item(i).setHidden(ds_fold(t) not in ds_fold(lst.item(i).text()))
+                                         for i in range(lst.count())])
+        h = QHBoxLayout()
+        for txt, st in (("✔ Όλοι", Qt.CheckState.Checked), ("✖ Κανείς", Qt.CheckState.Unchecked)):
+            b = QPushButton(txt)
+            b.clicked.connect(lambda _=False, st=st: [lst.item(i).setCheckState(st) for i in range(lst.count())
+                                                       if not lst.item(i).isHidden()])
+            h.addWidget(b)
+        h.addStretch(1)
+        bb = ok_cancel(d); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); h.addWidget(bb)
+        v.addLayout(h)
+        if not d.exec():
+            return
+        known = {em.lower() for _g, _l, em in cands}
+        out = [h_ for h_ in have if h_.lower() not in known]          # ό,τι γράφτηκε με το χέρι μένει
+        for i in range(lst.count()):
+            it = lst.item(i)
+            em = it.data(Qt.ItemDataRole.UserRole)
+            if it.checkState() == Qt.CheckState.Checked and em.lower() not in {o.lower() for o in out}:
+                out.append(em)
+        to.setText(", ".join(out))
 
     def _preset(self, name):
         host, port, sec = MAIL_PRESETS.get(name, ("", 587, "starttls"))
