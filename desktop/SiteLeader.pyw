@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.39.1"
+APP_VERSION = "1.39.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -5146,7 +5146,6 @@ def cli_main(argv):
     srv.serve()
     return 0
 
-
 SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--set-admin", "--admin-shell", "--users", "--reset-pin", "--help-cli", "--version", "--headless"))
 if SERVER_MODE and __name__ == "__main__":
     if "--headless" in sys.argv and "--server" not in sys.argv:
@@ -5159,7 +5158,8 @@ bootstrap()
 # ════════════════════════════════════════════════════════════════════
 #  2. IMPORTS
 # ════════════════════════════════════════════════════════════════════
-from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl
+from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint
+from PyQt6.QtWidgets import QLayout
 from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices
 from PyQt6.QtWidgets import QStyledItemDelegate
 from PyQt6.QtWidgets import (
@@ -9760,6 +9760,11 @@ class LogDialog(QDialog):
         self._mh_upd()
         self.ed_m = QLineEdit(e.get("machines", "")); self.ed_m.setPlaceholderText("π.χ. JCB, αντλία σκυροδέματος")
         f.addRow("Μηχανήματα:", self.ed_m)
+        # 🚜 μηχανήματα των υπεργολάβων της ημέρας: ένα κλικ = μπαίνει / βγαίνει
+        self._p_m = p
+        self.mach_w = QWidget(); self.mach_fl = FlowLayout(self.mach_w, 5)
+        f.addRow("", self.mach_w)
+        self.ed_m.textEdited.connect(lambda _t: self._mach_sync())
         from PyQt6.QtWidgets import QCompleter
         machs = [m["name"] for s_, m in subs_machines(p) if not m.get("inactive")]     # 🚜 από το μητρώο υπεργολάβων
         for x in sorted(p.get("log", []), key=lambda x: x.get("date", ""), reverse=True):
@@ -9769,6 +9774,8 @@ class LogDialog(QDialog):
         cp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         cp.setFilterMode(Qt.MatchFlag.MatchContains)
         self.ed_m.setCompleter(cp)
+        QTimer.singleShot(0, self._mach_chips)
+        self.ed_m.editingFinished.connect(self._mach_chips)
         self.ed_n = QPlainTextEdit(e.get("notes", "")); self.ed_n.setFixedHeight(60); f.addRow("Σημειώσεις:", self.ed_n)
         self.chk_done = QCheckBox("Η εργασία ολοκληρώθηκε αυτή την ημέρα")
         self.chk_done.setChecked(bool(e.get("done")))
@@ -9799,6 +9806,8 @@ class LogDialog(QDialog):
             info = self._subs_info.get(txt)
             if info and info.get("trades") and not ct.currentText():
                 ct.setCurrentText(info["trades"][0])
+            if hasattr(self, "mach_w"):
+                QTimer.singleShot(0, self._mach_chips)
         cs.currentTextChanged.connect(sub_changed)
         for wdg in (sn, sh):
             wdg.valueChanged.connect(self._mh_upd)
@@ -9806,6 +9815,103 @@ class LogDialog(QDialog):
             self.tb_crew.setCellWidget(r, k, wdg)
         self.tb_crew.setRowHeight(r, max(34, cs.sizeHint().height() + 4))
         self._mh_upd()
+
+    # 🚜 μηχανήματα από το μητρώο του υπεργολάβου
+    def _crew_subs(self):
+        out = []
+        for r in range(self.tb_crew.rowCount()):
+            w_ = self.tb_crew.cellWidget(r, 0)
+            if w_ is not None and w_.currentText().strip():
+                out.append(ds_fold(w_.currentText()))
+        return out
+
+    def _mach_chips(self):
+        if not hasattr(self, "mach_fl"):
+            return
+        while self.mach_fl.count():
+            it = self.mach_fl.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        subs = set(self._crew_subs())
+        allm = [(s_, m) for s_, m in subs_machines(self._p_m) if not m.get("inactive")]
+        mine = [(s_, m) for s_, m in allm if ds_fold(s_["name"]) in subs] or ([] if subs else allm)
+        self._chips = []
+        for s_, m in mine:
+            b = QToolButton(); b.setCheckable(True)
+            b.setText(f"🚜 {m['name']}")
+            b.setToolTip(f"{s_['name']}" + (f" · {m.get('type')}" if m.get("type") else "")
+                         + (f" · ⛽ {float(m['lph']):g} L/h" if m.get("lph") else "") + "\nΚλικ: μπαίνει / βγαίνει από τα μηχανήματα")
+            b.setStyleSheet("QToolButton{padding:3px 8px;border-radius:10px}"
+                            f"QToolButton:checked{{background:{T['primary']};color:white}}")
+            b._mid = m.get("id") or m["name"]
+            b.toggled.connect(lambda on, n=m["name"], mid=b._mid: self._mach_toggle(n, on, mid))
+            self.mach_fl.addWidget(b)
+            self._chips.append((m["name"], b))
+        # μηχανήματα που γράφτηκαν αλλά δεν είναι στο μητρώο → ένα κλικ για να μπουν
+        unknown = [n for n, q in ds_parse_machines(self.ed_m.text()) if match_machine(self._p_m, n)[1] is None]
+        if unknown and subs:
+            b = QToolButton(); b.setText(f"📥 Στο μητρώο ({len(unknown)})")
+            b.setToolTip("Βάζει στο μητρώο του υπεργολάβου όσα μηχανήματα γράφτηκαν αλλά δεν υπάρχουν εκεί:\n" + "\n".join(unknown))
+            b.clicked.connect(self._mach_register)
+            self.mach_fl.addWidget(b)
+        if not mine and not unknown:
+            lb = QLabel("<small style='color:gray'>🚜 Βάλε μηχανήματα στον υπεργολάβο (👷 Προσωπικό → 🏢 Υπεργολάβοι) "
+                        "και θα εμφανίζονται εδώ για ένα κλικ.</small>")
+            self.mach_fl.addWidget(lb)
+        self._mach_sync()
+        self.mach_w.updateGeometry()
+
+    def _mach_ids(self):
+        """Μηχανήματα του μητρώου που υπάρχουν ήδη στο κείμενο (και με άλλη γραφή, π.χ. «Μίνι Εκσκαφέα»)."""
+        out = {}
+        for n, q in ds_parse_machines(self.ed_m.text()):
+            m = match_machine(self._p_m, n)[1]
+            if m is not None:
+                out[m.get("id") or m["name"]] = n
+        return out
+
+    def _mach_sync(self):
+        have = self._mach_ids()
+        for n, b in getattr(self, "_chips", []):
+            mid = getattr(b, "_mid", n)
+            b.blockSignals(True); b.setChecked(mid in have); b.blockSignals(False)
+
+    def _mach_toggle(self, name, on, mid=None):
+        lst = ds_parse_machines(self.ed_m.text())
+        have = self._mach_ids()
+        if on and (mid or name) not in have:
+            lst.append((name, 1))
+        elif not on:
+            gone = ds_fold(have.get(mid or name, name))
+            lst = [(n, q) for n, q in lst if ds_fold(n) != gone]
+        self.ed_m.setText(", ".join((f"{q} {n}" if q > 1 else n) for n, q in lst))
+
+    def _mach_register(self):
+        subs = [w_.currentText().strip() for w_ in (self.tb_crew.cellWidget(r, 0) for r in range(self.tb_crew.rowCount()))
+                if w_ is not None and w_.currentText().strip()]
+        if not subs:
+            return
+        sub = subs[0]
+        if len(set(subs)) > 1:
+            sub, ok = QInputDialog.getItem(self, "🚜 Στο μητρώο", "Σε ποιον υπεργολάβο ανήκουν;", list(dict.fromkeys(subs)), 0, False)
+            if not ok:
+                return
+        reg = self._p_m.setdefault("subs", [])
+        s_ = next((x for x in reg if isinstance(x, dict) and ds_fold(x.get("name")) == ds_fold(sub)), None)
+        if s_ is None:
+            s_ = {"id": new_id(), "name": sub, "trades": [], "phone": ""}
+            reg.append(s_)
+        types = machine_types(self._p_m)
+        n_ = 0
+        for n, q in ds_parse_machines(self.ed_m.text()):
+            if match_machine(self._p_m, n)[1] is None:
+                t_ = next((k for k in types if ds_fold(k.split(" (")[0]) in ds_fold(n) or ds_fold(n) in ds_fold(k)), "")
+                s_.setdefault("machines", []).append({"id": new_id(), "name": n, "type": t_, "lph": types.get(t_, 0),
+                                                      "plate": "", "operator": "", "notes": ""})
+                n_ += 1
+        self._mach_chips()
+        QMessageBox.information(self, "🚜 Μητρώο", f"✔ {n_} μηχανήματα μπήκαν στον «{s_['name']}».\n"
+                                                  "Διόρθωσε τύπο / L/h στο 👷 Προσωπικό → 🏢 Υπεργολάβοι.")
 
     def _crew_del(self):
         r = self.tb_crew.currentRow()
@@ -11331,6 +11437,62 @@ class UiFix(QObject):
 
 
 _HFW = []
+
+
+class FlowLayout(QLayout):
+    """Κουμπιά/«τσιπάκια» που αναδιπλώνονται σε σειρές ανάλογα με το πλάτος (responsive)."""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self._sp = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, it):
+        self._items.append(it)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._do(QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, r):
+        super().setGeometry(r)
+        self._do(r, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        sz = QSize()
+        for it in self._items:
+            sz = sz.expandedTo(it.minimumSize())
+        return sz
+
+    def _do(self, r, test):
+        x, y, lh = r.x(), r.y(), 0
+        for it in self._items:
+            sh = it.sizeHint()
+            if x + sh.width() > r.right() + 1 and lh > 0:
+                x, y, lh = r.x(), y + lh + self._sp, 0
+            if not test:
+                it.setGeometry(QRect(QPoint(x, y), sh))
+            x += sh.width() + self._sp
+            lh = max(lh, sh.height())
+        return y + lh - r.y()
 
 
 def WrapLabel(html=""):
@@ -13311,19 +13473,40 @@ def subs_machines(p):
             for m in s_.get("machines") or [] if isinstance(m, dict) and m.get("name")]
 
 
+_GR2LAT = str.maketrans({"α": "a", "β": "v", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i", "θ": "th", "ι": "i",
+                         "κ": "k", "λ": "l", "μ": "m", "ν": "n", "ξ": "x", "ο": "o", "π": "p", "ρ": "r", "σ": "s",
+                         "ς": "s", "τ": "t", "υ": "i", "φ": "f", "χ": "x", "ψ": "ps", "ω": "o"})
+
+
+def mach_tokens(txt):
+    """«Μίνι Εκσκαφέας (Μπαλαρίνα)» ≈ «Mini εκσκαφέας» → ρίζες λέξεων σε λατινικά (ελληνικά/greeklish, χωρίς τόνους/καταλήξεις)."""
+    import re
+    t = ds_fold(txt).translate(_GR2LAT).replace("mp", "b").replace("y", "i").replace("ou", "u")
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", t) if len(w) >= 2}
+
+
 def match_machine(p, name):
-    """Όνομα μηχανήματος από το ημερολόγιο → (υπεργολάβος, μηχάνημα) του μητρώου ή (None, None)."""
+    """Όνομα μηχανήματος από το ημερολόγιο → (υπεργολάβος, μηχάνημα) του μητρώου ή (None, None).
+    Ταιριάζει ακριβώς, με αρ. κυκλοφορίας, ή «έξυπνα» (ελληνικά/λατινικά, τόνοι, καταλήξεις, παρενθέσεις)."""
     f = ds_fold(name)
     if not f:
         return None, None
-    best = None
+    tk = mach_tokens(name)
+    best, bscore = None, 0.0
     for s_, m in subs_machines(p):
-        mf = ds_fold(m["name"])
-        if mf == f or (m.get("plate") and ds_fold(m["plate"]) == f):
+        if ds_fold(m["name"]) == f or (m.get("plate") and ds_fold(m["plate"]) == f):
             return s_, m
-        if best is None and (mf in f or f in mf) and min(len(mf), len(f)) >= 3:
-            best = (s_, m)
-    return best or (None, None)
+        for cand in (m["name"], m.get("alias", "")):
+            ck = mach_tokens(cand)
+            if not ck or not tk:
+                continue
+            common = len(ck & tk)
+            score = common / max(len(ck), len(tk))
+            if common >= 1 and (ck <= tk or tk <= ck):        # όλες οι λέξεις του ενός μέσα στο άλλο
+                score += 0.5
+            if score > bscore:
+                best, bscore = (s_, m), score
+    return best if best and bscore >= 0.6 else (None, None)
 
 
 class PartDatesDialog(QDialog):
@@ -18578,9 +18761,9 @@ class HsPanel(QWidget):
             b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); h.addWidget(b)
             win.edit_widgets.append(b)
             return b
-        btn("➕ 🏢 Υπεργολάβος", lambda: self.add("sub"))
-        btn("➕ 👷 Άτομο", lambda: self.add("person"), "Άτομο του επιλεγμένου υπεργολάβου")
-        btn("➕ 🚜 Μηχάνημα", lambda: self.add("machine"), "Μηχάνημα του επιλεγμένου υπεργολάβου")
+        btn("🏢 Υπεργολάβοι · προσωπικό · μηχανήματα…", self.registry,
+            "Υπεργολάβοι, άτομα και μηχανήματα μπαίνουν από ΕΝΑ σημείο (μητρώο υπεργολάβων)\n"
+            "και εμφανίζονται μόνα τους εδώ στο H&S")
         btn("✏️ Στοιχεία", self.edit, "Ή διπλό κλικ")
         btn("⧉ Αντιγραφή", self.copy_item, "Αντίγραφο με όλα τα έγγραφα και τις ημερομηνίες")
         btn("🗑", self.delete, "Διαγραφή").setFixedWidth(38)
@@ -18818,6 +19001,19 @@ class HsPanel(QWidget):
         return x, docs.setdefault(self._reqs[row]["name"], {})
 
     # ── ενέργειες
+    def registry(self):
+        """🏢 Το ίδιο μητρώο με το 👷 Προσωπικό – μετά το H&S συγχρονίζεται μόνο του."""
+        if self.win._ro():
+            return
+        keep = (self.cur() or {}).get("id")
+        d = SubsDialog(self.win, self.win.project)          # και ο H&S Engineer (χωρίς δικαίωμα ημερολογίου)
+        if d.exec():
+            self.win.project["subs"] = d.result()
+            self.win._save()
+            self.win.refresh_crew()
+        self.refresh(keep)
+        self.win.refresh_hs_badge()
+
     def add(self, kind):
         if self.win._ro():
             return
@@ -25213,7 +25409,7 @@ _GATES = {
     "reports": ["daily_sheet"],
     "server": ["remote_control"],
 }
-_HS_GATES = ["add", "edit", "copy_item", "delete", "attach", "_expiry", "_flag", "_notes", "templates"]
+_HS_GATES = ["registry", "add", "edit", "copy_item", "delete", "attach", "_expiry", "_flag", "_notes", "templates"]
 
 
 def _gate(cls, name, cap, win_of):
