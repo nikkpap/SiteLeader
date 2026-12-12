@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.35.2"
+APP_VERSION = "1.36.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3842,10 +3842,28 @@ class ServerAdmin:
         """🌍 Ο server μπαίνει στο Tailscale με auth key (χωρίς browser) – το κλειδί το φτιάχνει το PC μέσω API."""
         import re
         key = (j.get("authkey") or "").strip()
+        host = re.sub(r"[^a-z0-9-]", "-", (j.get("hostname") or socket.gethostname()).lower())[:40]
+        if not key:
+            # χωρίς κλειδί: σύνδεση με browser – το link εμφανίζεται στην έξοδο και το PC το ανοίγει μόνο του
+            self.audit(ip, "CMD", "tsjoin: browser login")
+            ts = ts_cli()
+            if self.is_board():
+                cmd = "/usr/local/bin/siteleader tailscale on"
+            elif ts:
+                q_ = f'"{ts}"' if " " in ts else ts
+                cmd = f"{q_} up --hostname={host} --timeout=600s"
+            else:
+                return {"ok": False, "msg": "Το Tailscale δεν είναι εγκατεστημένο σε αυτόν τον server (tailscale.com/download)"}
+            try:
+                job = AdminJob("🌍 Tailscale: σύνδεση server", cmd, True, 900, who, cwd=self.srv.store.dir)
+            except Exception as ex:
+                return {"ok": False, "msg": f"Δεν ξεκίνησε: {ex}"}
+            _TS_URLS["t"] = 0
+            self._keep(job)
+            return {"ok": True, "job": job.info()}
         if not re.fullmatch(r"tskey-[A-Za-z0-9_-]+", key):
             return {"ok": False, "msg": "Μη έγκυρο κλειδί Tailscale"}
         self.audit(ip, "CMD", "tsjoin: tskey-…" + key[-4:])
-        host = re.sub(r"[^a-z0-9-]", "-", (j.get("hostname") or socket.gethostname()).lower())[:40]
         if self.is_board():
             cmd = f"/usr/local/bin/siteleader tailscale key {key}"
         else:
@@ -4501,7 +4519,21 @@ class SiteServer:
                 return self.client_address[0]
 
             def _adm(self, q):
-                return srv.admin.check(self.headers.get("X-Admin-Token") or q.get("token"))
+                """→ "tok" (κωδικός ελέγχου) · "pin" (συνδεδεμένος χρήστης με ρόλο Admin) · None"""
+                if srv.admin.check(self.headers.get("X-Admin-Token") or q.get("token")):
+                    return "tok"
+                pin = self.headers.get("X-PIN") or ""
+                if pin:
+                    ip = self._ip()
+                    n, until = srv.admin.fails.get(ip, [0, 0])
+                    if until > time.time():
+                        return None
+                    u = srv.who_is(pin)
+                    if u and u.get("role") == "admin" and u.get("name") and not u.get("legacy") and not u.get("shared"):
+                        return "pin"
+                    if not u:
+                        srv.admin.fails[ip] = [n + 1, time.time() + 600 if n + 1 >= 8 else 0]
+                return None
 
             def _admin_get(self, path, q):
                 if path in ("/admin", "/admin/"):
@@ -4533,6 +4565,8 @@ class SiteServer:
                     return self._send(200, {"ok": True})
                 if path == "/api/admin/run":
                     tok = self.headers.get("X-Admin-Token") or q.get("token")
+                    if self._adm(q) == "pin" and (j.get("cmd") and not j.get("id")):
+                        return self._send(200, {"ok": False, "msg": "Οι ελεύθερες εντολές θέλουν τον κωδικό ελέγχου του server"})
                     return self._send(200, srv.admin.run(j, who, self._ip(), srv.admin.is_local(tok)))
                 if path == "/api/admin/kill":
                     return self._send(200, srv.admin.kill(j.get("id")))
@@ -15422,6 +15456,10 @@ def invite_text(link, apk, ts_share="", name=""):
     return "\n".join(t)
 
 
+class _LogSig(QObject):
+    sig = pyqtSignal(str)
+
+
 class TailscaleDialog(QDialog):
     """🌍 Tailscale με ένα κλειδί: σύνδεση λογαριασμού → server (και PC) στο Tailscale χωρίς browser → links κοινής χρήσης."""
 
@@ -15440,7 +15478,20 @@ class TailscaleDialog(QDialog):
             "συνεργάτες (βλέπουν <u>μόνο</u> τον server, τίποτα άλλο δικό σου) και τα βάζει μόνη της στις προσκλήσεις."))
 
         # ── 1. λογαριασμός ──
-        g1 = self._sec(lay, "1️⃣ Λογαριασμός Tailscale")
+        self._ls = _LogSig(self)
+        self._logsig = self._ls.sig
+        self._logsig.connect(self._log)
+        self._after_pc = None
+        self.b_auto = QPushButton("⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε αυτό το PC και τον server στο Tailscale")
+        self.b_auto.setMinimumHeight(46)
+        self.b_auto.setStyleSheet("font-size:15px;font-weight:bold;background:#1e8449;color:white;border-radius:8px")
+        self.b_auto.setToolTip("Εγκαθιστά το Tailscale αν λείπει και συνδέει PC + server.\n"
+                               "Με κλειδί: χωρίς browser · χωρίς κλειδί: ανοίγει μόνος του ο browser για σύνδεση.")
+        self.b_auto.clicked.connect(self.auto_all)
+        lay.addWidget(self.b_auto)
+        lay.addWidget(WrapLabel("<small>Κλειδί δεν είναι υποχρεωτικό. Χωρίς κλειδί ανοίγει ο browser και πατάς «Connect». "
+                                "Με κλειδί API (tskey-api-…) γίνονται και τα links κοινής χρήσης για συνεργάτες.</small>"))
+        g1 = self._sec(lay, "1️⃣ Λογαριασμός Tailscale (προαιρετικό)")
         r = QHBoxLayout()
         self.ed_tok = QLineEdit(self.cfg.get("ts_api", ""))
         self.ed_tok.setEchoMode(QLineEdit.EchoMode.Password)
@@ -15524,8 +15575,10 @@ class TailscaleDialog(QDialog):
         self.workers = (self.workers + [w_])[-20:]
 
     def _enable(self, on):
-        for w_ in (self.cb, self.b_srv, self.b_new, self.ck_multi, self.tree, self.b_pc):
+        for w_ in (self.cb, self.b_new, self.ck_multi, self.tree):
             w_.setEnabled(on)
+        for w_ in (self.b_srv, self.b_pc):            # σύνδεση γίνεται και χωρίς κλειδί (με browser)
+            w_.setEnabled(True)
 
     def _tok(self):
         return self.ed_tok.text().strip()
@@ -15640,99 +15693,191 @@ class TailscaleDialog(QDialog):
             self.tree.clear()
 
     # ── 2 ──
+    _URL_RE = r"https://login\.tailscale\.com/a/[A-Za-z0-9]+"
+
     def _log(self, t):
         self.out.show()
-        self.out.appendPlainText(strip_ansi(t).rstrip("\n"))
+        txt = strip_ansi(t).rstrip("\n")
+        self.out.appendPlainText(txt)
+        # 🔗 link σύνδεσης του Tailscale → ανοίγει μόνο του στον browser
+        for u in _re.findall(self._URL_RE, txt):
+            if u not in getattr(self, "_opened", set()):
+                self.__dict__.setdefault("_opened", set()).add(u)
+                QDesktopServices.openUrl(QUrl(u))
+                self.out.appendPlainText(f"🌐 Άνοιξε ο browser για σύνδεση: {u}\n   → πάτα «Connect» / σύνδεση με τον λογαριασμό σου")
 
-    def join_pc(self):
-        if not ts_cli():
-            QDesktopServices.openUrl(QUrl("https://tailscale.com/download"))
-            QMessageBox.information(self, "Tailscale", "Εγκατέστησε το Tailscale και ξαναπάτα εδώ – η σύνδεση γίνεται μόνη της.")
+    # ── ⚡ όλα αυτόματα ──
+    def auto_all(self):
+        """⚡ PC + server στο Tailscale με ένα κλικ: εγκατάσταση αν λείπει, σύνδεση (με κλειδί ή browser), χωρίς ερωτήσεις."""
+        self.b_auto.setEnabled(False)
+        self.out.show()
+        self._log("⚡ Ξεκινάω: 1) αυτό το PC  2) ο server …")
+        self._after_pc = self._auto_server
+        self.join_pc(auto=True)
+
+    def _auto_server(self):
+        self._after_pc = None
+        if self.cfg.get("sync_mode") == "host":
+            self._log("✔ Αυτό το PC είναι ο server – έτοιμο.")
+            self._auto_done()
             return
+        if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
+            self._log("ℹ Δεν έχει ρυθμιστεί server (🖥 Server → 🔌 Σύνδεση με server) – μόνο το PC συνδέθηκε.")
+            self._auto_done()
+            return
+        alts = [u for u in self.cfg.get("server_alt", []) if is_ts_url(u)]
+        if alts and any(server_info(u, 4) for u in alts):
+            self._log(f"✔ Ο server είναι ήδη στο Tailscale ({alts[0]}).")
+            self._auto_done()
+            return
+        self.join_server(auto=True)
+
+    def _auto_done(self):
+        self.b_auto.setEnabled(True)
+        self._log("🎉 Έτοιμο! Από εδώ και πέρα η εφαρμογή (PC και κινητά) ανοίγει μόνη της το Tailscale όταν δεν βρίσκει τον server στο WiFi.")
+        _TS_URLS["t"] = 0
+        self._refresh_pc()
+        if self._tok() and not self._tok().startswith("tskey-auth-"):
+            QTimer.singleShot(2500, self.login)
+
+    def _install_ts_windows(self):
+        """⬇ Κατεβάζει και ξεκινά την εγκατάσταση του Tailscale (Windows) – περιμένει να τελειώσει."""
+        import tempfile
+        url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe"
+        fn = os.path.join(tempfile.gettempdir(), "tailscale-setup-latest.exe")
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": APP_NAME}), timeout=180) as r, \
+                open(fn, "wb") as f:
+            shutil.copyfileobj(r, f)
+        subprocess.Popen([fn, "/quiet"] if False else [fn])     # το πρόγραμμα εγκατάστασης ζητά άδεια (UAC)
+        for _ in range(200):                                     # έως ~10′
+            time.sleep(3)
+            if ts_cli():
+                time.sleep(5)
+                return True
+        return False
+
+    def join_pc(self, auto=False):
         tok = self._tok()
         self.b_pc.setEnabled(False)
-        self._log("🌍 Σύνδεση αυτού του PC στο Tailscale…")
 
-        def fn():
-            k = tok if tok.startswith("tskey-auth-") else ts_authkey(tok)
-            r = _ts_run(["up", f"--authkey={k}", "--reset"], 90)
-            return (r.returncode if r else -1), ((r.stdout or "") + (r.stderr or "")) if r else "tailscale δεν απάντησε"
+        def work(log):
+            cli = ts_cli()
+            if not cli:
+                if os.name != "nt":
+                    raise RuntimeError("Εγκατέστησε το Tailscale: tailscale.com/download")
+                log("⬇ Το Tailscale λείπει – κατεβαίνει και ξεκινά η εγκατάσταση (πάτα «Ναι» / Install)…")
+                if not self._install_ts_windows():
+                    raise RuntimeError("Η εγκατάσταση του Tailscale δεν ολοκληρώθηκε")
+                log("✔ Tailscale εγκαταστάθηκε")
+            if ts_state() == "Running":
+                return "✔ Αυτό το PC είναι ήδη στο Tailscale"
+            key = ""
+            if tok.startswith("tskey-auth-"):
+                key = tok
+            elif tok.startswith("tskey-api-"):
+                try:
+                    key = ts_authkey(tok)
+                except Exception as ex:
+                    log(f"ℹ Κλειδί API: {ex} – σύνδεση με browser")
+            args = [ts_cli(), "up", "--timeout=600s"] + ([f"--authkey={key}"] if key else [])
+            log("🌍 Σύνδεση αυτού του PC στο Tailscale…" + ("" if key else " (ανοίγει ο browser)"))
+            p_ = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                  errors="replace")
+            for ln in p_.stdout:
+                log(ln.rstrip())
+            rc = p_.wait()
+            if rc != 0 and key and not tok.startswith("tskey-api-"):
+                log("ℹ Το κλειδί δεν δέχτηκε (ίσως ήδη χρησιμοποιήθηκε) – σύνδεση με browser…")
+                p_ = subprocess.Popen([ts_cli(), "up", "--timeout=600s"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, encoding="utf-8", errors="replace")
+                for ln in p_.stdout:
+                    log(ln.rstrip())
+                rc = p_.wait()
+            if rc != 0 and ts_state() != "Running":
+                raise RuntimeError(f"tailscale up: κωδικός {rc}")
+            return "✔ Αυτό το PC μπήκε στο Tailscale"
+
+        self._run_logged(work, lambda ok: (self.b_pc.setEnabled(True), self._refresh_pc(),
+                                           (self._after_pc() if self._after_pc and ok else self._auto_done() if auto else None)))
+
+    def _run_logged(self, work, after):
+        """Τρέχει σε νήμα με ζωντανό ημερολόγιο στο παράθυρο."""
+        sig = self._logsig
+
+        def wrapped():
+            return work(lambda m: sig.emit(str(m)))
 
         def cb(r, e):
-            self.b_pc.setEnabled(True)
             if e:
-                self._log(f"✖ {e}"); return
-            rc, txt = r
-            self._log(txt or ("✔ OK" if rc == 0 else f"✖ κωδικός {rc}"))
-            if rc != 0 and os.name == "nt":
-                self._log("ℹ Αν ζητά δικαιώματα: άνοιξε το Tailscale από το εικονίδιο δίπλα στο ρολόι → Log in.")
-            _TS_URLS["t"] = 0
-            self._refresh_pc()
-            QTimer.singleShot(2500, self.login)
-        self._bg(fn, cb)
+                self._log(f"✖ {e}")
+            elif r:
+                self._log(r)
+            after(not e)
+        self._bg(wrapped, cb)
 
-    def join_server(self):
+    def join_server(self, auto=False):
         tok = self._tok()
         host_mode = self.cfg.get("sync_mode") == "host" and getattr(self.win, "host", None)
         if host_mode:
-            return self._join_local_server(tok)
+            return self.join_pc(auto=auto)
         if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
-            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (Ρυθμίσεις → server).")
-            return
+            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (🖥 Server → 🔌 Σύνδεση με server).")
+            return self._auto_done() if auto else None
         base = getattr(self.win, "_active_url", None) or norm_url(self.cfg["server_url"])
-        key = self.cfg.get("admin_keys", {}).get(base) or self.cfg.get("admin_keys", {}).get(norm_url(self.cfg["server_url"]))
-        if not key:
-            key, ok = QInputDialog.getText(self, "🖥 Κωδικός ελέγχου server",
-                                           "Για να σταλεί το κλειδί στον server χρειάζεται ο «κωδικός ελέγχου» του\n"
-                                           "(πλακέτα: siteleader set-admin ΚΩΔΙΚΟΣ):", QLineEdit.EchoMode.Password)
-            if not ok or not key:
-                return
+        pin = self.cfg.get("server_pin", "") if self.win.me_user().get("role") == "admin" else ""
+        akey = self.cfg.get("admin_keys", {}).get(base) or self.cfg.get("admin_keys", {}).get(norm_url(self.cfg["server_url"]))
         self.b_srv.setEnabled(False)
         self._log(f"🌍 Σύνδεση του server ({base}) στο Tailscale…")
         hostname = self._server_host()
 
-        def fn():
-            r = _rc_call(base, "/api/admin/login", {"key": key})
-            if not r.get("ok"):
-                raise RuntimeError(r.get("msg") or "σύνδεση στον server απέτυχε")
-            t_ = r["token"]
-            k = tok if tok.startswith("tskey-auth-") else ts_authkey(tok)
-            j = _rc_call(base, "/api/admin/run", {"id": "tsjoin", "authkey": k, "hostname": hostname}, t_)
-            if not j.get("ok"):
-                raise RuntimeError(j.get("msg") or "ο server δεν δέχτηκε")
-            return t_, j["job"]
+        def go(akey_):
+            def fn():
+                t_, p_ = "", ""
+                if akey_:
+                    r = _rc_call(base, "/api/admin/login", {"key": akey_})
+                    if not r.get("ok"):
+                        raise RuntimeError(r.get("msg") or "σύνδεση στον server απέτυχε")
+                    t_ = r["token"]
+                else:
+                    p_ = pin
+                k = ""
+                if tok.startswith("tskey-auth-"):
+                    k = tok
+                elif tok.startswith("tskey-api-"):
+                    try:
+                        k = ts_authkey(tok)
+                    except Exception:
+                        k = ""
+                j = _rc_call(base, "/api/admin/run", {"id": "tsjoin", "authkey": k, "hostname": hostname}, t_, pin=p_)
+                if not j.get("ok"):
+                    raise RuntimeError(j.get("msg") or "ο server δεν δέχτηκε")
+                return t_, p_, j["job"]
 
-        def cb(r, e):
-            if e:
-                self.b_srv.setEnabled(True)
-                self._log(f"✖ {e}")
-                return
-            self.jtok, self.job, self.jbase, self.joff = r[0], r[1], base, 0
-            self._poll_job()
-        self._bg(fn, cb)
+            def cb(r, e):
+                if e:
+                    msg = str(e)
+                    if not akey_ and ("σύνδεση" in msg or "401" in msg or "Χρειάζεται" in msg):
+                        k_, ok = QInputDialog.getText(self, "🖥 Κωδικός ελέγχου server",
+                                                      "Ο server ζητά τον «κωδικό ελέγχου» του (μία φορά – θα τον θυμάται):",
+                                                      QLineEdit.EchoMode.Password)
+                        if ok and k_:
+                            keys = dict(self.cfg.get("admin_keys", {})); keys[base] = k_
+                            self.cfg["admin_keys"] = keys
+                            c_ = load_config(); c_["admin_keys"] = keys; save_config(c_)
+                            return go(k_)
+                    self.b_srv.setEnabled(True)
+                    self._log(f"✖ {msg}")
+                    if auto:
+                        self._auto_done()
+                    return
+                self.jtok, self.jpin, self.job, self.jbase, self.joff = r[0], r[1], r[2], base, 0
+                self._job_auto = auto
+                self._poll_job()
+            self._bg(fn, cb)
+        go(akey if (akey and not pin) else "")
 
     def _join_local_server(self, tok):
-        if not ts_cli():
-            QDesktopServices.openUrl(QUrl("https://tailscale.com/download"))
-            QMessageBox.information(self, "Tailscale", "Εγκατέστησε το Tailscale σε αυτό το PC και ξαναπάτα εδώ.")
-            return
-        self.b_srv.setEnabled(False)
-        self._log("🌍 Σύνδεση αυτού του PC (server) στο Tailscale…")
-        host = _re.sub(r"[^a-z0-9-]", "-", socket.gethostname().lower())[:40]
-
-        def fn():
-            k = tok if tok.startswith("tskey-auth-") else ts_authkey(tok)
-            r = _ts_run(["up", f"--authkey={k}", f"--hostname={host}", "--reset"], 90)
-            return (r.returncode if r else -1), ((r.stdout or "") + (r.stderr or "")) if r else "tailscale δεν απάντησε"
-
-        def cb(r, e):
-            self.b_srv.setEnabled(True)
-            if e:
-                self._log(f"✖ {e}"); return
-            self._log(r[1] or ("✔ Ο server μπήκε στο Tailscale" if r[0] == 0 else f"✖ κωδικός {r[0]}"))
-            _TS_URLS["t"] = 0
-            QTimer.singleShot(2500, self.login)
-        self._bg(fn, cb)
+        return self.join_pc()
 
     def _poll_job(self):
         if not self.job:
@@ -15749,12 +15894,17 @@ class TailscaleDialog(QDialog):
             self.joff, self.job = r["off"], r["job"]
             if self.job["done"]:
                 self.b_srv.setEnabled(True)
-                self._log("✔ Έτοιμο – ο server είναι στο Tailscale." if self.job["rc"] == 0 else f"✖ κωδικός {self.job['rc']}")
+                self._log("✔ Ο server είναι στο Tailscale." if self.job["rc"] == 0 else f"✖ κωδικός {self.job['rc']}")
                 self.job = None
-                QTimer.singleShot(3000, self.login)
+                if getattr(self, "_job_auto", False):
+                    self._job_auto = False
+                    self._auto_done()
+                elif self._tok() and not self._tok().startswith("tskey-auth-"):
+                    QTimer.singleShot(3000, self.login)
             else:
                 self.t_job.start(1000)
-        self._bg(lambda: _rc_call(self.jbase, f"/api/admin/job?id={jid}&off={off}", None, self.jtok), cb)
+        self._bg(lambda: _rc_call(self.jbase, f"/api/admin/job?id={jid}&off={off}", None, self.jtok,
+                                  pin=getattr(self, "jpin", "")), cb)
 
     # ── 3 ──
     def load_shares(self):
@@ -15827,12 +15977,12 @@ class TailscaleDialog(QDialog):
         QTimer.singleShot(100, self.win.phone_dialog)
 
 
-def _rc_call(base, path, body=None, token="", timeout=30):
-    """Κλήση στον απομακρυσμένο έλεγχο ενός server (/api/admin/…)."""
+def _rc_call(base, path, body=None, token="", timeout=30, pin=""):
+    """Κλήση στον απομακρυσμένο έλεγχο ενός server (/api/admin/…) – με κωδικό ελέγχου ή με το PIN ενός Admin."""
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(norm_url(base) + path, data=data, method="POST" if body is not None else "GET",
                                  headers={"Content-Type": "application/json", "X-Admin-Token": token or "",
-                                          "User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+                                          "X-PIN": pin or "", "User-Agent": f"{APP_NAME}/{APP_VERSION}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8") or "{}")
