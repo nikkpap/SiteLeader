@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.38.0"
+APP_VERSION = "1.38.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3548,7 +3548,23 @@ class ServerAdmin:
 
     def check(self, tok):
         t = self.tokens.get(tok or "")
-        return bool(t and t["until"] > time.time() and (self.enabled or t.get("local")))
+        return bool(t and t["until"] > time.time() and (self.enabled or t.get("local") or t.get("pin")))
+
+    def is_pin(self, tok):
+        return bool((self.tokens.get(tok or "") or {}).get("pin"))
+
+    def pin_login(self, ip, who=""):
+        """🔑 Σύνδεση με PIN του Admin (ή με το PIN του server όταν δεν υπάρχουν ακόμα χρήστες):
+        μόνο οι έτοιμες εντολές – οι ελεύθερες εντολές θέλουν πάντα τον κωδικό ελέγχου."""
+        tok = _secrets.token_urlsafe(24)
+        with self.lock:
+            self.fails.pop(ip, None)
+            now = time.time()
+            self.tokens = {k: v for k, v in self.tokens.items() if v["until"] > now}
+            self.tokens[tok] = {"until": now + ADMIN_TOKEN_TTL, "ip": ip, "pin": True}
+        self.audit(ip, "LOGIN-PIN", who)
+        return {"ok": True, "token": tok, "shell": False, "by_pin": True, "host": socket.gethostname(),
+                "platform": self.platform_name(), "version": APP_VERSION}
 
     def local_token(self):
         """Η ίδια η εφαρμογή του PC ελέγχει τον δικό της server: χωρίς κωδικό."""
@@ -4590,8 +4606,9 @@ class SiteServer:
 
             def _adm(self, q):
                 """→ "tok" (κωδικός ελέγχου) · "pin" (συνδεδεμένος χρήστης με ρόλο Admin) · None"""
-                if srv.admin.check(self.headers.get("X-Admin-Token") or q.get("token")):
-                    return "tok"
+                tk_ = self.headers.get("X-Admin-Token") or q.get("token")
+                if srv.admin.check(tk_):
+                    return "pin" if srv.admin.is_pin(tk_) else "tok"
                 pin = self.headers.get("X-PIN") or ""
                 if pin:
                     ip = self._ip()
@@ -4615,7 +4632,7 @@ class SiteServer:
                 if path == "/api/admin/commands":
                     tok = self.headers.get("X-Admin-Token") or q.get("token")
                     return self._send(200, {"ok": True, "commands": srv.admin.commands(),
-                                            "shell": srv.admin.shell or srv.admin.is_local(tok),
+                                            "shell": (srv.admin.shell and not srv.admin.is_pin(tok)) or srv.admin.is_local(tok),
                                             "os": "windows" if os.name == "nt" else "linux"})
                 if path == "/api/admin/job":
                     return self._send(200, srv.admin.poll(q.get("id"), q.get("off", 0)))
@@ -4627,7 +4644,17 @@ class SiteServer:
                 j = {} if path == "/api/admin/restore" else (self._json() or {})
                 who = self.headers.get("X-Device") or self._ip()
                 if path == "/api/admin/login":
-                    return self._send(200, srv.admin.login(j.get("key", ""), self._ip()))
+                    key_ = str(j.get("key", "") or "").strip()
+                    r_ = srv.admin.login(key_, self._ip())
+                    if not r_.get("ok") and key_ and "Πολλές" not in str(r_.get("msg")):
+                        u_ = srv.who_is(key_)        # 🔑 PIN του Admin · ή PIN του server χωρίς ακόμα χρήστες
+                        if u_ and ((u_.get("role") == "admin" and u_.get("name") and not u_.get("legacy")
+                                    and not u_.get("shared"))
+                                   or (u_.get("legacy") and srv.pin and not users_active(srv.store.data))):
+                            r_ = srv.admin.pin_login(self._ip(), u_.get("name") or "PIN server")
+                        elif r_.get("off"):
+                            r_["msg"] = "✖ Λάθος PIN. Γράψε το PIN του Admin (ή το PIN του server: siteleader set-pin)."
+                    return self._send(200, r_)
                 if not self._adm(q):
                     return self._send(401, {"ok": False, "auth": True, "msg": "Χρειάζεται σύνδεση (κωδικός διαχείρισης)"})
                 if path == "/api/admin/logout":
@@ -15161,7 +15188,9 @@ class RemoteControlDialog(QDialog):
         self.cb.currentIndexChanged.connect(self._target_changed)
         top.addWidget(QLabel("Server:")); top.addWidget(self.cb, 1)
         self.ed_key = QLineEdit(); self.ed_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_key.setPlaceholderText("κωδικός ελέγχου"); self.ed_key.setFixedWidth(170)
+        self.ed_key.setPlaceholderText("PIN Admin ή κωδικός ελέγχου"); self.ed_key.setFixedWidth(190)
+        self.ed_key.setToolTip("PIN του Admin (ή το PIN του server: siteleader set-pin) → έτοιμες εντολές.\n"
+                               "Κωδικός ελέγχου (siteleader set-admin) → και ελεύθερες εντολές/τερματικό.")
         self.ed_key.returnPressed.connect(self.connect_)
         top.addWidget(self.ed_key)
         self.ck_rem = QCheckBox("θυμήσου"); top.addWidget(self.ck_rem)
@@ -15251,12 +15280,18 @@ class RemoteControlDialog(QDialog):
         loc = self._is_local()
         keys = self.cfg.get("admin_keys", {})
         self.ed_key.setVisible(not loc); self.ck_rem.setVisible(not loc)
-        self.ed_key.setText(keys.get(self._url(), "")); self.ck_rem.setChecked(self._url() in keys)
+        k_ = keys.get(self._url(), "")
+        if not k_ and self.win.me_user().get("role") == "admin":
+            k_ = self.cfg.get("server_pin", "") or _SESSION["pin"]          # 🔑 συνδεδεμένος Admin: το PIN του
+        self.ed_key.setText(k_); self.ck_rem.setChecked(self._url() in keys)
         self.token = None
         self._enable(False)
+        self.sc.hide()
+        self.tb_h.setHtml("<p style='color:gray'>🔌 Πάτα «Σύνδεση» για να δεις την κατάσταση του server.</p>")
         self.lbl.setText("Ο server αυτού του υπολογιστή: σύνδεση χωρίς κωδικό." if loc else
-                         "Κωδικός ελέγχου = αυτός που όρισες στον server (PC: Ρυθμίσεις → server · "
-                         "πλακέτα: <code>siteleader set-admin ΚΩΔΙΚΟΣ</code> ή ADMIN_KEY= στο siteleader-settings.txt).")
+                         "Γράψε το <b>PIN σου (Admin)</b> – ή, σε νέα πλακέτα χωρίς χρήστες, το PIN του server "
+                         "(<code>siteleader set-pin</code>). Για ελεύθερες εντολές: κωδικός ελέγχου "
+                         "(<code>siteleader set-admin ΚΩΔΙΚΟΣ</code>).")
 
     def _auto_connect(self):
         if self._is_local() or self.ed_key.text():
@@ -15348,6 +15383,7 @@ class RemoteControlDialog(QDialog):
 
     def _connected(self, r):
         self._enable(True)
+        self.dot.setText("🟢")
         self.lbl.setText(f"✔ Συνδεδεμένο: <b>{_h(r.get('host', ''))}</b> {_h(r.get('platform', ''))}")
         self.health()
         self.load_commands()
@@ -15416,6 +15452,7 @@ class RemoteControlDialog(QDialog):
                 v_.addWidget(box)
             v_.addStretch(1)
             self.sc.setWidget(w_)
+            self.sc.show()
             sh = bool(r.get("shell"))
             self.ed_cmd.setEnabled(sh); self.b_run.setEnabled(sh); self.sp_to.setEnabled(sh)
             if not sh:
