@@ -48,7 +48,8 @@ class MainActivity : ComponentActivity() {
     private fun handleInvite(i: android.content.Intent?) {
         val u = i?.data ?: return
         if (u.scheme == "siteleader" && u.host == "connect") {
-            vm.applyInvite(u.getQueryParameter("url").orEmpty(), u.getQueryParameter("pin"), u.getQueryParameter("ts"))
+            vm.applyInvite(u.getQueryParameter("url").orEmpty(), u.getQueryParameter("pin"), u.getQueryParameter("ts"),
+                u.getQueryParameter("host"))
             i.data = null
         }
     }

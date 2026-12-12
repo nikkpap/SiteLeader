@@ -418,10 +418,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         configured = false
     }
 
-    fun applyInvite(url: String, pin: String?, ts: String? = null) {
-        if (url.isBlank()) return
-        connect(url, pin ?: "", ts?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList())
-        message = UiMsg("✔ Συνδέθηκε με $url")
+    fun applyInvite(url: String, pin: String?, ts: String? = null, host: String? = null) {
+        val tsL = ts?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
+        val u = url.ifBlank { tsL.firstOrNull() ?: return }
+        if (!host.isNullOrBlank()) prefs.serverHost = host
+        // σύνδεση· αν δεν απαντά στο WiFi, ο συγχρονισμός ψάχνει μόνος του: σάρωση WiFi → Tailscale (ανοίγει) → όνομα server
+        connect(u, pin ?: "", tsL)
+        message = UiMsg("✔ Πρόσκληση: σύνδεση με τον server…")
+    }
+
+    /** 📨 Κείμενο πρόσκλησης για συνεργάτη (από τις ρυθμίσεις του κινητού). */
+    fun inviteText(): String {
+        val all = (listOf(prefs.server) + prefs.alts).map { Api.normUrl(it) }.filter { it.isNotBlank() }.distinct()
+        val lan = all.firstOrNull { !Net.isTs(it) } ?: prefs.server
+        val ts = all.filter { Net.isTs(it) }
+        val link = Invite.link(lan, prefs.pin, ts, prefs.serverHost, project?.name ?: "")
+        return Invite.text(link, project?.name ?: "")
     }
 
     suspend fun discover(progress: (Int, Int) -> Unit): List<String> = Discovery.find(progress)

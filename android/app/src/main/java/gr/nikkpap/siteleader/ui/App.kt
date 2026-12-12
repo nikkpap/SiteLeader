@@ -135,13 +135,16 @@ fun ConnectScreen(vm: MainViewModel) {
     val tsList = remember { mutableStateListOf<String>() }
 
     var tsHelp by remember { mutableStateOf("") }      // "noapp" · "novpn" · "notfound"
+    var invHost by remember { mutableStateOf("") }
+    var invName by remember { mutableStateOf("") }
+    var clipInv by remember { mutableStateOf<gr.nikkpap.siteleader.data.Invite.Inv?>(null) }
     val Net = gr.nikkpap.siteleader.data.Net
 
     /** Ονόματα για αναζήτηση στο Tailscale: ό,τι γράφτηκε + η πλακέτα «siteleader» + γνωστά */
     fun tsCands(u: String): List<String> {
         val port = if (u.isNotBlank()) Net.portOf(u) else gr.nikkpap.siteleader.data.Api.PORT
         val names = listOf(u) + tsList + vm.prefs.alts.filter { Net.isTs(it) } +
-            listOf(vm.prefs.serverHost, "siteleader").filter { it.isNotBlank() }.map { "http://${it.lowercase()}:$port" }
+            listOf(invHost, vm.prefs.serverHost, "siteleader").filter { it.isNotBlank() }.map { "http://${it.lowercase()}:$port" }
         return names.filter { it.isNotBlank() }.distinct()
     }
 
@@ -169,10 +172,37 @@ fun ConnectScreen(vm: MainViewModel) {
             val err = vm.test(u, p)
             if (err == null) { busy = false; vm.connect(u, p, tsList); return@launch }
             if (err.contains("PIN")) { status = "✖ $err"; busy = false; return@launch }
+            // ίδιος server σε άλλη IP στο WiFi; (από το όνομά του)
+            val hn = invHost.ifBlank { vm.prefs.serverHost }
+            if (hn.isNotBlank() && gr.nikkpap.siteleader.data.Discovery.myIps().isNotEmpty()) {
+                status = "🔍 Ψάχνω τον server στο WiFi…"
+                val f = gr.nikkpap.siteleader.data.Discovery.findHost(hn, Net.portOf(u.ifBlank { "x" }))
+                if (f != null && vm.test(f, p) == null) { busy = false; vm.connect(f, p, tsList); return@launch }
+            }
             // όχι στο ίδιο WiFi → αυτόματα μέσω Tailscale (το ανοίγει μόνο του)
             if (!viaTs(u, p) && status.isBlank()) status = "✖ $err"
             busy = false
         }
+    }
+
+    fun useInvite(inv: gr.nikkpap.siteleader.data.Invite.Inv) {
+        url = inv.url.ifBlank { inv.ts.firstOrNull() ?: "" }; pin = inv.pin
+        tsList.clear(); tsList.addAll(inv.ts)
+        invHost = inv.host; invName = inv.name
+        if (inv.host.isNotBlank()) vm.prefs.serverHost = inv.host
+        clipInv = null
+        if (url.isNotBlank()) tryConnect(url, pin)
+    }
+
+    fun clipText(): String = runCatching {
+        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+        cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: ""
+    }.getOrDefault("")
+
+    // άνοιξε η εφαρμογή με πρόσκληση στο πρόχειρο → την προτείνει
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(600)
+        clipInv = gr.nikkpap.siteleader.data.Invite.parse(clipText())
     }
 
     Scaffold { pad ->
@@ -183,19 +213,31 @@ fun ConnectScreen(vm: MainViewModel) {
             Text("🏗 SiteLeader", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             Text("Πρόοδος εργασιών εργοταξίου από το κινητό.", style = MaterialTheme.typography.bodyLarge)
             GuideCard("Σύνδεση με τον server του έργου (πλακέτα ή υπολογιστής). Ο πιο εύκολος τρόπος: " +
-                "στον υπολογιστή «📱 Κινητά» → σκανάρετε το QR (δουλεύει και εκτός WiFi μέσω Tailscale).")
+                "στον υπολογιστή «📱 Κινητά» → σκανάρετε το QR, ή αντιγράψτε την πρόσκληση που σας έστειλαν " +
+                "και πατήστε «📨 Επικόλληση πρόσκλησης». Δουλεύει και εκτός WiFi (μέσω Tailscale).")
+            clipInv?.let { inv ->
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("📨 Βρέθηκε πρόσκληση" + if (inv.name.isNotBlank()) ": ${inv.name}" else "",
+                            fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+                        Text("Σύνδεση με ${inv.url.ifBlank { inv.ts.firstOrNull() ?: "" }}", color = Color(0xFF1B5E20), fontSize = 13.sp)
+                        BigButton("✔ Σύνδεση τώρα", Green, Modifier.fillMaxWidth(), enabled = !busy) { useInvite(inv) }
+                    }
+                }
+            }
+            BigButton("📨 Επικόλληση πρόσκλησης", Green, Modifier.fillMaxWidth(), enabled = !busy) {
+                val inv = gr.nikkpap.siteleader.data.Invite.parse(clipText())
+                if (inv != null) useInvite(inv)
+                else status = "✖ Δεν βρέθηκε πρόσκληση στο πρόχειρο. Άνοιξε το μήνυμα (Viber / WhatsApp / email), " +
+                    "πάτα παρατεταμένα → Αντιγραφή, και ξαναπάτα εδώ."
+            }
             BigButton("📷 Σκανάρισμα QR", Blue, Modifier.fillMaxWidth()) {
                 GmsBarcodeScanning.getClient(ctx).startScan()
                     .addOnSuccessListener { b ->
                         val raw = b.rawValue ?: ""
-                        if (raw.startsWith("siteleader://")) {
-                            val uri = android.net.Uri.parse(raw)
-                            url = uri.getQueryParameter("url") ?: ""
-                            pin = uri.getQueryParameter("pin") ?: ""
-                            tsList.clear()
-                            tsList.addAll((uri.getQueryParameter("ts") ?: "").split(',').map { it.trim() }.filter { it.isNotBlank() })
-                        } else url = raw
-                        if (url.isNotBlank()) tryConnect(url, pin)
+                        val inv = gr.nikkpap.siteleader.data.Invite.parse(raw)
+                        if (inv != null) useInvite(inv)
+                        else { url = raw; if (url.isNotBlank()) tryConnect(url, pin) }
                     }
                     .addOnFailureListener { status = "✖ Το σκανάρισμα δεν ολοκληρώθηκε" }
             }
@@ -1089,6 +1131,20 @@ fun SettingsScreen(vm: MainViewModel) {
                 Text(when { vm.pinError -> "🔒 Λάθος PIN"; vm.online == true -> "🟢 Συνδεδεμένο"; else -> "📴 Εκτός σύνδεσης" })
                 if (vm.pending > 0) Text("⏳ ${vm.pending} ενέργειες περιμένουν σύνδεση (στέλνονται μόνες τους)")
                 OutlinedButton(onClick = { confirm = true }) { Text("🔄 Αλλαγή server") }
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val ctx = LocalContext.current
+                Text("📨 Πρόσκληση συνεργάτη", fontWeight = FontWeight.Bold)
+                Text("Στείλε με Viber / WhatsApp / email: εφαρμογή + αυτόματη σύνδεση (WiFi, αλλιώς Tailscale).",
+                    fontSize = 13.sp, color = Grey)
+                Button(onClick = {
+                    val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_SUBJECT, "Πρόσκληση SiteLeader")
+                        .putExtra(android.content.Intent.EXTRA_TEXT, vm.inviteText())
+                    runCatching { ctx.startActivity(android.content.Intent.createChooser(i, "📨 Αποστολή πρόσκλησης")) }
+                }) { Text("📨 Αποστολή πρόσκλησης") }
             }
         }
         Card(Modifier.fillMaxWidth()) {

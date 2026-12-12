@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.25.2"
+APP_VERSION = "1.26.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -14255,23 +14255,49 @@ class RemoteControlDialog(QDialog):
         super().done(r)
 
 
-class PhoneDialog(QDialog):
-    """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής."""
+def invite_link(url, pin, ts_urls=(), host="", name=""):
+    q = {"url": url, "pin": pin or ""}
+    if ts_urls:
+        q["ts"] = ",".join(ts_urls[:3])
+    if host:
+        q["host"] = host
+    if name:
+        q["name"] = name[:60]
+    return "siteleader://connect?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote)
 
-    def __init__(self, parent, urls, pin):
+
+def invite_text(link, apk, ts_share="", name=""):
+    t = [f"🏗 Πρόσκληση στο SiteLeader" + (f" – {name}" if name else ""), "",
+         "1️⃣ Κατέβασε την εφαρμογή Android:", apk, ""]
+    if ts_share:
+        t += ["2️⃣ Για σύνδεση από παντού (εκτός WiFi εργοταξίου): κατέβασε το Tailscale και άνοιξε αυτό το link:",
+              ts_share, "", "3️⃣ Αντέγραψε ΟΛΟ αυτό το μήνυμα και άνοιξε το SiteLeader → «📨 Επικόλληση πρόσκλησης». Συνδέεται μόνο του:"]
+    else:
+        t += ["2️⃣ Αντέγραψε ΟΛΟ αυτό το μήνυμα και άνοιξε το SiteLeader → «📨 Επικόλληση πρόσκλησης». Συνδέεται μόνο του:"]
+    t += ["   πρώτα ψάχνει στο WiFi, αλλιώς ανοίγει μόνο του το Tailscale και ψάχνει εκεί.", "", link]
+    return "\n".join(t)
+
+
+class PhoneDialog(QDialog):
+    """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής + 📨 πρόσκληση (Viber / WhatsApp / email)."""
+
+    def __init__(self, parent, urls, pin, host=""):
         super().__init__(parent)
-        self.setWindowTitle("📱 Σύνδεση κινητού")
+        self.setWindowTitle("📱 Σύνδεση κινητού · 📨 Πρόσκληση")
+        self.setMinimumWidth(760)
+        self.cfg = getattr(parent, "cfg", {})
         lay = QVBoxLayout(self)
         lay.addWidget(WrapLabel("<h2>📱 Σύνδεση κινητού</h2>"
-                                "<b>1.</b> Κατεβάστε την εφαρμογή (QR αριστερά) · <b>2.</b> Στην εφαρμογή «📷 Σκανάρισμα QR» "
-                                "→ σκανάρετε το QR δεξιά. Τέλος."))
+                                "<b>Εδώ δίπλα σου:</b> 1. Κατέβασε την εφαρμογή (QR αριστερά) · 2. Στην εφαρμογή «📷 Σκανάρισμα QR» "
+                                "→ σκανάρισε το QR δεξιά. <b>Από μακριά:</b> στείλε <b>📨 Πρόσκληση</b> (κάτω)."))
         h = QHBoxLayout()
-        apk = f"https://github.com/{GITHUB_REPO}/releases/latest"
+        self.apk = f"https://github.com/{GITHUB_REPO}/releases/latest"
         url = next((u for u in urls if not is_ts_url(u)), urls[0] if urls else "")
         tsu = [u for u in urls if is_ts_url(u)]
-        link = f"siteleader://connect?url={urllib.parse.quote(url)}&pin={urllib.parse.quote(pin or '')}" + \
-            (f"&ts={urllib.parse.quote(','.join(tsu[:2]))}" if tsu else "")
-        for title, txt in (("1. Εφαρμογή Android", apk), ("2. Σύνδεση με τον server", link)):
+        pr = getattr(parent, "project", None) or {}
+        self.pname = pr.get("name", "") if not pr.get("_placeholder") else ""
+        self.link = invite_link(url, pin, tsu, host, self.pname)
+        for title, txt in (("1. Εφαρμογή Android", self.apk), ("2. Σύνδεση με τον server", self.link)):
             v = QVBoxLayout()
             v.addWidget(QLabel(f"<b>{title}</b>"))
             q = QLabel()
@@ -14286,13 +14312,78 @@ class PhoneDialog(QDialog):
         lay.addLayout(h)
         tb = QTextBrowser()
         tb.setOpenExternalLinks(True)
-        tb.setMaximumHeight(130)
+        tb.setMaximumHeight(110)
         tb.setHtml("<b>Διευθύνσεις:</b><br>" + "<br>".join(urls or ["—"]) + (f"<br><b>PIN:</b> {pin}" if pin else "")
-                   + f"<br><a href='{apk}'>{apk}</a>")
+                   + (f"<br><b>Όνομα server:</b> {host}" if host else "")
+                   + f"<br><a href='{self.apk}'>{self.apk}</a>")
         lay.addWidget(tb)
+
+        # ── 📨 πρόσκληση ──
+        box = QFrame(); box.setFrameShape(QFrame.Shape.StyledPanel)
+        bl = QVBoxLayout(box)
+        bl.addWidget(QLabel("<h3 style='margin:0'>📨 Πρόσκληση σε συνεργάτη (Viber · WhatsApp · email)</h3>"))
+        bl.addWidget(WrapLabel(
+            "Ο άλλος παίρνει ένα μήνυμα με: την εφαρμογή, (προαιρετικά) πρόσβαση στο Tailscale και τον κωδικό σύνδεσης. "
+            "Στην εφαρμογή πατά «📨 Επικόλληση πρόσκλησης» → <b>πρώτα ψάχνει στο WiFi, μετά ανοίγει το Tailscale "
+            "και ψάχνει εκεί</b> – μόνο του."))
+        f_ = QFormLayout()
+        self.ed_ts = QLineEdit(self.cfg.get("ts_share", ""))
+        self.ed_ts.setPlaceholderText("προαιρετικό: link πρόσβασης Tailscale (https://login.tailscale.com/…)")
+        self.ed_ts.textChanged.connect(self._upd)
+        hb = QHBoxLayout(); hb.addWidget(self.ed_ts, 1)
+        b_where = QPushButton("❓ Πού το βρίσκω;")
+        b_where.clicked.connect(self._ts_help)
+        hb.addWidget(b_where)
+        f_.addRow("🌍 Tailscale:", hb)
+        bl.addLayout(f_)
+        self.txt = QPlainTextEdit(); self.txt.setMaximumHeight(150)
+        bl.addWidget(self.txt)
+        hr = QHBoxLayout()
+        for t_, fn in (("📋 Αντιγραφή", self._copy), ("💬 Viber", lambda: self._open("viber://forward?text=")),
+                       ("🟢 WhatsApp", lambda: self._open("https://wa.me/?text=")),
+                       ("📧 Email", lambda: self._open("mailto:?subject=" + urllib.parse.quote("Πρόσκληση SiteLeader") + "&body="))):
+            b = QPushButton(t_); b.clicked.connect(fn); hr.addWidget(b)
+        bl.addLayout(hr)
+        lay.addWidget(box)
+        self._upd()
         b = QPushButton("Κλείσιμο")
         b.clicked.connect(self.accept)
         lay.addWidget(b)
+
+    def _upd(self):
+        self.txt.setPlainText(invite_text(self.link, self.apk, self.ed_ts.text().strip(), self.pname))
+
+    def _save_ts(self):
+        v = self.ed_ts.text().strip()
+        if self.cfg is not None and v != self.cfg.get("ts_share", ""):
+            self.cfg["ts_share"] = v
+            c_ = load_config(); c_["ts_share"] = v; save_config(c_)
+
+    def _copy(self):
+        self._save_ts()
+        QApplication.clipboard().setText(self.txt.toPlainText())
+        QMessageBox.information(self, "📨 Πρόσκληση", "Αντιγράφηκε. Επικόλλησέ τη σε Viber / WhatsApp / SMS / email.")
+
+    def _open(self, prefix):
+        self._save_ts()
+        QApplication.clipboard().setText(self.txt.toPlainText())
+        QDesktopServices.openUrl(QUrl(prefix + urllib.parse.quote(self.txt.toPlainText())))
+
+    def _ts_help(self):
+        QMessageBox.information(self, "🌍 Πρόσβαση Tailscale για άλλους", (
+            "Για να μπει κάποιος από μακριά, πρέπει να έχει πρόσβαση στον server μέσα στο Tailscale.\n\n"
+            "Εύκολος τρόπος (μόνο ο server, τίποτα άλλο δικό σου):\n"
+            "1. Άνοιξε login.tailscale.com → Machines\n"
+            "2. Στον server (πλακέτα ή υπολογιστή) → ⋯ → «Share…»\n"
+            "3. «Copy share link» και βάλ' το εδώ.\n\n"
+            "Ο άλλος: εγκαθιστά Tailscale, κάνει λογαριασμό (Google κ.λπ.), ανοίγει το link → αποδοχή. "
+            "Μετά η εφαρμογή SiteLeader ανοίγει/κλείνει μόνη της το Tailscale όταν χρειάζεται.\n\n"
+            "(Εναλλακτικά: Users → «Invite users» για να μπει σε όλο το δίκτυό σου.)"))
+        QDesktopServices.openUrl(QUrl("https://login.tailscale.com/admin/machines"))
+
+    def done(self, r):
+        self._save_ts()
+        super().done(r)
 
 
 HELP_HTML = f"""
@@ -19567,7 +19658,8 @@ class MainWindow(QMainWindow):
                                    "• αυτός ο υπολογιστής (όσο είναι ανοιχτός).\n\nΆνοιγμα ρυθμίσεων τώρα;"):
                 self.settings()
             return
-        PhoneDialog(self, urls, pin).exec()
+        host = socket.gethostname() if mode == "host" else self.cfg.get("server_host", "")
+        PhoneDialog(self, urls, pin, host).exec()
 
     def closeEvent(self, ev):
         try:
