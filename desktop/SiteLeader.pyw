@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.36.0"
+APP_VERSION = "1.37.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -418,12 +418,32 @@ def _cfg_disk():
         return {}
 
 
+_SESSION = {"pin": ""}          # 🔑 PIN εισόδου: μόνο στη μνήμη – δεν γράφεται στο δίσκο
+
+
 def load_config():
     cfg = CfgDict({"data_dir": local_dir(), "readonly": False, "user": getpass.getuser()})
     cfg.update(_cfg_disk())
     if not cfg.get("data_dir") or not os.path.isdir(cfg["data_dir"]):
         cfg["data_dir"] = local_dir()
     cfg._orig = copy.deepcopy(dict(cfg))
+    if cfg.get("login_pin") or (cfg.get("login_remember") and cfg.get("server_pin") and not cfg.get("pin_is_login")):
+        # παλιά έκδοση: το PIN ήταν γραμμένο απλό → φεύγει, μένει μόνο αποτύπωμα για έλεγχο χωρίς δίκτυο
+        old = str(cfg.get("login_pin") or cfg.get("server_pin") or "")
+        if cfg.get("login_remember") and old:
+            try:
+                cfg["login_h"] = dict(pin_hash(old), id=cfg["login_remember"])
+            except Exception:
+                pass
+        cfg.pop("login_pin", None)
+        cfg["pin_is_login"] = True
+        try:
+            save_config(cfg)
+        except Exception:
+            pass
+    if cfg.get("pin_is_login"):
+        dict.__setitem__(cfg, "server_pin", _SESSION["pin"])
+        cfg._orig["server_pin"] = _SESSION["pin"]
     return cfg
 
 
@@ -442,6 +462,10 @@ def save_config(cfg):
             if k not in cfg or orig.get(k, object()) == cfg.get(k):
                 dict.__setitem__(cfg, k, v)
         cfg._orig = copy.deepcopy(dict(cfg))
+    out = dict(out)
+    out.pop("login_pin", None)
+    if out.get("pin_is_login") or cfg.get("pin_is_login"):
+        out.pop("server_pin", None)                # 🔐 το PIN εισόδου δεν γράφεται ποτέ στο δίσκο
     tmp = CONFIG_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
@@ -2820,8 +2844,54 @@ def ts_state():
 
 
 def ts_up():
-    r = _ts_run(["up"], 40)
-    return bool(r) and r.returncode == 0
+    """tailscale up· αν χρειάζεται σύνδεση λογαριασμού, ανοίγει μόνο του ο browser με το link."""
+    cli = ts_cli()
+    if not cli:
+        return False
+    kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+    try:
+        import re as re_
+        import webbrowser
+        p_ = subprocess.Popen([cli, "up", "--timeout=240s"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace", **kw)
+        for ln in p_.stdout:
+            m = re_.search(r"https://login\.tailscale\.com/\S+", ln)
+            if m:
+                webbrowser.open(m.group(0))
+        return p_.wait(timeout=260) == 0
+    except Exception:
+        return False
+
+
+def server_kind():
+    """Τι μηχάνημα τρέχει τον server → (kind, περιγραφή)."""
+    if sys.platform.startswith("linux"):
+        model = ""
+        try:
+            with open("/proc/device-tree/model", encoding="utf-8", errors="ignore") as f:
+                model = f.read().strip("\x00 \n")
+        except Exception:
+            pass
+        if os.path.isfile("/usr/local/bin/siteleader") or model:
+            return "board", model or "Linux πλακέτα"
+        return "linux", "Linux PC"
+    if sys.platform == "win32":
+        return "windows", "Windows PC"
+    if sys.platform == "darwin":
+        return "mac", "Mac"
+    return "other", sys.platform
+
+
+def kind_label(j):
+    """Ετικέτα τύπου server από το /api/status."""
+    k, m = (j or {}).get("kind"), (j or {}).get("model") or ""
+    if k == "board":
+        return f"🍓 {m or 'πλακέτα'} – πλακέτα, πάντα ανοιχτή"
+    if k == "linux":
+        return "🐧 Linux PC – server"
+    if k in ("windows", "mac"):
+        return f"🖥 {m or k} (tray) – πρέπει να μένει ανοιχτό"
+    return "server"
 
 
 def ts_down():
@@ -4455,7 +4525,7 @@ class SiteServer:
         return {"app": APP_NAME, "version": APP_VERSION, "rev": self.rev, "host": socket.gethostname(),
                 "pin": bool(self.pin) or bool(users_active(d)), "projects": len(d.get("projects", [])), "urls": urls,
                 "users": bool(users_active(d)),
-                "admin": self.admin.enabled,
+                "admin": self.admin.enabled, "kind": server_kind()[0], "model": server_kind()[1],
                 "uptime": int(time.time() - self.started), "time": dt.datetime.now().isoformat(timespec="seconds")}
 
     # ── HTTP ──
@@ -9877,8 +9947,10 @@ class SettingsDialog(QDialog):
         v0 = QVBoxLayout(g0)
         from PyQt6.QtWidgets import QRadioButton, QButtonGroup
         self.r_off = QRadioButton("📴 Χωρίς server – μόνο αυτός ο υπολογιστής")
-        self.r_cli = QRadioButton("🔗 Σύνδεση σε server (πλακέτα Raspberry Pi / Luckfox, ή άλλος υπολογιστής) – προτείνεται")
-        self.r_host = QRadioButton("🖥 Αυτός ο υπολογιστής είναι ο server (τα κινητά συνδέονται όσο είναι ανοιχτός)")
+        self.r_cli = QRadioButton("🍓 Server σε πλακέτα / Linux (Raspberry Pi · Luckfox · Linux PC) ή σε άλλο PC "
+                                  "→ αυτός ο υπολογιστής = διαχείριση & καταγραφή  (προτείνεται)")
+        self.r_host = QRadioButton("🖥 Server σε ΑΥΤΟ το Windows PC → μένει στο tray, πρέπει να είναι πάντα ανοιχτό "
+                                   "(τα κινητά συνδέονται μόνο όσο είναι ανοιχτό)")
         grp = QButtonGroup(self)
         for r in (self.r_off, self.r_cli, self.r_host):
             grp.addButton(r)
@@ -9898,6 +9970,13 @@ class SettingsDialog(QDialog):
         self.ed_pin = QLineEdit(cfg.get("server_pin", ""))
         self.ed_pin.setPlaceholderText("αν ο server έχει PIN")
         fc.addRow("PIN:", self.ed_pin)
+        self.lbl_kind = QLabel(); self.lbl_kind.setStyleSheet("font-weight:bold")
+        fc.addRow("Τύπος server:", self.lbl_kind)
+        if cfg.get("pin_is_login"):                 # το PIN έρχεται από την είσοδο χρήστη
+            try:
+                fc.setRowVisible(self.ed_pin, False)
+            except Exception:
+                self.ed_pin.setEnabled(False)
         self.lbl_test = QLabel()
         fc.addRow("", self.lbl_test)
         self.ck_ts = QCheckBox("🌍 Tailscale αυτόματα: αν ο server δεν βρίσκεται στο τοπικό δίκτυο, άνοιγμα Tailscale και σύνδεση από παντού")
@@ -9972,6 +10051,14 @@ class SettingsDialog(QDialog):
         lay.addWidget(g2)
         bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
         self._vis()
+        win = parent
+        if win is not None and hasattr(win, "can") and not win.can("server"):
+            # 🔒 server / φάκελος / μόνο ανάγνωση: μόνο ο Admin
+            g0.hide(); g.hide(); self.chk_ro.hide()
+            lay.insertWidget(0, WrapLabel("🔒 <b>Server, φάκελος δεδομένων και δικαιώματα</b> ρυθμίζονται μόνο από τον "
+                                          f"<b>Admin</b>. Είσαι: {_h(role_label(win.me_user().get('role')))}"))
+        elif cfg.get("sync_mode") == "client" and cfg.get("server_url"):
+            QTimer.singleShot(200, lambda: self._test(quiet=True))     # 🔎 αναγνώριση τύπου server
 
     def _vis(self, *_):
         self.box_cli.setVisible(self.r_cli.isChecked())
@@ -9987,22 +10074,29 @@ class SettingsDialog(QDialog):
                 return
             url, j = r[0]
             self.ed_url.setText(url)
+            self.lbl_kind.setText(kind_label(j))
             self.lbl_test.setText(f"✔ Βρέθηκε: {j.get('host')} (v{j.get('version')})" +
                                   ("  ·  🔒 θέλει PIN" if j.get("pin") else "") +
                                   (f"  ·  και άλλοι {len(r) - 1}" if len(r) > 1 else ""))
         self._bg = run_bg(self, discover_servers, done)
 
-    def _test(self):
+    def _test(self, quiet=False):
         url, pin = norm_url(self.ed_url.text()), self.ed_pin.text().strip()
         self.lbl_test.setText("… δοκιμή")
 
         def work():
             st = json.loads(http_call(url + "/api/status", timeout=6).decode("utf-8"))
-            http_call(url + "/api/view", pin=pin, timeout=6)
+            self._st = st
+            if not quiet:
+                http_call(url + "/api/view", pin=pin, timeout=6)
             return st
 
         def done(st, e):
-            if e:
+            st_ = getattr(self, "_st", None)
+            self.lbl_kind.setText(kind_label(st_) if st_ else "—")
+            if e and quiet:
+                self.lbl_test.setText(f"✖ Ο server δεν απαντά τώρα ({url})")
+            elif e:
                 self.lbl_test.setText("✖ Λάθος PIN" if getattr(e, "code", 0) == 401 else f"✖ Δεν απαντά: {e}")
             else:
                 self.lbl_test.setText(f"✔ OK: {st.get('host')} · v{st.get('version')} · {st.get('projects')} έργα")
@@ -15482,7 +15576,10 @@ class TailscaleDialog(QDialog):
         self._logsig = self._ls.sig
         self._logsig.connect(self._log)
         self._after_pc = None
-        self.b_auto = QPushButton("⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε αυτό το PC και τον server στο Tailscale")
+        mode_ = self.cfg.get("sync_mode")
+        self.b_auto = QPushButton("⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε τον server (πλακέτα / Linux) στο Tailscale" if mode_ == "client"
+                                  else "⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε αυτό το PC (server) στο Tailscale" if mode_ == "host"
+                                  else "⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε αυτό το PC στο Tailscale")
         self.b_auto.setMinimumHeight(46)
         self.b_auto.setStyleSheet("font-size:15px;font-weight:bold;background:#1e8449;color:white;border-radius:8px")
         self.b_auto.setToolTip("Εγκαθιστά το Tailscale αν λείπει και συνδέει PC + server.\n"
@@ -15523,6 +15620,10 @@ class TailscaleDialog(QDialog):
         self.lbl_pc = QLabel()
         r.addWidget(self.lbl_pc, 1)
         self.b_pc = QPushButton("➕ Αυτό το PC στο Tailscale")
+        if self.cfg.get("sync_mode") == "client":
+            self.b_pc.setText("➕ Αυτό το PC (για χρήση εκτός δικτύου)")
+            self.b_pc.setToolTip("Δεν χρειάζεται στο ίδιο δίκτυο με τον server.\nΕκτός δικτύου η εφαρμογή ανοίγει μόνη της "
+                                 "το Tailscale (και την πρώτη φορά ανοίγει τον browser για σύνδεση).")
         self.b_pc.clicked.connect(self.join_pc)
         r.addWidget(self.b_pc)
         g2.addLayout(r)
@@ -15711,8 +15812,13 @@ class TailscaleDialog(QDialog):
         """⚡ PC + server στο Tailscale με ένα κλικ: εγκατάσταση αν λείπει, σύνδεση (με κλειδί ή browser), χωρίς ερωτήσεις."""
         self.b_auto.setEnabled(False)
         self.out.show()
-        self._log("⚡ Ξεκινάω: 1) αυτό το PC  2) ο server …")
-        self._after_pc = self._auto_server
+        if self.cfg.get("sync_mode") == "client":
+            # 🍓 ο server είναι η πλακέτα: μπαίνει ΜΟΝΟ αυτή στο Tailscale. Αυτό το PC (client) ανοίγει
+            # μόνο του το Tailscale όταν είσαι εκτός δικτύου (και ζητά σύνδεση μία φορά, με browser).
+            self._log("⚡ Server (πλακέτα / Linux) → Tailscale …")
+            return self._auto_server()
+        self._log("⚡ Αυτό το PC → Tailscale …")
+        self._after_pc = None
         self.join_pc(auto=True)
 
     def _auto_server(self):
@@ -16018,7 +16124,7 @@ class LoginDialog(QDialog):
         self.ed.returnPressed.connect(self.try_login)
         f.addRow("PIN:", self.ed)
         lay.addLayout(f)
-        self.ck = QCheckBox("Να με θυμάται σε αυτό το PC (χωρίς PIN την επόμενη φορά)")
+        self.ck = QCheckBox("Να θυμάται το όνομά μου σε αυτό το PC (το PIN το ζητά πάντα)")
         self.ck.setChecked(bool(win.cfg.get("login_remember")))
         lay.addWidget(self.ck)
         self.msg = QLabel(); self.msg.setStyleSheet("color:#c0392b"); self.msg.setWordWrap(True)
@@ -16246,7 +16352,7 @@ class UsersDialog(QDialog):
         sc["shared_role"] = self.cb_shared.currentData()
         self.win.store.data.pop("shared_role", None)
         if mine:
-            mp = self.plain.get(mine["id"]) or self.win.cfg.get("login_pin") or self.win.cfg.get("server_pin", "")
+            mp = self.plain.get(mine["id"]) or _SESSION["pin"] or self.win.cfg.get("server_pin", "")
             self.win._set_login(mine, str(mp), True)
         self.win._save()
         self.win.refresh_role()
@@ -18479,6 +18585,7 @@ class MainWindow(QMainWindow):
         self.login_user = None
         self.do_login(startup=True)          # 🔑 με χρήστες: όνομα + PIN → σωστά μενού
         self.apply_role_ui()
+        QTimer.singleShot(1500, self._auto_detect)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(20000)
@@ -22283,6 +22390,27 @@ class MainWindow(QMainWindow):
         self._bg_dl = run_bg(self, work, done)
 
     # ── Συγχρονισμός / server ──
+    def _auto_detect(self):
+        """🔎 Πρώτη εκκίνηση (δεν έχει ρυθμιστεί server): βρίσκει μόνη της τον server στο δίκτυο και συνδέεται."""
+        if "sync_mode" in _cfg_disk() or self.readonly:
+            return
+
+        def done(r, e):
+            if e or not r:
+                return
+            url, j = r[0]
+            upd = {"sync_mode": "client", "server_url": url}
+            c_ = load_config(); c_.update(upd); save_config(c_)
+            self._sync_teardown()
+            self.cfg.update(upd)
+            self._sync_setup()
+            QMessageBox.information(self, "🔎 Βρέθηκε server",
+                                    f"Βρέθηκε αυτόματα server στο δίκτυο:\n\n{kind_label(j)}\n{j.get('host')} · {url}\n\n"
+                                    "Αυτός ο υπολογιστής συνδέθηκε ως διαχείριση & καταγραφή.\n"
+                                    "Αλλαγή: Αρχείο → Ρυθμίσεις (μόνο Admin).")
+            self.sync_now()
+        self._bg_detect = run_bg(self, discover_servers, done)
+
     def _sync_setup(self):
         self.sync_busy = False
         self.host = None
@@ -22607,14 +22735,17 @@ class MainWindow(QMainWindow):
             except urllib.error.HTTPError:
                 return False, "✖ Λάθος PIN"
             except Exception:
-                if pin == self.cfg.get("server_pin") and self.cfg.get("login_remember") == u.get("id"):
+                lh = self.cfg.get("login_h") or {}
+                if lh.get("id") == u.get("id") and pin_ok({"pin_h": lh}, pin):
                     return True, ""
                 return False, "✖ Ο server δεν απαντά για έλεγχο PIN – δοκίμασε όταν συνδεθείς"
         return False, "✖ Λάθος PIN"
 
     def _set_login(self, u, pin, remember):
         self.login_user = {"id": u.get("id"), "name": u.get("name"), "role": u.get("role")}
-        upd = {"login_remember": u.get("id") if remember else "", "login_pin": pin if remember else ""}
+        upd = {"login_remember": u.get("id") if remember else "", "pin_is_login": True,
+               "login_h": dict(pin_hash(pin), id=u.get("id"))}       # αποτύπωμα για έλεγχο χωρίς δίκτυο
+        _SESSION["pin"] = str(pin)
         if self.cfg.get("sync_mode") == "client":
             upd["server_pin"] = pin
         self.cfg.update(upd)
@@ -22629,12 +22760,6 @@ class MainWindow(QMainWindow):
             self.login_user = None
             return True
         rid = self.cfg.get("login_remember")
-        if startup and rid:
-            u = next((x for x in users if x.get("id") == rid), None)
-            pin = self.cfg.get("login_pin") or ""
-            if u and pin and (not has_pin(u) or pin_ok(u, pin)):
-                self._set_login(u, pin, True)
-                return True
         d = LoginDialog(self, users, rid or (getattr(self, "login_user", None) or {}).get("id"), startup)
         if d.exec() and d.user:
             self._set_login(d.user, d.pin, d.ck.isChecked())
