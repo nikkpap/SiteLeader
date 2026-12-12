@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.38.1"
+APP_VERSION = "1.38.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2861,6 +2861,13 @@ def ts_up():
         return p_.wait(timeout=260) == 0
     except Exception:
         return False
+
+
+def _vtuple(v):
+    try:
+        return tuple(int(x) for x in str(v).strip().lstrip("v").split(".")[:3])
+    except Exception:
+        return (0,)
 
 
 def server_kind():
@@ -15347,7 +15354,13 @@ class RemoteControlDialog(QDialog):
 
         def fn():
             try:
-                return self._call("/api/admin/login", {"key": key}, url=url, timeout=8)
+                r0 = self._call("/api/admin/login", {"key": key}, url=url, timeout=8)
+                if not r0.get("ok"):
+                    try:
+                        r0["_srv_ver"] = (server_info(url, 4) or {}).get("version", "")
+                    except Exception:
+                        pass
+                return r0
             except Exception:
                 # δεν απαντά εδώ → ψάχνει μόνο του: τοπικό δίκτυο → Tailscale (το ανοίγει) → όλες οι συσκευές Tailscale
                 found, started, _inf = find_server(cands, allow_ts, want)
@@ -15366,6 +15379,12 @@ class RemoteControlDialog(QDialog):
                 self.cb.setEditText(r["_url"])
             if e or not r or not r.get("ok"):
                 self.dot.setText("🔴")
+                sv = (r or {}).get("_srv_ver", "")
+                if sv and _vtuple(sv) < (1, 38, 1):
+                    self.lbl.setText(f"⬆ Ο server έχει <b>παλιά έκδοση v{_h(sv)}</b> (εδώ v{APP_VERSION}) – δεν δέχεται ακόμα PIN. "
+                                     "Ενημέρωσέ τον μία φορά: στο Pi (PuTTY) γράψε <code>siteleader update</code> "
+                                     "(ή περίμενε – ενημερώνεται μόνος του κάθε 6 ώρες).")
+                    return
                 self.lbl.setText("✖ " + (str(r.get("msg")) if r else f"Ο server δεν απαντά ({e})"))
                 return
             self.token = r["token"]
