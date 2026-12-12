@@ -113,6 +113,7 @@ sealed class Scr {
     data class Pick(val start: Boolean) : Scr()
     data object Settings : Scr()
     data object HsS : Scr()
+    data object PlanS : Scr()
     data class HsItemS(val id: String) : Scr()
 }
 
@@ -331,6 +332,7 @@ fun Main(vm: MainViewModel) {
         pick = { s -> diary("πρόοδο εργασιών") { go(Scr.Pick(s)) } },
         stop = { diary("ημέρες διακοπής") { stopDlg = true } },
         hs = { go(Scr.HsS) },
+        plan = { go(Scr.PlanS) },
     )
 
     Scaffold(
@@ -361,6 +363,7 @@ fun Main(vm: MainViewModel) {
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
                 Scr.Settings -> SettingsScreen(vm)
+                Scr.PlanS -> if (p != null) PlanScreen(vm, p) { uid -> go(Scr.UnitS(uid)) } else Empty("Χωρίς έργο")
                 Scr.HsS -> if (p != null) HsScreen(p, offline = { vm.cacheHsFiles() }) { go(Scr.HsItemS(it.id)) } else Empty("Χωρίς έργο")
                 is Scr.HsItemS -> p?.hs?.firstOrNull { it.id == top.id }?.let { HsItemScreen(vm, p, it) } ?: Empty("Δεν βρέθηκε")
             }
@@ -376,7 +379,7 @@ fun Main(vm: MainViewModel) {
 data class Actions(
     val next: (UnitV) -> Unit, val start: (TaskV) -> Unit, val finish: (TaskV) -> Unit,
     val openUnit: (UnitV) -> Unit, val openTask: (TaskV) -> Unit, val log: (TaskV?) -> Unit,
-    val pick: (Boolean) -> Unit, val stop: () -> Unit, val hs: () -> Unit = {},
+    val pick: (Boolean) -> Unit, val stop: () -> Unit, val hs: () -> Unit = {}, val plan: () -> Unit = {},
 )
 
 @Composable
@@ -390,6 +393,7 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         is Scr.Pick -> if (top.start) "▶ Τι ξεκινάει;" else "✔ Τι τελείωσε;"
         Scr.Settings -> "⚙ Ρυθμίσεις"
         Scr.HsS -> "🦺 H&S"
+        Scr.PlanS -> "🗺 Κάτοψη προόδου"
         is Scr.HsItemS -> "🦺 " + (vm.project?.hs?.firstOrNull { it.id == top.id }?.name ?: "")
         Scr.Home -> vm.project?.name ?: "SiteLeader"
     }
@@ -512,6 +516,9 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
                     BigButton("⛔ Δεν δουλέψαμε", Red, Modifier.weight(1f)) { a.stop() }
                 }
             }
+        }
+        if (p.plan != null) item(span = full) {
+            BigButton("🗺 Κάτοψη προόδου", Blue, Modifier.fillMaxWidth()) { a.plan() }
         }
         if (p.units.isNotEmpty()) item(span = full) {
             Text("🧱 Θεμέλια — πάτα για λεπτομέρειες", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))

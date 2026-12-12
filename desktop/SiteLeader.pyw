@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.31.0"
+APP_VERSION = "1.32.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2611,6 +2611,18 @@ def _view_extra(p, recent):
         out["hs"] = hs_view(p)
     except Exception as ex:
         print("hs view:", ex)
+    try:
+        pl = p.get("plan") or {}
+        if pl.get("image") and pl.get("pins"):
+            summ = {x["unit"]["id"]: x for x in Calc(p).units_summary()}
+            out["plan"] = {"image": pl["image"], "w": pl.get("w", 0), "h": pl.get("h", 0), "size": pl.get("size", 28),
+                           "pins": [{"unit": q["unit"], "x": q["x"], "y": q["y"], "name": summ[q["unit"]]["unit"]["name"],
+                                     "pct": round(summ[q["unit"]]["pct"], 1),
+                                     "started": summ[q["unit"]]["done"] > 0 or summ[q["unit"]]["progress"] > 0
+                                     or summ[q["unit"]]["pct"] > 0}
+                                    for q in pl["pins"] if q.get("unit") in summ]}
+    except Exception as ex:
+        print("plan view:", ex)
     return out
 
 
@@ -15989,6 +16001,323 @@ class BackupDialog(QDialog):
         self.lbl.setText(f"✔ Επαναφορά: {cnt} αρχεία. Αντίγραφο της προηγούμενης κατάστασης: {os.path.basename(safety)}")
 
 
+from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene
+from PyQt6.QtGui import QPainter, QPen, QImage
+from PyQt6.QtCore import QRectF
+
+
+def plan_color(pct, started=True):
+    """Χρώμα προόδου: γκρι (δεν ξεκίνησε) → κόκκινο → πορτοκαλί → πράσινο."""
+    if not started:
+        return QColor("#9aa5b1")
+    pct = max(0.0, min(100.0, pct))
+    if pct >= 100:
+        return QColor("#1e8449")
+    if pct < 50:
+        t_ = pct / 50.0
+        return QColor(int(231 + (243 - 231) * t_), int(76 + (156 - 76) * t_), int(60 + (18 - 60) * t_))
+    t_ = (pct - 50) / 50.0
+    return QColor(int(243 + (39 - 243) * t_), int(156 + (174 - 156) * t_), int(18 + (96 - 18) * t_))
+
+
+class _PlanView(QGraphicsView):
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setBackgroundBrush(QColor("#eef1f5"))
+
+    def wheelEvent(self, e):
+        f = 1.18 if e.angleDelta().y() > 0 else 1 / 1.18
+        self.scale(f, f)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            pos = self.mapToScene(e.position().toPoint())
+            if self.panel.click(pos, e):
+                return
+        super().mousePressEvent(e)
+
+
+class PlanPanel(QWidget):
+    """🗺 Κάτοψη προόδου: εικόνα/PDF του έργου με ένα σημείο ανά θεμέλιο/ζώνη, χρωματισμένο με την πρόοδο."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.placing = None          # unit id προς τοποθέτηση
+        self.items = {}
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+
+        def btn(t_, f_, tip=""):
+            b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); h.addWidget(b); return b
+        btn("📂 Κάτοψη (εικόνα / PDF)…", self.load_plan, "Σχέδιο του έργου: PNG/JPG ή PDF (1η σελίδα)")
+        h.addWidget(QLabel("Σημείο για:"))
+        self.cb = QComboBox(); self.cb.setMinimumWidth(220)
+        h.addWidget(self.cb)
+        btn("📍 Τοποθέτηση", self.start_place, "Διάλεξε θεμέλιο/ζώνη και κάνε κλικ πάνω στην κάτοψη")
+        btn("🗑 Αφαίρεση σημείου", self.remove_pin)
+        self.sp_size = QSpinBox(); self.sp_size.setRange(6, 200); self.sp_size.setSuffix(" px")
+        self.sp_size.setToolTip("Μέγεθος σημείων"); self.sp_size.valueChanged.connect(self._size_changed)
+        h.addWidget(self.sp_size)
+        h.addStretch(1)
+        btn("⤢ Όλη η κάτοψη", self.fit)
+        btn("🖼 Εξαγωγή εικόνας", self.export_png, "PNG με τα χρώματα προόδου – για αναφορές / συσκέψεις")
+        v.addLayout(h)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        v.addWidget(self.hint)
+        self.view = _PlanView(self)
+        v.addWidget(self.view, 1)
+        leg = QLabel("Χρώματα: <span style='color:#9aa5b1'>●</span> δεν ξεκίνησε · <span style='color:#e74c3c'>●</span> λίγο · "
+                     "<span style='color:#f39c12'>●</span> μισό · <span style='color:#27ae60'>●</span> σχεδόν · "
+                     "<span style='color:#1e8449'>●</span> ολοκληρώθηκε · κλικ σε σημείο → εργασίες · ροδέλα = zoom")
+        v.addWidget(leg)
+
+    @property
+    def plan(self):
+        return self.win.project.get("plan") or {}
+
+    def refresh(self):
+        p = self.win.project
+        cur = self.cb.currentData()
+        self.cb.blockSignals(True)
+        self.cb.clear()
+        pins = {x.get("unit") for x in self.plan.get("pins", [])}
+        for u in p["units"]:
+            self.cb.addItem(("📍 " if u["id"] in pins else "   ") + u["name"], u["id"])
+        if cur:
+            self.cb.setCurrentIndex(max(0, self.cb.findData(cur)))
+        self.cb.blockSignals(False)
+        self.sp_size.blockSignals(True)
+        self.sp_size.setValue(int(self.plan.get("size", 28)))
+        self.sp_size.blockSignals(False)
+        self.draw()
+
+    def draw(self):
+        sc = self.view.scene()
+        sc.clear()
+        self.items = {}
+        pl = self.plan
+        img = pl.get("image")
+        path = self.win.store.photo_path(img) if img else None
+        if not path or not os.path.isfile(path):
+            self.hint.setText("ℹ Βάλε την κάτοψη του έργου («📂 Κάτοψη») και μετά τοποθέτησε ένα σημείο για κάθε θεμέλιο/ζώνη. "
+                              "Τα σημεία παίρνουν μόνα τους χρώμα από την πρόοδο – και φαίνονται και στο κινητό.")
+            return
+        pm = QPixmap(path)
+        if pm.isNull():
+            self.hint.setText("✖ Η εικόνα της κάτοψης δεν διαβάστηκε.")
+            return
+        sc.addPixmap(pm)
+        sc.setSceneRect(QRectF(pm.rect()))
+        W, H = pm.width(), pm.height()
+        r = float(pl.get("size", 28))
+        summ = {x["unit"]["id"]: x for x in self.win.calc.units_summary()}
+        for pin in pl.get("pins", []):
+            s_ = summ.get(pin.get("unit"))
+            if not s_:
+                continue
+            pct = s_["pct"]
+            started = s_["done"] > 0 or s_["progress"] > 0 or pct > 0
+            col = plan_color(pct, started)
+            x, y = pin["x"] * W, pin["y"] * H
+            el = sc.addEllipse(x - r, y - r, 2 * r, 2 * r, QPen(QColor("#ffffff"), max(2, r / 8)), QBrush(col))
+            el.setToolTip(f"{s_['unit']['name']}\n{pct:.0f}% · ✔ {s_['done']}/{s_['n']}")
+            el.setData(0, pin["unit"])
+            el.setZValue(2)
+            tx = sc.addSimpleText(f"{pct:.0f}%")
+            f_ = tx.font(); f_.setBold(True); f_.setPointSizeF(max(6.0, r * 0.55)); tx.setFont(f_)
+            tx.setBrush(QBrush(QColor("#ffffff")))
+            br = tx.boundingRect()
+            tx.setPos(x - br.width() / 2, y - br.height() / 2)
+            tx.setZValue(3)
+            nm_ = s_["unit"]["name"]
+            lb = sc.addSimpleText(nm_.split("›")[-1].strip() if len(nm_) > 24 else nm_)
+            f2 = lb.font(); f2.setPointSizeF(max(6.0, r * 0.45)); f2.setBold(True); lb.setFont(f2)
+            lb.setBrush(QBrush(QColor("#1e3a5f")))
+            b2 = lb.boundingRect()
+            bg = sc.addRect(x - b2.width() / 2 - 3, y + r + 2, b2.width() + 6, b2.height() + 2,
+                            QPen(Qt.PenStyle.NoPen), QBrush(QColor(255, 255, 255, 215)))
+            bg.setZValue(3)
+            lb.setPos(x - b2.width() / 2, y + r + 3)
+            lb.setZValue(4)
+            self.items[pin["unit"]] = el
+        n = len([pp for pp in pl.get("pins", []) if pp.get("unit") in summ])
+        self.hint.setText(f"🗺 {n}/{len(self.win.project['units'])} θεμέλια/ζώνες στην κάτοψη." +
+                          (" · 📍 Κάνε κλικ στη θέση του: " + (self.cb.currentText().strip()) if self.placing else ""))
+        if not getattr(self, "_fitted", False):
+            self._fitted = True
+            QTimer.singleShot(0, self.fit)
+
+    def fit(self):
+        r = self.view.scene().sceneRect()
+        if r.width() > 0:
+            self.view.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _commit(self, msg):
+        self.win._save()
+        self.win.sync_soon()
+        self.refresh()
+        self.win.statusBar().showMessage(msg, 4000)
+
+    def load_plan(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "Κάτοψη έργου", "", "Κάτοψη (*.png *.jpg *.jpeg *.pdf *.webp *.bmp)")
+        if not fn:
+            return
+        p = self.win.project
+        d = os.path.join(self.win.store.photo_dir(p["id"]), "plan")
+        os.makedirs(d, exist_ok=True)
+        name = f"plan_{new_id()[:6]}.png"
+        out = os.path.join(d, name)
+        try:
+            if fn.lower().endswith(".pdf"):
+                try:
+                    import fitz
+                except ImportError:
+                    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                    try:
+                        _pip_install(["pymupdf"])
+                    finally:
+                        QApplication.restoreOverrideCursor()
+                    import fitz
+                doc = fitz.open(fn)
+                pg = doc[0]
+                zoom = min(4.0, 4000.0 / max(pg.rect.width, pg.rect.height))
+                pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).save(out)
+            else:
+                img = QImage(fn)
+                if img.isNull():
+                    raise RuntimeError("η εικόνα δεν διαβάστηκε")
+                if max(img.width(), img.height()) > 5000:
+                    img = img.scaled(5000, 5000, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                img.save(out, "PNG")
+        except Exception as ex:
+            QMessageBox.warning(self, "Κάτοψη", f"Δεν φορτώθηκε:\n{ex}")
+            return
+        pl = dict(self.plan)
+        keep = bool(pl.get("pins")) and ask(self, "Κάτοψη", "Να κρατηθούν τα σημεία που έχουν ήδη μπει; "
+                                                             "(Όχι = ξεκινάς από την αρχή)")
+        im = QImage(out)
+        pl.update(image=f"photos/{p['id']}/plan/{name}", w=im.width(), h=im.height())
+        if not keep:
+            pl["pins"] = []
+        p["plan"] = pl
+        self._fitted = False
+        self._commit("🗺 Η κάτοψη φορτώθηκε")
+
+    def start_place(self):
+        if not self.plan.get("image"):
+            return self.load_plan()
+        if not self.cb.currentData():
+            return
+        self.placing = self.cb.currentData()
+        self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.view.setCursor(Qt.CursorShape.CrossCursor)
+        self.draw()
+
+    def click(self, pos, e):
+        sr = self.view.scene().sceneRect()
+        if self.placing and sr.width() > 0:
+            if not self.win.need("plan"):
+                self.placing = None
+                return True
+            x, y = pos.x() / sr.width(), pos.y() / sr.height()
+            if 0 <= x <= 1 and 0 <= y <= 1:
+                pl = dict(self.plan)
+                pins = [pp for pp in pl.get("pins", []) if pp.get("unit") != self.placing]
+                pins.append({"unit": self.placing, "x": round(x, 5), "y": round(y, 5)})
+                pl["pins"] = pins
+                self.win.project["plan"] = pl
+                self.placing = None
+                self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+                self.view.unsetCursor()
+                # επόμενο θεμέλιο χωρίς σημείο
+                have = {pp["unit"] for pp in pins}
+                for i in range(self.cb.count()):
+                    if self.cb.itemData(i) not in have:
+                        self.cb.setCurrentIndex(i)
+                        break
+                self._commit("📍 Το σημείο μπήκε")
+            return True
+        uid = next((it.data(0) for it in self.view.items(self.view.mapFromScene(pos)) if it.data(0)), None)
+        if uid:
+            self.show_unit(uid)
+            return True
+        return False
+
+    def show_unit(self, uid):
+        p = self.win.project
+        u = next((x for x in p["units"] if x["id"] == uid), None)
+        if not u:
+            return
+        ts = [t for t in p["tasks"] if t.get("unit") == uid]
+        c = self.win.calc
+        rows = "".join(f"<tr><td>{'✔' if t.get('end') else '▶' if t.get('start') else '·'}</td><td>{_h(t['name'])}</td>"
+                       f"<td align=right>{c.progress(t):.0f}%</td></tr>" for t in ts)
+        m = QMessageBox(self)
+        m.setWindowTitle(u["name"])
+        m.setTextFormat(Qt.TextFormat.RichText)
+        m.setText(f"<h3>{_h(u['name'])} · {c.overall(ts):.0f}%</h3><table cellpadding=3>{rows or '<tr><td>—</td></tr>'}</table>")
+        b_go = m.addButton("📋 Δείξε στις εργασίες", QMessageBox.ButtonRole.AcceptRole)
+        m.addButton("Κλείσιμο", QMessageBox.ButtonRole.RejectRole)
+        m.exec()
+        if m.clickedButton() is b_go:
+            i = self.win.cb_unit.findData(uid)
+            if i >= 0:
+                self.win.cb_unit.setCurrentIndex(i)
+            if hasattr(self.win, "tab_tasks"):
+                self.win.tabs.setCurrentWidget(self.win.tab_tasks)
+
+    def remove_pin(self):
+        uid = self.cb.currentData()
+        pl = dict(self.plan)
+        if not uid or not any(pp.get("unit") == uid for pp in pl.get("pins", [])):
+            return
+        if not self.win.need("plan"):
+            return
+        pl["pins"] = [pp for pp in pl["pins"] if pp.get("unit") != uid]
+        self.win.project["plan"] = pl
+        self._commit("🗑 Το σημείο αφαιρέθηκε")
+
+    def _size_changed(self, v):
+        if not self.plan.get("image") or not self.win.can("plan"):
+            return
+        pl = dict(self.plan); pl["size"] = v
+        self.win.project["plan"] = pl
+        self.draw()
+        self._sz_t = getattr(self, "_sz_t", None) or QTimer(self)
+        self._sz_t.setSingleShot(True)
+        try:
+            self._sz_t.timeout.disconnect()
+        except Exception:
+            pass
+        self._sz_t.timeout.connect(lambda: (self.win._save(), self.win.sync_soon()))
+        self._sz_t.start(800)
+
+    def export_png(self):
+        sc = self.view.scene()
+        r = sc.sceneRect()
+        if r.width() <= 0:
+            return
+        fn, _ = QFileDialog.getSaveFileName(self, "Κάτοψη προόδου", self.win._docs(
+            f"Katopsi_{self.win._safe(self.win.project['name'])}_{dt.date.today():%Y%m%d}.png"), "PNG (*.png)")
+        if not fn:
+            return
+        img = QImage(int(r.width()), int(r.height()), QImage.Format.Format_ARGB32)
+        img.fill(QColor("white"))
+        pt = QPainter(img)
+        pt.setRenderHint(QPainter.RenderHint.Antialiasing)
+        sc.render(pt, QRectF(img.rect()), r)
+        pt.end()
+        img.save(fn if fn.lower().endswith(".png") else fn + ".png")
+        self.win.statusBar().showMessage(f"🖼 Αποθηκεύτηκε: {fn}", 6000)
+
+
 class PhoneDialog(QDialog):
     """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής + 📨 πρόσκληση (Viber / WhatsApp / email)."""
 
@@ -17943,6 +18272,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(w7, "👷 Προσωπικό")
         self.tab_hs = HsPanel(self)
         self.tabs.addTab(self.tab_hs, "🦺 H&&S")
+        self.tab_plan = PlanPanel(self)
+        self.tabs.addTab(self.tab_plan, "🗺 Κάτοψη")
 
         # ── Tab διαγράμματα
         sa = QScrollArea(); sa.setWidgetResizable(True)
@@ -18032,11 +18363,12 @@ class MainWindow(QMainWindow):
         # θεμελίων φαίνονται ήδη μέσα στον πίνακα Εργασίες. Επαναφορά: "show_all_tabs": true στο config.
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
-                         "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs}
+                         "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs,
+                         "plan": self.tab_plan}
         # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θεμέλια)
         #                 · Διαγράμματα · Βιβλιοθήκη
-        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "tasks", "bd", "units", "charts",
-                                  "library")):
+        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "plan", "tasks", "bd", "units",
+                                  "charts", "library")):
             self.tabs.tabBar().moveTab(self.tabs.indexOf(self._tab_ids[k_]), pos)
         self.tabs.setCurrentWidget(self.tab_today)
         cfgv = load_config()
@@ -18989,6 +19321,8 @@ class MainWindow(QMainWindow):
             self.refresh_crew()
         elif w is getattr(self, "tab_hs", None):
             self.tab_hs.refresh()
+        elif w is getattr(self, "tab_plan", None):
+            self.tab_plan.refresh()
         elif w is self.tab_charts:
             tasks = self.filtered()
             for ch in self.charts.values():
@@ -20284,7 +20618,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         mt = m.addMenu("🗂 Καρτέλες")
         names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θεμέλια",
-                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "charts": "📊 Διαγράμματα",
+                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
         for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
             chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))

@@ -459,6 +459,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         project?.task(tid)?.let { (u, t) -> "${u.name} · ${t.name}" }
     }
 
+    /** Bytes αρχείου από τον server, με αποθήκευση στο κινητό (δουλεύει και offline μετά την 1η φορά). */
+    fun fileBytes(path: String): ByteArray? {
+        val dir = File(getApplication<Application>().cacheDir, "files").apply { mkdirs() }
+        val out = File(dir, path.substringAfterLast('/'))
+        return runCatching {
+            if (!out.exists() || out.length() == 0L) out.writeBytes(api().bytes("/files/" + Uri.encode(path, "/"), 60000))
+            out.readBytes()
+        }.getOrNull() ?: out.takeIf { it.exists() }?.readBytes()
+    }
+
     /** Άνοιγμα αρχείου από τον server (PDF, φωτογραφία…) με την κατάλληλη εφαρμογή του κινητού. */
     fun openFile(path: String) = viewModelScope.launch {
         val ctx = getApplication<Application>()

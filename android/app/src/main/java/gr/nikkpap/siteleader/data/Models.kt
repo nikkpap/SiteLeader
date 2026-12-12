@@ -30,6 +30,10 @@ data class SubV(val name: String, val trades: List<String>)
 
 data class HsAlert(val days: Int, val name: String, val req: String)
 
+/** 🗺 Κάτοψη προόδου */
+data class PlanPin(val unit: String, val x: Float, val y: Float, val name: String, val pct: Double, val started: Boolean)
+data class PlanV(val image: String, val w: Int, val h: Int, val size: Int, val pins: List<PlanPin>)
+
 /** 🦺 H&S για το κινητό */
 data class HsReqV(val name: String, val exp: Boolean, val state: String, val days: Int?, val expiry: String,
                   val files: List<String>, val notes: String, val hint: String)
@@ -48,7 +52,7 @@ data class ProjectV(
     val crews: List<String>, val machines: List<String>,
     val subs: List<SubV> = emptyList(), val trades: List<String> = emptyList(), val lastCrew: List<CrewLine> = emptyList(),
     val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
-    val hs: List<HsItemV> = emptyList(),
+    val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null,
 ) {
     fun task(id: String): Pair<UnitV, TaskV>? {
         for (u in units) for (t in u.tasks) if (t.id == id) return u to t
@@ -112,6 +116,13 @@ fun parseProject(p: JSONObject): ProjectV {
         lastCrew = p.optJSONArray("last_crew").objs().map { CrewLine(it.optString("sub"), it.optString("trade"), it.optInt("n")) },
         workHours = p.optDouble("work_hours", 0.0),
         hsAlerts = p.optJSONArray("hs_alerts").objs().map { HsAlert(it.optInt("days"), it.optString("name"), it.optString("req")) },
+        plan = p.optJSONObject("plan")?.let { o ->
+            PlanV(o.optString("image"), o.optInt("w"), o.optInt("h"), o.optInt("size", 28),
+                o.optJSONArray("pins").objs().map {
+                    PlanPin(it.optString("unit"), it.optDouble("x").toFloat(), it.optDouble("y").toFloat(), it.optString("name"),
+                        it.optDouble("pct"), it.optBoolean("started"))
+                })
+        },
         hs = p.optJSONObject("hs")?.optJSONArray("items").objs().map { x ->
             HsItemV(x.optString("id"), x.optString("name"), x.optString("kind"), x.optString("sub"), x.optString("state"),
                 x.optInt("bad"), x.optString("next"), x.optString("info"),
