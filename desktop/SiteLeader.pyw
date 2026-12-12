@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.37.0"
+APP_VERSION = "1.37.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -18583,7 +18583,8 @@ class MainWindow(QMainWindow):
         if users_secure(self.store.data) and not self.readonly:     # 🔐 παλιά απλά PIN → κρυπτογραφημένα
             self._save()
         self.login_user = None
-        self.do_login(startup=True)          # 🔑 με χρήστες: όνομα + PIN → σωστά μενού
+        self._login_asked = bool(users_active(self.store.data))   # 🔑 η είσοδος ζητείται αφού φανεί το παράθυρο (main)
+        self.refresh_role()
         self.apply_role_ui()
         QTimer.singleShot(1500, self._auto_detect)
         self.timer = QTimer(self)
@@ -22760,7 +22761,12 @@ class MainWindow(QMainWindow):
             self.login_user = None
             return True
         rid = self.cfg.get("login_remember")
+        for w_ in QApplication.topLevelWidgets():        # η οθόνη εκκίνησης να μην κρύβει την είσοδο
+            if isinstance(w_, Splash) and w_.isVisible():
+                w_.close()
         d = LoginDialog(self, users, rid or (getattr(self, "login_user", None) or {}).get("id"), startup)
+        d.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        QTimer.singleShot(0, lambda: (d.raise_(), d.activateWindow()))
         if d.exec() and d.user:
             self._set_login(d.user, d.pin, d.ck.isChecked())
             return True
@@ -24646,6 +24652,7 @@ def main():
         w.show()
     QTimer.singleShot(0, w.fit_layout)
     QTimer.singleShot(700 if sp else 0, w.restore_ui)      # 💾 όπως το είχες (πλήρης οθόνη, καρτέλα, στήλες…)
+    QTimer.singleShot(1200 if sp else 300, lambda: w.do_login(startup=True))   # 🔑 όνομα + PIN
     code = app.exec()
     if not w.readonly:
         remove_lock(w.store.dir, w.me)
