@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.40.2"
+APP_VERSION = "1.41.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -10113,6 +10113,66 @@ class LibraryItemDialog(QDialog):
                 "checklist": [l.strip() for l in self.ed_chk.toPlainText().splitlines() if l.strip()]}
 
 
+FOLDER_TREE = """📁 <Φάκελος αρχείων>                      ← Ρυθμίσεις → «Φάκελος αρχείων» (π.χ. D:\\Εργοτάξιο)
+└── 📁 BESS Αμύνταιο II                     ← ένας φάκελος ανά έργο
+    ├── 📄 Report_…pdf · Gantt_…pdf · Weekly_…pdf · <Έργο>.xlsx      ← εξαγωγές
+    └── 📁 H&S
+        └── 📁 Κεμερλής Construction        ← ένας φάκελος ανά υπεργολάβο
+            ├── 📄 01 Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr).pdf
+            ├── 📄 02 Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας.pdf
+            ├── 📄 03 Επίσημη λίστα _ συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο).pdf
+            ├── 📄 04 Πιστοποιητικά και έγγραφα εξοπλισμού.pdf
+            ├── 📄 05 Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment).pdf
+            ├── 📄 06 Βιβλίο ατυχημάτων (αθεώρητο).pdf
+            ├── 📄 07 Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας).pdf
+            ├── 📄 08 Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο).pdf
+            ├── 📄 Λίστα προσωπικού.pdf      ← φτιάχνεται μόνη της από το μητρώο
+            ├── 📁 Προσωπικό
+            │   ├── 📁 Πιστοποιητικά προσωπικού (άδειες ειδικότητας)
+            │   │   ├── 📄 Φώτης Κεμερλής.pdf
+            │   │   └── 📄 Χρήστος Κεμερλής.pdf
+            │   ├── 📁 Χρεωστικό έντυπο Μ.Α.Π
+            │   │   ├── 📄 Φώτης Κεμερλής.pdf
+            │   │   └── 📄 Χρήστος Κεμερλής.pdf
+            │   ├── 📁 Δελτίο καταλληλότητας – Παθολόγος
+            │   │   ├── 📄 Φώτης Κεμερλής.pdf
+            │   │   └── 📄 Χρήστος Κεμερλής.pdf
+            │   └── 📁 Δελτίο καταλληλότητας – Καρδιολόγος
+            │       ├── 📄 Φώτης Κεμερλής.pdf
+            │       └── 📄 Χρήστος Κεμερλής.pdf
+            └── 📁 Μηχανήματα
+                ├── 📁 Άδεια μηχανήματος
+                │   ├── 📄 JCB 3CX (ΜΕ 123456).pdf
+                │   └── 📄 Mini εκσκαφέας (ΜΕ 654321).pdf
+                ├── 📁 Ασφάλεια μηχανήματος
+                │   └── 📄 JCB 3CX (ΜΕ 123456).pdf
+                ├── 📁 Τέλη χρήσης · Συντήρηση · Πιστοποιητικό ανυψωτικής ικανότητας
+                └── 📁 Φάρος · Ήχος οπισθοπορείας · Φαρμακείο · Τρίγωνο · Spill kit
+"""
+
+
+def show_folder_tree(parent):
+    d = QDialog(parent); d.setWindowTitle("🗂 Δομή φακέλων")
+    ag = (QApplication.primaryScreen() or d.screen()).availableGeometry()
+    d.resize(min(900, int(ag.width() * 0.9)), min(720, int(ag.height() * 0.85)))
+    v = QVBoxLayout(d)
+    v.addWidget(WrapLabel("Έτσι οργανώνονται τα αρχεία στον <b>«Φάκελο αρχείων»</b>. Τα έγγραφα H&S αντιγράφονται εδώ μόνα τους "
+                          "κάθε φορά που επισυνάπτεις κάτι (με το όνομα του ατόμου / μηχανήματος). Τίποτα δεν σβήνεται."))
+    tb = QPlainTextEdit(FOLDER_TREE); tb.setReadOnly(True)
+    tb.setStyleSheet("font-family:Consolas,'Cascadia Mono','DejaVu Sans Mono',monospace;font-size:10pt")
+    tb.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    v.addWidget(tb, 1)
+    h = QHBoxLayout()
+    b = QPushButton("📋 Αντιγραφή"); b.clicked.connect(lambda: QApplication.clipboard().setText(FOLDER_TREE)); h.addWidget(b)
+    w_ = parent if hasattr(parent, "hs_mirror") else getattr(parent, "parent", lambda: None)()
+    if hasattr(w_, "hs_mirror"):
+        b2 = QPushButton("🔄 Ενημέρωση φακέλου H&S τώρα"); b2.clicked.connect(lambda: w_.hs_mirror(quiet=False)); h.addWidget(b2)
+    h.addStretch(1)
+    bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(d.reject); h.addWidget(bb)
+    v.addLayout(h)
+    d.exec()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent, cfg):
         super().__init__(parent)
@@ -10212,7 +10272,28 @@ class SettingsDialog(QDialog):
         b2 = QPushButton("Τοπικός"); b2.clicked.connect(lambda: self.ed_dir.setText(local_dir()))
         h = QHBoxLayout(); h.addWidget(self.ed_dir); h.addWidget(b); h.addWidget(b2)
         f.addRow("Φάκελος:", h)
+        f.addRow("", WrapLabel("<small>Εδώ αποθηκεύεται <b>όλη</b> η εφαρμογή (βάση, φωτογραφίες, έγγραφα H&S). "
+                               "OneDrive / κοινόχρηστος φάκελος = αντίγραφο αυτόματα.</small>"))
         lay.addWidget(g)
+        # ── 🗂 αρχεία & εξαγωγές (αναγνώσιμη δομή)
+        g3 = QGroupBox("🗂 Αρχεία && εξαγωγές (PDF, Excel, φάκελος H&&S)")
+        f3 = QFormLayout(g3)
+        self.ed_files = QLineEdit(cfg.get("files_root", ""))
+        self.ed_files.setPlaceholderText("π.χ. D:\\Εργοτάξιο  (κενό = Έγγραφα)")
+        bf3 = QPushButton("…"); bf3.setFixedWidth(32)
+        bf3.clicked.connect(lambda: (lambda d_: d_ and self.ed_files.setText(d_))(
+            QFileDialog.getExistingDirectory(self, "Φάκελος αρχείων", self.ed_files.text() or os.path.expanduser("~"))))
+        bo3 = QPushButton("📂"); bo3.setFixedWidth(36); bo3.setToolTip("Άνοιγμα φακέλου")
+        bo3.clicked.connect(lambda: self.ed_files.text() and os.path.isdir(self.ed_files.text())
+                            and QDesktopServices.openUrl(QUrl.fromLocalFile(self.ed_files.text())))
+        h3 = QHBoxLayout(); h3.addWidget(self.ed_files, 1); h3.addWidget(bf3); h3.addWidget(bo3)
+        f3.addRow("Φάκελος αρχείων:", h3)
+        self.ck_mirror = QCheckBox("🦺 Φάκελος H&&S με αναγνώσιμη δομή (ενημερώνεται μόνος του)")
+        self.ck_mirror.setChecked(bool(cfg.get("hs_mirror", True)))
+        bt3 = QPushButton("🗂 Δομή φακέλων…"); bt3.clicked.connect(lambda: show_folder_tree(self))
+        h3b = QHBoxLayout(); h3b.addWidget(self.ck_mirror, 1); h3b.addWidget(bt3)
+        f3.addRow("", h3b)
+        lay.addWidget(g3)
         # ── χρήστης
         g2 = QGroupBox("👤 Χρήστης, πρόσβαση && ενημερώσεις"); f2 = QFormLayout(g2)
         self.ed_user = QLineEdit(cfg.get("user", "")); f2.addRow("Όνομα χρήστη:", self.ed_user)
@@ -10231,6 +10312,7 @@ class SettingsDialog(QDialog):
         self.chk_upd = QCheckBox("🔄 Αυτόματος έλεγχος για νέα έκδοση (GitHub)")
         self.chk_upd.setChecked(bool(cfg.get("auto_update", True))); f2.addRow(self.chk_upd)
         lay.addWidget(g2)
+        lay.addStretch(1)
         bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
         self._vis()
         win = parent
@@ -10303,6 +10385,14 @@ class SettingsDialog(QDialog):
         if self.r_cli.isChecked() and not self.ed_url.text().strip():
             QMessageBox.warning(self, "Server", "Γράψτε τη διεύθυνση του server ή πατήστε «🔍 Εύρεση αυτόματα».")
             return
+        fr = self.ed_files.text().strip()
+        if fr and not os.path.isdir(fr):
+            try:
+                os.makedirs(fr, exist_ok=True)
+            except OSError:
+                QMessageBox.warning(self, "Φάκελος αρχείων", "Ο φάκελος αρχείων δεν υπάρχει / δεν δημιουργείται.")
+                return
+        self.cfg.update(files_root=fr, hs_mirror=self.ck_mirror.isChecked())
         self.cfg.update(data_dir=d, user=self.ed_user.text().strip() or getpass.getuser(),
                         readonly=self.chk_ro.isChecked(), auto_update=self.chk_upd.isChecked(),
                         theme=self.cb_theme.currentData(), lang=self.cb_lang.currentData() or "el",
@@ -18909,6 +18999,10 @@ class HsPanel(QWidget):
                                                         "(και τα άτομα/μηχανήματά του) – αντιγράφεται για email / Viber")
         b.clicked.connect(self.pending_text); h.addWidget(b)
         b = QPushButton("📊 Excel"); b.setToolTip("Αναφορά H&S σε Excel"); b.clicked.connect(self.export_xlsx); h.addWidget(b)
+        b = QPushButton("🗂 Φάκελος"); b.setToolTip("Φάκελος H&S με αναγνώσιμη δομή (υπεργολάβος → έγγραφα / προσωπικό / μηχανήματα)\n"
+                                                   "Ρυθμίσεις → «Φάκελος αρχείων»")
+        b.clicked.connect(lambda: self.win.hs_mirror(quiet=False) if self.win.cfg.get("files_root") else show_folder_tree(self.win))
+        h.addWidget(b)
         v.addLayout(h)
         self.lbl_alert = QLabel(); self.lbl_alert.setWordWrap(True); self.lbl_alert.setTextFormat(Qt.TextFormat.RichText)
         v.addWidget(self.lbl_alert)
@@ -18966,6 +19060,7 @@ class HsPanel(QWidget):
         self.win._save()
         self.refresh(keep)
         self.win.refresh_hs_badge()
+        QTimer.singleShot(300, self.win.hs_mirror)          # 🗂 φάκελος H&S με αναγνώσιμη δομή
 
     def _sync_subs(self):
         """Οι εργολάβοι του ημερολογίου εμφανίζονται και εδώ."""
@@ -19326,7 +19421,7 @@ class HsPanel(QWidget):
         else:
             QMessageBox.information(self, "H&S", "Το αρχείο δεν υπάρχει σε αυτόν τον υπολογιστή.")
 
-    def _staff_pdf(self, x):
+    def _staff_pdf(self, x, open_it=True, out_dir=None):
         """📋 Λίστα προσωπικού του υπεργολάβου (από το μητρώο) → PDF στον φάκελό του και άνοιγμα."""
         from PyQt6.QtGui import QTextDocument, QPdfWriter, QPageSize
         from PyQt6.QtCore import QSizeF
@@ -19339,13 +19434,15 @@ class HsPanel(QWidget):
                 "<table border=1 cellspacing=0 cellpadding=5 width=100%>"
                 "<tr><th>Α/Α</th><th>Ονοματεπώνυμο</th><th>Ειδικότητα</th><th>Τηλέφωνο</th></tr>"
                 f"{rows}</table><p><small>{APP_NAME} · από το μητρώο υπεργολάβων</small></p>")
-        d = os.path.join(self.win.store.photo_dir(self.win.project["id"]), "hs", hs_fname(x["name"]))
+        d = out_dir or os.path.join(self.win.store.photo_dir(self.win.project["id"]), "hs", hs_fname(x["name"]))
         os.makedirs(d, exist_ok=True)
         fn = os.path.join(d, "Λίστα προσωπικού.pdf")
         w_ = QPdfWriter(fn); w_.setPageSize(QPageSize(QPageSize.PageSizeId.A4)); w_.setResolution(150)
         doc_ = QTextDocument(); doc_.setHtml(html); doc_.setPageSize(QSizeF(w_.width(), w_.height()))
         doc_.print(w_)
-        self.win.open_file(fn)
+        if open_it:
+            self.win.open_file(fn)
+        return fn
 
     def _expiry(self, row):
         x, doc = self._doc(row)
@@ -22409,9 +22506,72 @@ class MainWindow(QMainWindow):
     def _safe(s):
         return "".join(ch if ch.isalnum() or ch in " _-" else "_" for ch in s).strip() or "project"
 
-    def _docs(self, name):
+    def _docs(self, name, sub=""):
+        """Πού προτείνονται οι εξαγωγές: «Φάκελος αρχείων» (Ρυθμίσεις) / <Έργο> / … – αλλιώς Έγγραφα."""
+        root = self.cfg.get("files_root") or ""
+        if root and os.path.isdir(root):
+            d = os.path.join(root, hs_fname((getattr(self, "project", None) or {}).get("name", "SiteLeader"))[:50].strip(), sub)
+            try:
+                os.makedirs(d, exist_ok=True)
+                return os.path.join(d, name)
+            except OSError:
+                pass
         d = os.path.join(os.path.expanduser("~"), "Documents")
         return os.path.join(d if os.path.isdir(d) else os.path.expanduser("~"), name)
+
+    def hs_mirror(self, quiet=True):
+        """🗂 Φάκελος H&S με αναγνώσιμη δομή (Φάκελος αρχείων / <Έργο> / H&S / <Υπεργολάβος> / …) –
+        αντίγραφα των αρχείων του H&S, ενημερώνεται μόνο του. Δεν σβήνει ποτέ τίποτα."""
+        root = self.cfg.get("files_root") or ""
+        if not root or not os.path.isdir(root) or not self.cfg.get("hs_mirror", True):
+            if not quiet:
+                QMessageBox.information(self, "Φάκελος H&S", "Όρισε πρώτα «Φάκελο αρχείων» στις Ρυθμίσεις.")
+            return 0
+        p = self.project
+        hs = hs_root(p, self.store)
+        base = os.path.join(root, hs_fname(p.get("name", "Έργο"))[:50].strip(), "H&S")
+        n = 0
+        for x in hs["items"]:
+            sub = x["name"] if x["kind"] == "sub" else (x.get("sub") or "Χωρίς υπεργολάβο")
+            reqs = hs_reqs(hs, x)
+            for i, r in enumerate(reqs, 1):
+                files = ((x.get("docs") or {}).get(r["name"]) or {}).get("files") or []
+                for k, rel in enumerate(files, 1):
+                    src = self.store.photo_path(rel)
+                    if not os.path.isfile(src):
+                        continue
+                    ext = os.path.splitext(src)[1].lower()
+                    suf = f" ({k})" if k > 1 else ""
+                    if x["kind"] == "sub":
+                        d = os.path.join(base, hs_fname(sub))
+                        nm = f"{i:02d} {hs_fname(hs_short(r['name']))}{suf}{ext}"
+                    else:
+                        grp = "Προσωπικό" if x["kind"] == "person" else "Μηχανήματα"
+                        who = x["name"] + (f" ({x['plate']})" if x["kind"] == "machine" and x.get("plate") else "")
+                        d = os.path.join(base, hs_fname(sub), grp, hs_fname(hs_short(r["name"])))
+                        nm = f"{hs_fname(who)}{suf}{ext}"
+                    dst = os.path.join(d, nm)
+                    try:
+                        if os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(src) \
+                                and os.path.getmtime(dst) >= os.path.getmtime(src):
+                            continue
+                        os.makedirs(d, exist_ok=True)
+                        shutil.copy2(src, dst)
+                        n += 1
+                    except OSError:
+                        pass
+        # 📋 λίστα προσωπικού κάθε υπεργολάβου (από το μητρώο)
+        try:
+            for x in hs["items"]:
+                if x["kind"] == "sub" and any(isinstance(s_, dict) and ds_fold(s_.get("name")) == ds_fold(x["name"])
+                                              and s_.get("people") for s_ in p.get("subs", [])):
+                    self.tab_hs._staff_pdf(x, open_it=False, out_dir=os.path.join(base, hs_fname(x["name"])))
+        except Exception:
+            pass
+        if not quiet:
+            self.statusBar().showMessage(f"🗂 Φάκελος H&S ενημερώθηκε: {n} νέα/αλλαγμένα αρχεία → {base}", 9000)
+            self.open_file(base)
+        return n
 
     def _run_pdf(self, path, fn):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
