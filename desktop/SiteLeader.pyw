@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.41.0"
+APP_VERSION = "1.41.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -16985,6 +16985,10 @@ class LoginDialog(QDialog):
     def __init__(self, win, users, preselect=None, startup=True):
         super().__init__(win)
         self.win, self.users = win, users
+        if win is None:
+            self.setWindowIcon(QApplication.windowIcon())
+        self.setProperty("sl_geo", True)            # χωρίς αποθηκευμένο μέγεθος: πάντα όσο χρειάζεται
+        QTimer.singleShot(0, self.adjustSize)
         self.setWindowTitle(f"🔑 {APP_NAME} – Είσοδος")
         self.setMinimumWidth(420)
         lay = QVBoxLayout(self)
@@ -17002,16 +17006,18 @@ class LoginDialog(QDialog):
         self.ed.returnPressed.connect(self.try_login)
         f.addRow("PIN:", self.ed)
         lay.addLayout(f)
-        self.ck = QCheckBox("Να θυμάται το όνομά μου σε αυτό το PC (το PIN το ζητά πάντα)")
-        self.ck.setChecked(bool(win.cfg.get("login_remember")))
+        self.ck = QCheckBox("Να θυμάται το όνομά μου")
+        self.ck.setToolTip("Σε αυτό το PC – το PIN το ζητά πάντα")
+        self.ck.setChecked(bool(load_config().get("login_remember")))
         lay.addWidget(self.ck)
         self.msg = QLabel(); self.msg.setStyleSheet("color:#c0392b"); self.msg.setWordWrap(True)
+        self.msg.hide()
         lay.addWidget(self.msg)
         lay.addWidget(WrapLabel("<small>Ξέχασες το PIN; Ο Admin / Site Manager το βλέπει στο «🖥 Server → 👥 Χρήστες & ρόλοι».</small>"))
         bb = QDialogButtonBox()
         b_ok = bb.addButton("✔ Είσοδος", QDialogButtonBox.ButtonRole.AcceptRole)
         b_ok.clicked.connect(self.try_login)
-        b_view = bb.addButton("👁 Μόνο προβολή" if startup else "Άκυρο", QDialogButtonBox.ButtonRole.RejectRole)
+        b_view = bb.addButton("✖ Έξοδος" if startup else "Άκυρο", QDialogButtonBox.ButtonRole.RejectRole)
         b_view.clicked.connect(self.reject)
         lay.addWidget(bb)
         self.user = None
@@ -17023,11 +17029,11 @@ class LoginDialog(QDialog):
         u = next((x for x in self.users if x.get("id") == uid), None)
         pin = self.ed.text().strip()
         if not u or not pin:
-            self.msg.setText("Γράψε το PIN σου.")
+            self.msg.setText("Γράψε το PIN σου."); self.msg.show()
             return
         ok, why = self.win.check_pin(u, pin)
         if not ok:
-            self.msg.setText(why or "✖ Λάθος PIN")
+            self.msg.setText(why or "✖ Λάθος PIN"); self.msg.show()
             self.ed.selectAll()
             return
         self.user, self.pin = u, pin
@@ -23996,7 +24002,9 @@ class MainWindow(QMainWindow):
         for w_ in QApplication.topLevelWidgets():        # η οθόνη εκκίνησης να μην κρύβει την είσοδο
             if isinstance(w_, Splash) and w_.isVisible():
                 w_.close()
-        d = LoginDialog(self, users, rid or (getattr(self, "login_user", None) or {}).get("id"), startup)
+        d = LoginDialog(None if startup and not self.isVisible() else self, users,
+                        rid or (getattr(self, "login_user", None) or {}).get("id"), startup)
+        d.win = self
         d.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         QTimer.singleShot(0, lambda: (d.raise_(), d.activateWindow()))
         if d.exec() and d.user:
@@ -25879,12 +25887,24 @@ def main():
     w = MainWindow()
     if sp:
         sp.step(0.8, "Προετοιμασία πινάκων, Gantt και αναφορών…")
+    if users_active(w.store.data):
+        # 🔑 οθόνη εκκίνησης → ΕΙΣΟΔΟΣ (χωρίς να ανοίξει η εφαρμογή) → ανοίγει με τα μενού του ρόλου σου
+        if sp:
+            sp.step(1.0, "Είσοδος χρήστη…")
+            QApplication.processEvents()
+            sp.close()
+        if not w.do_login(startup=True):
+            w._sync_teardown()
+            if not w.readonly:
+                remove_lock(w.store.dir, w.me)
+            sys.exit(0)
+        w.show()
+    elif sp:
         sp.finish(w)
     else:
         w.show()
     QTimer.singleShot(0, w.fit_layout)
     QTimer.singleShot(700 if sp else 0, w.restore_ui)      # 💾 όπως το είχες (πλήρης οθόνη, καρτέλα, στήλες…)
-    QTimer.singleShot(1200 if sp else 300, lambda: w.do_login(startup=True))   # 🔑 όνομα + PIN
     code = app.exec()
     if not w.readonly:
         remove_lock(w.store.dir, w.me)
