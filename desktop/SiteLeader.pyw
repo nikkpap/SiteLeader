@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.42.0"
+APP_VERSION = "1.42.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -6925,7 +6925,7 @@ def ds_next_work_day(p, d):
     return d + dt.timedelta(days=1)
 
 
-def ds_auto(p, d, store=None):
+def ds_auto(p, d, store=None, civil=False):
     """Αυτόματο φύλλο μιας ημέρας από το ημερολόγιο, το χρονοδιάγραμμα και τον καιρό (χωρίς τις διορθώσεις)."""
     c = Calc(p)
     iso = d.isoformat()
@@ -6948,7 +6948,7 @@ def ds_auto(p, d, store=None):
     works, seen = {}, set()
     for x in es:
         t = c.by_id.get(x.get("task"))
-        if not t:
+        if not t or (civil and not is_civil(p, t, c.unit_of(t))):
             continue
         part = next((y for y in parts_of(t) if y["id"] == x.get("part")), None) if x.get("part") else None
         name = t["name"] + (f" – {path_str(part)}" if part else "")
@@ -6970,6 +6970,8 @@ def ds_auto(p, d, store=None):
             continue
         ps, pe = parse_date(t.get("plan_start")), parse_date(t.get("plan_end"))
         running = t.get("start") and not t.get("end")
+        if civil and not is_civil(p, t, c.unit_of(t)):
+            continue
         if running or (ps and pe and ps <= nd <= pe):
             planned.setdefault(c.unit_of(t), []).append(t["name"])
     w = (p.get("weather") or {}).get(iso) or {}
@@ -7003,9 +7005,29 @@ def ds_auto(p, d, store=None):
             "photos": photos, "stop": stop}
 
 
-def ds_day(p, d, store=None):
-    """Φύλλο ημέρας = αυτόματο + ό,τι έχει διορθωθεί/εισαχθεί για την ημέρα (p["daily"][ημ/νία])."""
-    a = ds_auto(p, d, store)
+CIVIL_KW_DEFAULT = ("civil, πολιτικ, χωματ, εκσκαφ, εξυγιαν, σκυροδ, μπετ, θεμελ, βασε, βάσ, οπλισμ, ξυλοτυπ, "
+                    "καλουπ, επιχωσ, διαμορφ, αποξηλ, τσιμεντ, οδοποι, αποστραγγ, φρεατ, σωλην, τοιχ, περιφραξ, "
+                    "αμμοχαλ, ασφαλτ, κρασπεδ, πλακοστρ, κανάλ, καναλ, τάφρ, ταφρ")
+
+
+def civil_kw(p):
+    return [ds_fold(k) for k in str((p or {}).get("civil_kw") or CIVIL_KW_DEFAULT).split(",") if k.strip()]
+
+
+def is_civil(p, t, unit=""):
+    """🏗 Είναι εργασία civil; Ρύθμιση της εργασίας (ναι/όχι) – αλλιώς αυτόματα από λέξεις-κλειδιά
+    (κατηγορία, όνομα εργασίας, θέση)."""
+    v = (t or {}).get("civil")
+    if v is True or v is False:
+        return v
+    txt = ds_fold(" ".join(str(x or "") for x in ((t or {}).get("category"), (t or {}).get("name"), unit)))
+    return any(k and k in txt for k in civil_kw(p))
+
+
+def ds_day(p, d, store=None, civil=False):
+    """Φύλλο ημέρας = αυτόματο + ό,τι έχει διορθωθεί/εισαχθεί για την ημέρα (p["daily"][ημ/νία]).
+    civil=True → μόνο εργασίες civil (φύλλο ΑΔΜΗΕ)."""
+    a = ds_auto(p, d, store, civil=civil)
     o = (p.get("daily") or {}).get(d.isoformat()) or {}
     for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
         if o.get(k) not in (None, ""):
@@ -7016,10 +7038,34 @@ def ds_day(p, d, store=None):
     tx = dict(a["texts"])
     for k, v in (o.get("texts") or {}).items():
         if v is not None:
+            if civil and k in ("works", "planned"):
+                v = _civil_lines(p, v)          # διορθωμένο κείμενο: κρατά μόνο τις γραμμές civil
             tx[k] = v
     a["texts"] = tx
     a["edited"] = bool(o)
     return a
+
+
+def _civil_lines(p, text):
+    import re
+    c = Calc(p)
+    names = {ds_fold(t["name"]): is_civil(p, t, c.unit_of(t)) for t in p.get("tasks", [])}
+    kw = civil_kw(p)
+    out, head, n = [], None, 0
+    for ln in str(text or "").split("\n"):
+        if ln.startswith("**"):
+            head = ln
+            continue
+        body = re.sub(r"^\s*\d+[.)]\s*", "", ln)
+        f = ds_fold(body)
+        known = next((v for k, v in names.items() if k and f.startswith(k)), None)
+        keep = known if known is not None else any(k in f for k in kw)
+        if body.strip() and keep:
+            if head:
+                out.append(head); head = None; n = 0
+            n += 1
+            out.append(f"{n}. {body}")
+    return "\n".join(out)
 
 
 # ── μετάφραση δεδομένων: γλωσσάρι χρήστη → έτοιμο γλωσσάρι → κείμενα εφαρμογής → online (Google / MyMemory)
@@ -7281,7 +7327,7 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
     whos = ["right", "admie"] if mode_ == "both" else ["admie" if mode_ == "admie" else "right"]
     runs = [(d, w_) for d in days for w_ in whos]          # 📄📄 «και τα δύο» → δύο φύλλα ανά ημέρα
     for di, (d, left_who) in enumerate(runs):
-        day = ds_day(p, d, store)
+        day = ds_day(p, d, store, civil=(left_who == "admie" and p.get("admie_civil", True) is not False))
         if tr_ is not None:
             day = tr_.day(day)
         wtxt = ds_weather_text(day, lang)
@@ -8975,6 +9021,12 @@ class TaskDialog(QDialog):
         self.cb_name.activated.connect(self._from_library)
         f.addRow("Εργασία:", self.cb_name)
         self.ed_cat = QLineEdit(t.get("category", "")); f.addRow("Κατηγορία:", self.ed_cat)
+        self.ck_civil = QCheckBox("🏗 Civil (φαίνεται στο ημερολόγιο ΑΔΜΗΕ)")
+        self.ck_civil.setTristate(True)
+        self.ck_civil.setCheckState({True: Qt.CheckState.Checked, False: Qt.CheckState.Unchecked}.get(
+            t.get("civil"), Qt.CheckState.PartiallyChecked))
+        self.ck_civil.setToolTip("■ (μισό) = αυτόματα από κατηγορία / όνομα · ✔ = πάντα civil · ☐ = ποτέ")
+        f.addRow("", self.ck_civil)
         self.sp_w = QSpinBox(); self.sp_w.setRange(1, 10); self.sp_w.setValue(wgt(t) if t else 5)
         self._w0 = self.sp_w.value()
         self.sp_w.setToolTip("1 = μικρή σημασία … 10 = πολύ μεγάλη σημασία στο σύνολο" + (
@@ -9343,6 +9395,11 @@ class TaskDialog(QDialog):
         t["unit"] = self.cb_unit.currentData()
         t["name"] = nice_name(self.cb_name.currentText().strip())
         t["category"] = self.ed_cat.text().strip()
+        st_ = self.ck_civil.checkState()
+        if st_ == Qt.CheckState.PartiallyChecked:
+            t.pop("civil", None)
+        else:
+            t["civil"] = st_ == Qt.CheckState.Checked
         t["weight"] = self.sp_w.value()
         t["start"] = self.de_s.date().toString(Qt.DateFormat.ISODate) if self.chk_s.isChecked() else ""
         t["end"] = self.de_e.date().toString(Qt.DateFormat.ISODate) if self.chk_e.isChecked() else ""
@@ -9497,7 +9554,16 @@ class ProjectDialog(QDialog):
         vl.addLayout(rr)
         self.st_left = QStackedWidget()
         self.st_left.addWidget(sig_form("right", p.get("supervisor", ""), "Επιβλέπων"))
-        self.st_left.addWidget(sig_form("admie", "", "Επιβλέπων μηχανικός ΑΔΜΗΕ"))
+        wadm = sig_form("admie", "", "Επιβλέπων μηχανικός ΑΔΜΗΕ")
+        fla = wadm.layout()
+        self.ck_civil = QCheckBox("🏗 Στο φύλλο ΑΔΜΗΕ μόνο εργασίες civil")
+        self.ck_civil.setChecked(p.get("admie_civil", True) is not False)
+        fla.addRow("", self.ck_civil)
+        self.ed_civil = QLineEdit(p.get("civil_kw") or CIVIL_KW_DEFAULT)
+        self.ed_civil.setToolTip("Λέξεις (ή αρχές λέξεων) στην κατηγορία / όνομα εργασίας / θέση που σημαίνουν civil.\n"
+                                 "Ανά εργασία μπορείς να το ορίσεις και χειροκίνητα (Επεξεργασία εργασίας → «🏗 Civil»).")
+        fla.addRow("Civil = περιέχει:", self.ed_civil)
+        self.st_left.addWidget(wadm)
         vl.addWidget(self.st_left)
         who = p.get("sig_left", "client")
         {"admie": self.r_adm, "both": self.r_both}.get(who, self.r_cli).setChecked(True)
@@ -9681,6 +9747,9 @@ class ProjectDialog(QDialog):
             sig[side] = d_
         self.p["sig"] = sig
         self.p["sig_left"] = "both" if self.r_both.isChecked() else ("admie" if self.r_adm.isChecked() else "client")
+        self.p["admie_civil"] = self.ck_civil.isChecked()
+        kw_ = ", ".join(k.strip() for k in self.ed_civil.text().split(",") if k.strip())
+        self.p["civil_kw"] = "" if kw_ == CIVIL_KW_DEFAULT else kw_
         self.p["site_manager"] = sig["left"]["name"] or self.p.get("site_manager", "")
         self.p["supervisor"] = sig["right"]["name"] or self.p.get("supervisor", "")
         self.accept()
