@@ -358,7 +358,7 @@ fun Main(vm: MainViewModel) {
             val p = vm.project
             when (top) {
                 Scr.Home -> HomeScreen(vm, p, actions)
-                is Scr.UnitS -> p?.units?.firstOrNull { it.id == top.id }?.let { UnitScreen(it, actions) } ?: Empty("Το θεμέλιο δεν βρέθηκε")
+                is Scr.UnitS -> p?.units?.firstOrNull { it.id == top.id }?.let { UnitScreen(it, actions) } ?: Empty("Η θέση δεν βρέθηκε")
                 is Scr.TaskS -> p?.task(top.id)?.let { (u, t) -> TaskScreen(vm, u, t, actions) } ?: Empty("Η εργασία δεν βρέθηκε")
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
@@ -521,7 +521,7 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
             BigButton("🗺 Κάτοψη προόδου", Blue, Modifier.fillMaxWidth()) { a.plan() }
         }
         if (p.units.isNotEmpty()) item(span = full) {
-            Text("🧱 Θεμέλια — πάτα για λεπτομέρειες", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+            Text("🧱 Θέσεις — πάτα για λεπτομέρειες", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
         }
         items(p.units, key = { it.id }) { u -> Tile(u, a) }
         item(span = full) { TodayCard(p) }
@@ -532,8 +532,8 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
 fun guideText(p: ProjectV): String? {
     val h = LocalTime.now().hour
     return when {
-        p.units.isEmpty() -> "👋 Το έργο δεν έχει ακόμα θεμέλια/εργασίες. Στον υπολογιστή: «🧙 Νέο έργο»."
-        p.done + p.progress == 0 -> "Πάτα ▶ στο θεμέλιο που ξεκινά. Το ημερολόγιο γράφεται μόνο του."
+        p.units.isEmpty() -> "👋 Το έργο δεν έχει ακόμα θέσεις/εργασίες. Στον υπολογιστή: «🧙 Νέο έργο»."
+        p.done + p.progress == 0 -> "Πάτα ▶ στη θέση που ξεκινά. Το ημερολόγιο γράφεται μόνο του."
         p.stopToday -> null
         p.todayLog.isEmpty() && h >= 14 -> "📓 Σήμερα δεν έχει γραφτεί τίποτα ακόμα. Τι έγινε;"
         (p.sched?.delay ?: 0) > 0 -> "⚠ Καθυστέρηση ${p.sched?.delay} ημέρες σε σχέση με το πρόγραμμα."

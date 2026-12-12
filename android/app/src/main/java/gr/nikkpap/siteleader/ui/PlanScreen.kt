@@ -57,7 +57,7 @@ fun PlanScreen(vm: MainViewModel, p: ProjectV, openUnit: (String) -> Unit) {
     val plan = p.plan
     if (plan == null) {
         Column(Modifier.padding(16.dp)) {
-            GuideCard("🗺 Δεν υπάρχει ακόμα κάτοψη. Τη βάζει ο Site Manager στο PC (καρτέλα «🗺 Κάτοψη») με ένα σημείο για κάθε θεμέλιο/ζώνη.")
+            GuideCard("🗺 Δεν υπάρχει ακόμα κάτοψη. Τη βάζει ο Site Manager στο PC (καρτέλα «🗺 Κάτοψη») με ένα σημείο για κάθε θέση/ζώνη.")
         }
         return
     }

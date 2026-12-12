@@ -12,7 +12,7 @@ SiteLeader v1.2.0  (πρώην SiteProgress)
   • Ο ίδιος ο υπολογιστής μπορεί να είναι server για τα κινητά
 
 Στη 1.1.0:
-  1. Θεμέλια / ζώνες (πολλά θεμέλια σε ένα έργο, πίνακας θεμέλια × εργασίες)
+  1. Θέσεις / ζώνες (πολλές θέσεις σε ένα έργο, πίνακας θέσεις × εργασίες)
   2. Ποσότητες (m³, kg, m², τεμ.) – η πρόοδος βγαίνει αυτόματα
   3. Ημερήσιο ημερολόγιο (ποσότητα, συνεργείο, άτομα, μηχανήματα)
   4. Καμπύλη S προγραμματισμένη vs πραγματική, SPI, καθυστέρηση σε ημέρες
@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.40.0"
+APP_VERSION = "1.40.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -532,7 +532,7 @@ _ACC_WORDS = """
 ξυλοτύπων οπλισμός οπλισμού οπλισμοί αγκύρια αγκυρίων αγκύριο γειώσεις γειώσεων γείωση γείωσης σκυροδέτηση σκυροδέτησης
 σκυρόδεμα σκυροδέματος σκυροδέματα τοπογραφική τοπογραφικός τοπογραφικές χάραξη χάραξης επίχωση επίχωσης συμπύκνωση
 συμπύκνωσης καθαριότητας καθαριότητα αφαίρεση αφαίρεσης συντήρηση συντήρησης κανάλια καναλιών κανάλι καναλιού καλώδια καλωδίων
-καλώδιο καλωδίου σωληνώσεις σωληνώσεων σωλήνωση σωλήνας σωλήνων σωλήνες θεμελίωση θεμελίωσης θεμέλια θεμελίων θεμέλιο
+καλώδιο καλωδίου σωληνώσεις σωληνώσεων σωλήνωση σωλήνας σωλήνων σωλήνες θεμελίωση θεμελίωσης θέσεις θεμελίων θέση
 βάση βάσης βάσεις βάσεων νέα νέων νέο νέες νέος διάνοιξη διάνοιξης οπή οπής οπές οπών σύνδεση σύνδεσης αναμονή αναμονές
 αναμονών υφιστάμενο υφιστάμενου υφιστάμενα πλέγμα πλέγματος προπαρασκευαστικές προπαρασκευαστικά εργασίες εργασία εργασιών
 προστασία προστασίας πλάκα πλάκας πλάκες πλακών μόνωση μόνωσης στεγάνωση στεγάνωσης επιχωμάτωση επιχωμάτωσης κατασκευή
@@ -657,7 +657,7 @@ def _jd(v):
 
 def proj_rows(p):
     """Έργο → γραμμές βάσης {(kind, coll, id): (ord, json)}.
-    m = πεδίο έργου · i = στοιχείο λίστας με id (εργασίες, θεμέλια, ημερολόγιο…) · k = εγγραφή λεξικού (καιρός)."""
+    m = πεδίο έργου · i = στοιχείο λίστας με id (εργασίες, θέσεις, ημερολόγιο…) · k = εγγραφή λεξικού (καιρός)."""
     rows = {}
     for k, v in p.items():
         if (isinstance(v, list) and v and all(isinstance(x, dict) and "id" in x for x in v)
@@ -1798,7 +1798,7 @@ def weather_short(w):
 
 # ════════════════════════════════════════════════════════════════════
 #  6b. ΣΥΓΧΡΟΝΙΣΜΟΣ (χωρίς εξωτερικές βιβλιοθήκες – ίδιος κώδικας σε PC και πλακέτα)
-#      Κάθε στοιχείο (έργο, θεμέλιο, εργασία, εγγραφή, διακοπή) έχει «_u» = πότε άλλαξε.
+#      Κάθε στοιχείο (έργο, θέση, εργασία, εγγραφή, διακοπή) έχει «_u» = πότε άλλαξε.
 #      Η συγχώνευση κρατά το πιο πρόσφατο· οι διαγραφές γράφονται στο «_deleted».
 # ════════════════════════════════════════════════════════════════════
 SERVER_PORT = 8766
@@ -1991,7 +1991,7 @@ def unit_tasks(p, uid):
 
 
 def unit_current(p, uid):
-    """Η εργασία που «τρέχει» στο θεμέλιο (σε εξέλιξη, αλλιώς η πρώτη που δεν ξεκίνησε)."""
+    """Η εργασία που «τρέχει» στη θέση (σε εξέλιξη, αλλιώς η πρώτη που δεν ξεκίνησε)."""
     ts = unit_tasks(p, uid)
     prog = [t for t in ts if task_status(t) == "progress"]
     if prog:
@@ -2065,7 +2065,7 @@ def op_finish(p, t, date=None, force=False, who=""):
 
 
 def op_next(p, uid, date=None, force=False, who=""):
-    """➡ Επόμενο: κλείνει ό,τι τρέχει στο θεμέλιο και ξεκινά το επόμενο (ή ξεκινά το πρώτο)."""
+    """➡ Επόμενο: κλείνει ό,τι τρέχει στη θέση και ξεκινά το επόμενο (ή ξεκινά το πρώτο)."""
     date = date or today_iso()
     cur = unit_current(p, uid)
     if not cur:
@@ -2078,7 +2078,7 @@ def op_next(p, uid, date=None, force=False, who=""):
         if nxt:
             op_start(p, nxt, date, True, who)
             return True, f"✔ {cur['name']}  →  ▶ {nxt['name']}"
-        return True, f"✔ {cur['name']} – το θεμέλιο ολοκληρώθηκε 🎉"
+        return True, f"✔ {cur['name']} – η θέση ολοκληρώθηκε 🎉"
     return op_start(p, cur, date, force, who)
 
 
@@ -5163,7 +5163,7 @@ def cli_main(argv):
         for p in store.projects:
             c = Calc(p)
             print(f"  ✔ {p['name']}: {c.overall(p['tasks']):.1f}% · {len(p['tasks'])} εργασίες · "
-                  f"{len(p['units'])} θεμέλια · {len(p.get('log', []))} εγγραφές")
+                  f"{len(p['units'])} θέσεις · {len(p.get('log', []))} εγγραφές")
         if not store.projects:
             print("  (κανένα έργο ακόμα – συνδέστε το SiteLeader του υπολογιστή ή το κινητό)")
         return 0
@@ -5912,7 +5912,7 @@ def draw_gantt(fig, c, tasks):
     today = c.today
     units = {t.get("unit") for t in rows}
     if len(rows) > 30 and len(units) > 1:
-        title = "Χρονοδιάγραμμα ανά θεμέλιο / ζώνη"
+        title = "Χρονοδιάγραμμα ανά θέση / ζώνη"
         data = []
         for u in c.p["units"]:
             ts = [t for t in c.p["tasks"] if t.get("unit") == u["id"] and t in rows]
@@ -5974,10 +5974,10 @@ def draw_gantt(fig, c, tasks):
 
 def draw_units_bar(fig, c, tasks):
     fig.clear()
-    title = "Πρόοδος ανά θεμέλιο / ζώνη"
+    title = "Πρόοδος ανά θέση / ζώνη"
     us = [u for u in c.units_summary() if u["n"]]
     if len(us) < 2:
-        return _empty(fig, title, "Χρειάζονται 2+ θεμέλια με εργασίες")
+        return _empty(fig, title, "Χρειάζονται 2+ θέσεις με εργασίες")
     ax = fig.add_subplot(111)
     vals = [u["pct"] for u in us]
     cols = ["#27ae60" if v >= 99.99 else "#f39c12" if v > 0 else "#bdc3c7" for v in vals]
@@ -6011,7 +6011,7 @@ def draw_matrix(fig, c, tasks=None):
     units = [u for u in c.p["units"] if any(t.get("unit") == u["id"] for t in c.p["tasks"])]
     names = c.task_names()
     if not units or not names:
-        return _empty(fig, "Θεμέλια × Εργασίες")
+        return _empty(fig, "Θέσεις × Εργασίες")
     lookup = {(t.get("unit"), t["name"]): t for t in c.p["tasks"]}
     img = [[_cell_rgb(lookup.get((u["id"], n)), c) for n in names] for u in units]
     ax = fig.add_subplot(111)
@@ -6031,7 +6031,7 @@ def draw_matrix(fig, c, tasks=None):
     ax.set_yticks([y - 0.5 for y in range(1, len(units))], minor=True)
     ax.grid(which="minor", color="white", lw=1.2)
     ax.tick_params(which="minor", length=0)
-    ax.set_title("Θεμέλια × Εργασίες (% προόδου)", fontsize=11, fontweight="bold")
+    ax.set_title("Θέσεις × Εργασίες (% προόδου)", fontsize=11, fontweight="bold")
     fig.tight_layout()
 
 
@@ -6499,7 +6499,7 @@ def build_full_pdf(path, store, p, opts):
     story = []
     sub = f"Ημερομηνία έκθεσης: {dt.datetime.now():%d/%m/%Y %H:%M}"
     if unit_id:
-        sub += f"  ·  Θεμέλιο/ζώνη: {c.unit_name.get(unit_id, '')}"
+        sub += f"  ·  Θέση/ζώνη: {c.unit_name.get(unit_id, '')}"
     story += k.header(p, "ΑΝΑΦΟΡΑ ΠΡΟΟΔΟΥ ΕΡΓΑΣΙΩΝ", sub, store)
     story.append(Spacer(1, 4 * mm))
     story.append(k.info_table([("Τοποθεσία", p.get("location")), ("Κύριος έργου", p.get("client")),
@@ -6529,9 +6529,9 @@ def build_full_pdf(path, store, p, opts):
         story.append(Spacer(1, 1.5 * mm))
         story.append(k.P(txt, k.s))
 
-    # Θεμέλια
+    # Θέσεις
     if multi:
-        story.append(k.P("Πρόοδος ανά θεμέλιο / ζώνη", k.h))
+        story.append(k.P("Πρόοδος ανά θέση / ζώνη", k.h))
         rows = []
         for u in c.units_summary():
             if not u["n"]:
@@ -6541,7 +6541,7 @@ def build_full_pdf(path, store, p, opts):
             rows.append([k.para(u["unit"]["name"]), k.para(str(u["n"])), k.para(str(u["done"])),
                          k.para(str(u["progress"])), k.para(f"{min(st_):%d/%m/%Y}" if st_ else "—"),
                          k.P(f"<b>{u['pct']:.1f}%</b>")])
-        story.append(k.table(["Θεμέλιο / ζώνη", "Εργασίες", "Ολοκλ.", "Σε εξέλ.", "Έναρξη", "Πρόοδος"],
+        story.append(k.table(["Θέση / ζώνη", "Εργασίες", "Ολοκλ.", "Σε εξέλ.", "Έναρξη", "Πρόοδος"],
                              rows, [50, 16, 16, 16, 22, 20]))
         if opts.get("matrix", True):
             nu = len([u for u in c.units_summary() if u["n"]])
@@ -6551,7 +6551,7 @@ def build_full_pdf(path, store, p, opts):
 
     # Εργασίες
     story.append(k.P("Εργασίες", k.h))
-    head = (["#"] + (["Θεμέλιο"] if multi else []) +
+    head = (["#"] + (["Θέση"] if multi else []) +
             ["Εργασία", "Βαρ.", "Ποσότητα", "Έναρξη", "Λήξη", "Ημ.", "Προγρ.", "Πρόοδος", "Συμβ.", "Κατάσταση"])
     rows = []
     for i, t in enumerate(tasks, 1):
@@ -6610,7 +6610,7 @@ def build_full_pdf(path, store, p, opts):
                          k.para(fmt_date(q.get("date")) if qs != "pending" else "—"),
                          k.para(q.get("value", "") or "—"), k.para(q.get("limit", "") or "—"),
                          k.P(f"<font color='{col}'><b>{_h(QC_LABEL[qs].split(' ', 1)[1])}</b></font>")])
-        story.append(k.table(["Θεμέλιο", "Έλεγχος", "Ημερ.", "Μέτρηση", "Όριο", "Αποτέλεσμα"], rows,
+        story.append(k.table(["Θέση", "Έλεγχος", "Ημερ.", "Μέτρηση", "Όριο", "Αποτέλεσμα"], rows,
                              [24, 34, 12, 16, 16, 14], auto=True))
         story.append(k.P("Οι εργασίες μετά από έναν έλεγχο ξεκινούν μόνο όταν ο έλεγχος περάσει.", k.fn))
 
@@ -7705,7 +7705,7 @@ def build_weekly_pdf(path, store, p, d1, d2, opts):
 # ════════════════════════════════════════════════════════════════════
 #  9. EXCEL
 # ════════════════════════════════════════════════════════════════════
-XL_HEAD = ["Θεμέλιο", "Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσότητα",
+XL_HEAD = ["Θέση", "Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσότητα",
            "Προγρ. Έναρξη", "Προγρ. Λήξη", "Έναρξη", "Λήξη", "Πρόοδος %"]
 
 
@@ -7865,14 +7865,14 @@ def excel_export(path, p):
                               [STATUS_LABEL[task_status(x)], round(part_pct(x)), parse_date(x.get("start")),
                                parse_date(x.get("end")), x.get("weight", 1)])
         wsp = wb.create_sheet("Ανάλυση")
-        sheet(wsp, ["Θεμέλιο", "Εργασία"] + [f"Επίπεδο {i + 1}" for i in range(depth)] +
+        sheet(wsp, ["Θέση", "Εργασία"] + [f"Επίπεδο {i + 1}" for i in range(depth)] +
               ["Κατάσταση", "Πρόοδος %", "Έναρξη", "Τέλος", "Βάρος"], rows_p,
               [14, 36] + [16] * depth + [14, 10, 12, 12, 8])
         for row in wsp.iter_rows(min_row=2, min_col=depth + 5, max_col=depth + 6):
             for cell in row:
                 cell.number_format = "DD/MM/YYYY"
-    ws2 = wb.create_sheet("Θεμέλια")
-    sheet(ws2, ["Θεμέλιο", "Εργασίες", "Ολοκληρωμένες", "Σε εξέλιξη", "Πρόοδος %"],
+    ws2 = wb.create_sheet("Θέσεις")
+    sheet(ws2, ["Θέση", "Εργασίες", "Ολοκληρωμένες", "Σε εξέλιξη", "Πρόοδος %"],
           [[u["unit"]["name"], u["n"], u["done"], u["progress"], round(u["pct"], 2)] for u in c.units_summary()],
           [16, 10, 14, 12, 12])
     ws3 = wb.create_sheet("Ημερολόγιο")
@@ -7885,7 +7885,7 @@ def excel_export(path, p):
                    x.get("pct") if x.get("pct") not in (None, -1, "") else None, crew_text(x),
                    entry_workers(x) or None, entry_hours(p, x) if crew_lines(x) else None,
                    man_hours(p, x) or None, x.get("machines", ""), x.get("notes", "")])
-    sheet(ws3, ["Ημερομηνία", "Θεμέλιο", "Εργασία", "Ποσότητα", "Μονάδα", "%", "Προσωπικό", "Άτομα", "Ώρες",
+    sheet(ws3, ["Ημερομηνία", "Θέση", "Εργασία", "Ποσότητα", "Μονάδα", "%", "Προσωπικό", "Άτομα", "Ώρες",
                 "Ανθρωποώρες", "Μηχανήματα", "Σημειώσεις"], lr, [12, 12, 36, 10, 8, 6, 34, 7, 7, 11, 20, 30])
     wsc = wb.create_sheet("Προσωπικό")
     cr = []
@@ -7897,7 +7897,7 @@ def excel_export(path, p):
             hrs = float(y.get("hours") or 0) or entry_hours(p, x)
             cr.append([parse_date(x["date"]), y.get("sub", ""), y.get("trade", ""), int(y.get("n") or 0), hrs,
                        int(y.get("n") or 0) * hrs, c.unit_of(t), t["name"]])
-    sheet(wsc, ["Ημερομηνία", "Εργολάβος", "Ειδικότητα", "Άτομα", "Ώρες", "Ανθρωποώρες", "Θεμέλιο", "Εργασία"], cr,
+    sheet(wsc, ["Ημερομηνία", "Εργολάβος", "Ειδικότητα", "Άτομα", "Ώρες", "Ανθρωποώρες", "Θέση", "Εργασία"], cr,
           [12, 24, 22, 8, 8, 12, 16, 36])
     for row in wsc.iter_rows(min_row=2, max_col=1):
         for cell in row:
@@ -8571,7 +8571,7 @@ def msp_apply(p, s, opts, library=()):
     weights = msp_weights(leaves, opts.get("weights", "dur"))
     existing = {t.get("msp_uid"): t for t in p["tasks"] if t.get("msp_uid")} if upd else {}
     by_uid, added, updated, moved = {}, 0, 0, 0
-    grp_unit = {}                       # ομάδα χρονοδιαγράμματος → θεμέλιο (ακόμα κι αν το μετονόμασες)
+    grp_unit = {}                       # ομάδα χρονοδιαγράμματος → θέση (ακόμα κι αν το μετονόμασες)
     for L in msp_leaves(s, True):
         if L["uid"] in existing and L["uid"] in keyof:
             grp_unit.setdefault(keyof[L["uid"]], existing[L["uid"]].get("unit"))
@@ -8961,7 +8961,7 @@ class TaskDialog(QDialog):
             self.cb_unit.addItem(u["name"], u["id"])
         uid = t.get("unit") or unit_id or p["units"][0]["id"]
         self.cb_unit.setCurrentIndex(max(0, self.cb_unit.findData(uid)))
-        f.addRow("Θεμέλιο / ζώνη:", self.cb_unit)
+        f.addRow("Θέση / ζώνη:", self.cb_unit)
         self.cb_name = QComboBox(); self.cb_name.setEditable(True)
         self.cb_name.addItems([x["name"] for x in self.store.library])
         self.cb_name.setCurrentText(t.get("name", ""))
@@ -9028,7 +9028,7 @@ class TaskDialog(QDialog):
         # ── Εξαρτήσεις
         dw = QWidget(); dl = QVBoxLayout(dw)
         dl.addWidget(QLabel("Τσεκάρετε τις εργασίες που πρέπει να ολοκληρωθούν ΠΡΙΝ ξεκινήσει αυτή:"))
-        self.chk_all_units = QCheckBox("Εμφάνιση εργασιών από όλα τα θεμέλια")
+        self.chk_all_units = QCheckBox("Εμφάνιση εργασιών από όλες τις θέσεις")
         dl.addWidget(self.chk_all_units)
         self.lst_deps = QListWidget(); dl.addWidget(self.lst_deps)
         self._deps = set(t.get("deps", []))
@@ -9574,7 +9574,7 @@ class UnitsDialog(QDialog):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Νέα θεμέλια / ζώνες")
+        self.setWindowTitle("Νέες θέσεις / ζώνες")
         lay = QVBoxLayout(self)
         f = QFormLayout()
         self.ed_pre = QLineEdit("Θ"); f.addRow("Πρόθεμα:", self.ed_pre)
@@ -9601,11 +9601,11 @@ class UnitsDialog(QDialog):
 
 
 class MultiAddDialog(QDialog):
-    """Προσθήκη εργασιών βιβλιοθήκης σε πολλά θεμέλια, με αλυσίδα και αυτόματο πρόγραμμα."""
+    """Προσθήκη εργασιών βιβλιοθήκης σε πολλές θέσεις, με αλυσίδα και αυτόματο πρόγραμμα."""
 
     def __init__(self, parent, store, p, preselect_cat=None, preselect_unit=None):
         super().__init__(parent)
-        self.setWindowTitle("Προσθήκη εργασιών σε θεμέλια")
+        self.setWindowTitle("Προσθήκη εργασιών σε θέσεις")
         self.resize(760, 560)
         self.p = p
         lay = QVBoxLayout(self)
@@ -9623,7 +9623,7 @@ class MultiAddDialog(QDialog):
         l1.addWidget(self.lst_t)
         l1.addWidget(QLabel("<i>Σύρετε για να αλλάξετε τη σειρά.</i>"))
         h.addWidget(g1, 3)
-        g2 = QGroupBox("2. Θεμέλια / ζώνες"); l2 = QVBoxLayout(g2)
+        g2 = QGroupBox("2. Θέσεις / ζώνες"); l2 = QVBoxLayout(g2)
         self.lst_u = QListWidget()
         for u in p["units"]:
             it = QListWidgetItem(u["name"]); it.setData(Qt.ItemDataRole.UserRole, u["id"])
@@ -9640,22 +9640,22 @@ class MultiAddDialog(QDialog):
         h.addWidget(g2, 2)
         lay.addLayout(h)
         g3 = QGroupBox("3. Επιλογές"); f = QFormLayout(g3)
-        self.chk_chain = QCheckBox("Αλυσίδα εξαρτήσεων: κάθε εργασία περιμένει την προηγούμενη στο ίδιο θεμέλιο")
+        self.chk_chain = QCheckBox("Αλυσίδα εξαρτήσεων: κάθε εργασία περιμένει την προηγούμενη στην ίδια θέση")
         self.chk_chain.setChecked(True); f.addRow(self.chk_chain)
-        self.chk_skip = QCheckBox("Παράλειψη αν υπάρχει ήδη στο θεμέλιο"); self.chk_skip.setChecked(True); f.addRow(self.chk_skip)
+        self.chk_skip = QCheckBox("Παράλειψη αν υπάρχει ήδη στη θέση"); self.chk_skip.setChecked(True); f.addRow(self.chk_skip)
         self.chk_plan = QCheckBox("Αυτόματο πρόγραμμα (ημέρες από τη βιβλιοθήκη)"); self.chk_plan.setChecked(True)
         f.addRow(self.chk_plan)
         self.de_start = make_date_edit()
         f.addRow("Έναρξη 1ου θεμελίου:", self.de_start)
         self.sp_off = QSpinBox(); self.sp_off.setRange(0, 365); self.sp_off.setValue(1); self.sp_off.setSuffix(" εργάσιμες ημ.")
-        f.addRow("Κάθε επόμενο θεμέλιο ξεκινά μετά από:", self.sp_off)
+        f.addRow("Κάθε επόμενη θέση ξεκινά μετά από:", self.sp_off)
         self.chk_plan.toggled.connect(lambda on: (self.de_start.setEnabled(on), self.sp_off.setEnabled(on)))
         lay.addWidget(g3)
         bb = ok_cancel(self, "Προσθήκη"); bb.accepted.connect(self._ok); lay.addWidget(bb)
 
     def _ok(self):
         if not self.items() or not self.units():
-            QMessageBox.warning(self, "Προσθήκη", "Επιλέξτε τουλάχιστον μία εργασία και ένα θεμέλιο.")
+            QMessageBox.warning(self, "Προσθήκη", "Επιλέξτε τουλάχιστον μία εργασία και μία θέση.")
             return
         self.accept()
 
@@ -10091,7 +10091,7 @@ class LibraryItemDialog(QDialog):
         self.cb_u.setCurrentText(x.get("uom", "")); f.addRow("Μονάδα:", self.cb_u)
         self.sp_q = QDoubleSpinBox(); self.sp_q.setRange(0, 1e9); self.sp_q.setDecimals(2)
         self.sp_q.setSpecialValueText("—"); self.sp_q.setValue(float(x.get("qty", 0) or 0))
-        f.addRow("Ποσότητα ανά θεμέλιο:", self.sp_q)
+        f.addRow("Ποσότητα ανά θέση:", self.sp_q)
         self.sp_d = QSpinBox(); self.sp_d.setRange(1, 999); self.sp_d.setValue(int(x.get("days", 1) or 1))
         self.sp_d.setSuffix(" ημέρες"); f.addRow("Τυπική διάρκεια:", self.sp_d)
         self.ed_chk = QPlainTextEdit("\n".join(x.get("checklist", [])))
@@ -10319,9 +10319,9 @@ class PdfOptionsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("PDF Report – επιλογές")
         lay = QVBoxLayout(self)
-        self.chk_unit = QCheckBox("Μόνο το επιλεγμένο θεμέλιο / ζώνη")
+        self.chk_unit = QCheckBox("Μόνο η επιλεγμένη θέση / ζώνη")
         self.chk_unit.setEnabled(bool(unit_id)); self.chk_unit.setChecked(bool(unit_id))
-        self.chk_matrix = QCheckBox("Πίνακας θεμέλια × εργασίες"); self.chk_matrix.setChecked(True)
+        self.chk_matrix = QCheckBox("Πίνακας θέσεις × εργασίες"); self.chk_matrix.setChecked(True)
         self.chk_log = QCheckBox("Ημερήσιο ημερολόγιο"); self.chk_log.setChecked(bool(p.get("log")))
         self.chk_ph = QCheckBox("Φωτογραφίες"); self.chk_ph.setChecked(any(t.get("photos") for t in p["tasks"]))
         for w in (self.chk_unit, self.chk_matrix, self.chk_log, self.chk_ph):
@@ -10555,7 +10555,7 @@ class StopQuickDialog(QDialog):
 
 
 class UnitDialog(QDialog):
-    """Ένα θεμέλιο: όλες οι εργασίες του με μεγάλα κουμπιά ▶ ✔."""
+    """Μία θέση: όλες οι εργασίες του με μεγάλα κουμπιά ▶ ✔."""
 
     def __init__(self, win, uid):
         super().__init__(win)
@@ -10830,7 +10830,7 @@ class TodayPanel(QWidget):
         v.addLayout(bh)
         # πλακίδια
         tl = QHBoxLayout()
-        self.t_title = QLabel("<b style='font-size:15px'>🧱 Θεμέλια / ζώνες</b>  "
+        self.t_title = QLabel("<b style='font-size:15px'>🧱 Θέσεις / ζώνες</b>  "
                               f"<span style='color:{T['muted']}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>")
         tl.addWidget(self.t_title, 1)
         v.addLayout(tl)
@@ -10880,8 +10880,8 @@ class TodayPanel(QWidget):
                                "(.mpp / .xml / .xer – ή σύρε το αρχείο μέσα στο παράθυρο) ή <b>✍ χειροκίνητα</b> με "
                                "δικά σου επίπεδα και εργασίες.",
                         "🧙 Ξεκίνα τον οδηγό", w.new_project)
-            return ("tasks", "<b>Βήμα 2:</b> Πρόσθεσε εργασίες στα θεμέλια (π.χ. όλη τη Θεμελίωση).",
-                    "➕ Εργασίες σε θεμέλια", lambda: w.multi_add(preselect_cat="Θεμελίωση", unit_id=None))
+            return ("tasks", "<b>Βήμα 2:</b> Πρόσθεσε εργασίες στις θέσεις (π.χ. όλη τη Θεμελίωση).",
+                    "➕ Εργασίες σε θέσεις", lambda: w.multi_add(preselect_cat="Θεμελίωση", unit_id=None))
         if not any(t.get("start") for t in p["tasks"]):
             return ("first", "<b>Βήμα 3:</b> Όταν ξεκινήσει η πρώτη εργασία, πάτησε <b>▶</b> στο πλακίδιο του θεμελίου "
                              "ή «▶ Ξεκινάει κάτι». Η εφαρμογή γράφει μόνη της το ημερολόγιο.",
@@ -10972,7 +10972,7 @@ class TodayPanel(QWidget):
         self.b_undo.setEnabled(bool(w.undo_stack) and not w.readonly)
         tiles = [UnitTile(w, p, u, c) for u in p["units"] if unit_tasks(p, u["id"])]
         if not tiles:
-            ph = QLabel(f"<div style='font-size:16px;color:{T['muted']};padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>"
+            ph = QLabel(f"<div style='font-size:16px;color:{T['muted']};padding:40px'>🧱 Δεν υπάρχουν ακόμα θέσεις με εργασίες.<br><br>"
                         "Πάτα <b>🧙 Ξεκίνα τον οδηγό</b> στην κίτρινη μπάρα – σε 1 λεπτό είναι όλα έτοιμα.</div>")
             ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
             tiles = [ph]
@@ -11650,7 +11650,7 @@ def tree_excel(tree, rebuild=None, stretch=True):
     tree._sorter = _TreeSorter(tree, rebuild)
 
 
-# ── Πίνακες (QTableWidget) σαν Excel: ίδια συμπεριφορά παντού (Ημερολόγιο, Θεμέλια, Καιρός, εισαγωγή…)
+# ── Πίνακες (QTableWidget) σαν Excel: ίδια συμπεριφορά παντού (Ημερολόγιο, Θέσεις, Καιρός, εισαγωγή…)
 ORIG_ROLE = Qt.ItemDataRole.UserRole + 9
 _QTWI = QTableWidgetItem
 
@@ -12299,7 +12299,7 @@ class BreakdownView(QWidget):
                                 "path": list(key), "tip": f"{t['name']}\n{c.unit_of(t)}\n{PATH_SEP.join(key)}"})
 
     def _collapse(self):
-        """Δείχνει μόνο το 1ο επίπεδο (θεμέλια ή εργασίες / ομάδες)."""
+        """Δείχνει μόνο το 1ο επίπεδο (θέσεις ή εργασίες / ομάδες)."""
         self.tree.collapseAll()
         for i in range(self.tree.topLevelItemCount()):
             top = self.tree.topLevelItem(i)
@@ -12755,7 +12755,7 @@ class TaskTree(QTreeWidget):
 
 class TaskOrderDialog(QDialog):
     """🔢 Σειρά εργασιών ενός θεμελίου (π.χ. Τοπογράφος → Εκσκαφή → Εξυγίανση → Δοκιμές → Οπλισμός…),
-    προαιρετικά σύνδεση στη σειρά και ίδια σειρά σε όλα τα θεμέλια."""
+    προαιρετικά σύνδεση στη σειρά και ίδια σειρά σε όλες τις θέσεις."""
 
     def __init__(self, win, unit_id=None):
         super().__init__(win)
@@ -12772,7 +12772,7 @@ class TaskOrderDialog(QDialog):
                 self.cb_u.addItem(u["name"], u["id"])
         if unit_id is not None and self.cb_u.findData(unit_id) >= 0:
             self.cb_u.setCurrentIndex(self.cb_u.findData(unit_id))
-        f.addRow("Θεμέλιο / ζώνη:", self.cb_u)
+        f.addRow("Θέση / ζώνη:", self.cb_u)
         lay.addLayout(f)
         h = QHBoxLayout()
         self.lst = QListWidget()
@@ -12788,12 +12788,12 @@ class TaskOrderDialog(QDialog):
         self.ck_chain = QCheckBox("🔗 Σύνδεση στη σειρά: η καθεμία ξεκινά όταν τελειώσει η προηγούμενη")
         self.ck_chain.setToolTip("Οι ημερομηνίες προγράμματος ξαναϋπολογίζονται αυτόματα.\n"
                                  "Συνδέσεις με εργασίες άλλων θεμελίων μένουν όπως είναι.")
-        self.ck_all = QCheckBox("Ίδια σειρά και σε όλα τα άλλα θεμέλια που έχουν τις ίδιες εργασίες")
+        self.ck_all = QCheckBox("Ίδια σειρά και σε όλες τις άλλες θέσεις που έχουν τις ίδιες εργασίες")
         lay.addWidget(self.ck_chain)
         lay.addWidget(self.ck_all)
         hb_ = QHBoxLayout()
         b_ = QPushButton("💾 Αποθήκευση της σειράς ως πρότυπο…")
-        b_.setToolTip("Για να τη βάζετε με ένα κλικ σε νέα θεμέλια (📋 Από πρότυπο σειράς)")
+        b_.setToolTip("Για να τη βάζετε με ένα κλικ σε νέες θέσεις (📋 Από πρότυπο σειράς)")
         b_.clicked.connect(self._save_tpl)
         hb_.addWidget(b_); hb_.addStretch()
         lay.addLayout(hb_)
@@ -12829,7 +12829,7 @@ class TaskOrderDialog(QDialog):
         return [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())]
 
     def _save_tpl(self):
-        nm, ok = QInputDialog.getText(self, "Πρότυπο", "Όνομα προτύπου:", text="Θεμέλιο – " +
+        nm, ok = QInputDialog.getText(self, "Πρότυπο", "Όνομα προτύπου:", text="Θέση – " +
                                       (self.cb_u.currentText().split("›")[-1].strip() or "σειρά"))
         if not ok or not nm.strip():
             return
@@ -12846,7 +12846,7 @@ class TaskOrderDialog(QDialog):
 
 
 def apply_task_order(p, uid, order_ids, chain=False, all_units=False):
-    """Νέα σειρά εργασιών σε ένα θεμέλιο (και προαιρετικά σε όσα έχουν τις ίδιες εργασίες)."""
+    """Νέα σειρά εργασιών σε μία θέση (και προαιρετικά σε όσα έχουν τις ίδιες εργασίες)."""
     by = {t["id"]: t for t in p["tasks"]}
     names = [_noacc(by[i]["name"]) for i in order_ids if i in by]
     units = [uid] + ([u["id"] for u in p["units"] if u["id"] != uid] if all_units else [])
@@ -12882,8 +12882,8 @@ def apply_task_order(p, uid, order_ids, chain=False, all_units=False):
 
 
 def apply_template(p, tpl, unit_ids, start, stagger=False, skip_existing=True, library=()):
-    """📋 Δημιουργεί σε κάθε θεμέλιο τις εργασίες του προτύπου, συνδεδεμένες στη σειρά, με ημερομηνίες.
-    stagger: το ίδιο συνεργείο πάει από θεμέλιο σε θεμέλιο (κάθε βήμα μετά το ίδιο βήμα του προηγούμενου)."""
+    """📋 Δημιουργεί σε κάθε θέση τις εργασίες του προτύπου, συνδεδεμένες στη σειρά, με ημερομηνίες.
+    stagger: το ίδιο συνεργείο πάει από θέση σε θέση (κάθε βήμα μετά το ίδιο βήμα του προηγούμενου)."""
     mode, hol = int(p.get("day_mode", 0)), plan_holidays(p)
     start = next_work(start, mode, hol)
     made, prev_unit = [], {}
@@ -13091,7 +13091,7 @@ class TemplateEditDialog(QDialog):
 
 
 class TemplateApplyDialog(QDialog):
-    """📋 Εφαρμογή προτύπου σε ένα ή πολλά θεμέλια, με ημερομηνία έναρξης."""
+    """📋 Εφαρμογή προτύπου σε μία ή πολλές θέσεις, με ημερομηνία έναρξης."""
 
     def __init__(self, win, tpl_id=None, unit_id=None):
         super().__init__(win)
@@ -13110,7 +13110,7 @@ class TemplateApplyDialog(QDialog):
         self.lbl_steps = WrapLabel()
         self.lbl_steps.setStyleSheet(f"color:{T['muted']};")
         lay.addWidget(self.lbl_steps)
-        lay.addWidget(QLabel("2️⃣ Σε ποια θεμέλια:"))
+        lay.addWidget(QLabel("2️⃣ Σε ποια θέσεις:"))
         self.lst = QListWidget()
         for u in self.p["units"]:
             it = QListWidgetItem(u["name"])
@@ -13120,17 +13120,17 @@ class TemplateApplyDialog(QDialog):
             self.lst.addItem(it)
         lay.addWidget(self.lst, 1)
         hn = QHBoxLayout()
-        self.ed_new = QLineEdit(); self.ed_new.setPlaceholderText("ή νέα θεμέλια, π.χ. Ζυγός 1, Ζυγός 2 (με κόμμα)")
+        self.ed_new = QLineEdit(); self.ed_new.setPlaceholderText("ή νέες θέσεις, π.χ. Ζυγός 1, Ζυγός 2 (με κόμμα)")
         hn.addWidget(QLabel("➕")); hn.addWidget(self.ed_new, 1)
         lay.addLayout(hn)
         f2 = QFormLayout()
         self.de = make_date_edit(next_work(dt.date.today(), int(self.p.get("day_mode", 0)), plan_holidays(self.p)).isoformat())
         f2.addRow("3️⃣ Έναρξη:", self.de)
         self.cb_mode = QComboBox()
-        self.cb_mode.addItems(["Όλα τα θεμέλια ξεκινούν μαζί",
-                               "Το ίδιο συνεργείο πάει από θεμέλιο σε θεμέλιο (κλιμακωτά)"])
+        self.cb_mode.addItems(["Όλες οι θέσεις ξεκινούν μαζί",
+                               "Το ίδιο συνεργείο πάει από θέση σε θέση (κλιμακωτά)"])
         f2.addRow("Συνεργεία:", self.cb_mode)
-        self.ck_skip = QCheckBox("Παράλειψη εργασιών που υπάρχουν ήδη στο θεμέλιο (μόνο σύνδεση)")
+        self.ck_skip = QCheckBox("Παράλειψη εργασιών που υπάρχουν ήδη στη θέση (μόνο σύνδεση)")
         self.ck_skip.setChecked(True)
         f2.addRow("", self.ck_skip)
         lay.addLayout(f2)
@@ -13160,7 +13160,7 @@ class TemplateApplyDialog(QDialog):
         if not self.tpl():
             return
         if not ids and not new:
-            QMessageBox.information(self, "Πρότυπο", "Τσεκάρετε θεμέλια ή γράψτε νέα.")
+            QMessageBox.information(self, "Πρότυπο", "Τσεκάρετε θέσεις ή γράψτε νέες.")
             return
         self.accept()
 
@@ -14146,7 +14146,7 @@ class MspImportDialog(QDialog):
         self.ck_prog.setChecked(True)
         self.ck_prog.setVisible(any(L["pct"] for L in self.leaves))
         f.addRow("Βαρύτητα:", self.cb_w)
-        f.addRow("Θεμέλια / ζώνες:", self.cb_u)
+        f.addRow("Θέσεις / ζώνες:", self.cb_u)
         f.addRow("", self.ck_prog)
         lay.addLayout(f)
         hint = QLabel(f"<span style='color:{T['muted']}'>Ξετσεκάρετε ό,τι δεν θέλετε · διπλό κλικ στη «Ζώνη» για μετονομασία "
@@ -15124,7 +15124,7 @@ class StructureEditor(QWidget):
         btn("▼", lambda: self.move(1), "Κάτω").setFixedWidth(34)
         btn("🗑", self.delete, "Διαγραφή (Del)").setFixedWidth(38)
         h.addStretch()
-        btn("🧱 Γρήγορο γέμισμα…", self.quick_fill, "Π.χ. 10 θεμέλια Θ1…Θ10 με τις ίδιες εργασίες")
+        btn("🧱 Γρήγορο γέμισμα…", self.quick_fill, "Π.χ. 10 θέσεις Θ1…Θ10 με τις ίδιες εργασίες")
         v.addLayout(h)
         self.tree = StructureTree(self)
         self.tree.parent_dialog_delete = self.delete
@@ -15332,7 +15332,7 @@ class StructureEditor(QWidget):
 
 
 def apply_structure(p, struct, start=None, chain=True, offset=0):
-    """Εφαρμόζει τη δομή του δέντρου στο έργο: ομάδες → θεμέλια/ζώνες (όνομα «Α › Β»), εργασίες με σειρά.
+    """Εφαρμόζει τη δομή του δέντρου στο έργο: ομάδες → θέσεις/ζώνες (όνομα «Α › Β»), εργασίες με σειρά.
     Υπάρχουσες εργασίες κρατούν πρόοδο, ημερολόγιο και φωτογραφίες· νέες παίρνουν πρόγραμμα· όσες λείπουν διαγράφονται."""
     mode = int(p.get("day_mode", 0))
     by_name = {}
@@ -15345,7 +15345,7 @@ def apply_structure(p, struct, start=None, chain=True, offset=0):
         name = PATH_SEP.join(path) if path else "Γενικά"
         u = by_name.get(name)
         if u is None and orig and orig in by_name and by_name[orig]["id"] not in seen_u:
-            u = by_name.pop(orig)                         # μετονομασία: ίδιο θεμέλιο, νέο όνομα
+            u = by_name.pop(orig)                         # μετονομασία: ίδια θέση, νέο όνομα
             u["name"] = name
             by_name[name] = u
         if u is None:
@@ -17487,7 +17487,7 @@ def dxf_to_png(fn, out, max_px=4000):
 
 
 class PlanPanel(QWidget):
-    """🗺 Κάτοψη προόδου: εικόνα/PDF του έργου με ένα σημείο ανά θεμέλιο/ζώνη, χρωματισμένο με την πρόοδο."""
+    """🗺 Κάτοψη προόδου: εικόνα/PDF του έργου με ένα σημείο ανά θέση/ζώνη, χρωματισμένο με την πρόοδο."""
 
     def __init__(self, win):
         super().__init__()
@@ -17503,7 +17503,7 @@ class PlanPanel(QWidget):
         h.addWidget(QLabel("Σημείο για:"))
         self.cb = QComboBox(); self.cb.setMinimumWidth(220)
         h.addWidget(self.cb)
-        btn("📍 Τοποθέτηση", self.start_place, "Διάλεξε θεμέλιο/ζώνη και κάνε κλικ πάνω στην κάτοψη")
+        btn("📍 Τοποθέτηση", self.start_place, "Διάλεξε θέση/ζώνη και κάνε κλικ πάνω στην κάτοψη")
         btn("🗑 Αφαίρεση σημείου", self.remove_pin)
         self.sp_size = QSpinBox(); self.sp_size.setRange(6, 200); self.sp_size.setSuffix(" px")
         self.sp_size.setToolTip("Μέγεθος σημείων"); self.sp_size.valueChanged.connect(self._size_changed)
@@ -17550,7 +17550,7 @@ class PlanPanel(QWidget):
         img = pl.get("image")
         path = self.win.store.photo_path(img) if img else None
         if not path or not os.path.isfile(path):
-            self.hint.setText("ℹ Βάλε την κάτοψη του έργου («📂 Κάτοψη») και μετά τοποθέτησε ένα σημείο για κάθε θεμέλιο/ζώνη. "
+            self.hint.setText("ℹ Βάλε την κάτοψη του έργου («📂 Κάτοψη») και μετά τοποθέτησε ένα σημείο για κάθε θέση/ζώνη. "
                               "Τα σημεία παίρνουν μόνα τους χρώμα από την πρόοδο – και φαίνονται και στο κινητό.")
             return
         pm = QPixmap(path)
@@ -17592,7 +17592,7 @@ class PlanPanel(QWidget):
             lb.setZValue(4)
             self.items[pin["unit"]] = el
         n = len([pp for pp in pl.get("pins", []) if pp.get("unit") in summ])
-        self.hint.setText(f"🗺 {n}/{len(self.win.project['units'])} θεμέλια/ζώνες στην κάτοψη." +
+        self.hint.setText(f"🗺 {n}/{len(self.win.project['units'])} θέσεις/ζώνες στην κάτοψη." +
                           (" · 📍 Κάνε κλικ στη θέση του: " + (self.cb.currentText().strip()) if self.placing else ""))
         if not getattr(self, "_fitted", False):
             self._fitted = True
@@ -17689,7 +17689,7 @@ class PlanPanel(QWidget):
                 self.placing = None
                 self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.view.unsetCursor()
-                # επόμενο θεμέλιο χωρίς σημείο
+                # επόμενη θέση χωρίς σημείο
                 have = {pp["unit"] for pp in pins}
                 for i in range(self.cb.count()):
                     if self.cb.itemData(i) not in have:
@@ -17922,7 +17922,7 @@ HELP_HTML = f"""
 </ol>
 <p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>
 <h3>Νέο έργο</h3>
-<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσα θεμέλια, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>
+<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσες θέσεις, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>
 <h3>🧩 Ανάλυση εργασίας (καθημερινή δουλειά)</h3>
 <p>Οι εργασίες του χρονοδιαγράμματος (π.χ. <b>ΕΚΣΚΑΦΗ</b>) σπάνε σε υπο-εργασίες με επίπεδα, π.χ.
 <b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.
@@ -17935,7 +17935,7 @@ HELP_HTML = f"""
 <p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>
 (<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>
 <h3>📅 Χρονοδιάγραμμα MS Project</h3>
-<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θεμέλια/ζώνες,
+<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θέσεις/ζώνες,
 ημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.
 Βαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει
 <b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.
@@ -17961,7 +17961,7 @@ HELP_HTML = f"""
 # ════════════════════════════════════════════════════════════════════
 #  11. ΚΥΡΙΟ ΠΑΡΑΘΥΡΟ
 # ════════════════════════════════════════════════════════════════════
-COLS = ["#", "Θεμέλιο", "Εργασία", "Βαρ.", "Ποσότητα", "Έναρξη", "Λήξη", "Ημέρες", "Προγρ.", "Πρόοδος",
+COLS = ["#", "Θέση", "Εργασία", "Βαρ.", "Ποσότητα", "Έναρξη", "Λήξη", "Ημέρες", "Προγρ.", "Πρόοδος",
         "Συμβολή", "Κατάσταση", "✓", "📷", "Πρόγραμμα", "Πρόβλεψη"]
 
 
@@ -19698,7 +19698,7 @@ class MainWindow(QMainWindow):
         self.cb_proj.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cb_proj.setMinimumContentsLength(22)
         self.cb_proj.currentIndexChanged.connect(self._project_changed)
-        l2 = QLabel("Θεμέλιο / ζώνη:"); l2.setStyleSheet(f"font-weight:bold;color:{T['text']};")
+        l2 = QLabel("Θέση / ζώνη:"); l2.setStyleSheet(f"font-weight:bold;color:{T['text']};")
         self.cb_unit = QComboBox(); self.cb_unit.setMinimumWidth(180)
         self.cb_unit.currentIndexChanged.connect(lambda *_: self.refresh())
         self.cb_proj.view().setMinimumWidth(700)
@@ -19822,14 +19822,14 @@ class MainWindow(QMainWindow):
         self.tab_bd = self.bd
         self.tabs.addTab(self.bd, "🧩 Ανάλυση έργου")
 
-        # ── Tab θεμέλια
+        # ── Tab θέσεις
         w2 = QWidget(); l2 = QVBoxLayout(w2)
         hb = QHBoxLayout()
-        self._btn(hb, "🧱 Νέα θεμέλια (μαζικά)", self.units_add,
+        self._btn(hb, "🧱 Νέες θέσεις (μαζικά)", self.units_add,
                   style="QPushButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;border-radius:7px;} QPushButton:hover{background:#1b6fc2;} QPushButton:disabled{background:#7f8c8d;}")
-        self._btn(hb, "➕ Εργασίες σε θεμέλια", lambda: self.multi_add())
+        self._btn(hb, "➕ Εργασίες σε θέσεις", lambda: self.multi_add())
         self._btn(hb, "✏️ Μετονομασία", self.unit_rename)
-        self._btn(hb, "📋 Αντιγραφή θεμελίου", self.unit_clone, "Νέο θεμέλιο με τις ίδιες εργασίες (χωρίς πρόοδο)")
+        self._btn(hb, "📋 Αντιγραφή θεμελίου", self.unit_clone, "Νέα θέση με τις ίδιες εργασίες (χωρίς πρόοδο)")
         self._btn(hb, "🗑 Διαγραφή θεμελίου", self.unit_delete)
         hb.addStretch()
         l2.addLayout(hb)
@@ -19842,7 +19842,7 @@ class MainWindow(QMainWindow):
         table_excel(self.mtx, rebuild=lambda: self.refresh_matrix(), stretch=False)
         l2.addWidget(self.mtx, 1)
         self.tab_units = w2
-        self.tabs.addTab(w2, "🧱 Θεμέλια")
+        self.tabs.addTab(w2, "🧱 Θέσεις")
 
         # ── Tab ημερολόγιο
         w3 = QWidget(); l3 = QVBoxLayout(w3)
@@ -19873,7 +19873,7 @@ class MainWindow(QMainWindow):
         hb.addStretch()
         l3.addLayout(hb)
         self.log_tbl = QTableWidget(0, 12)
-        self.log_tbl.setHorizontalHeaderLabels(["Ημερομηνία", "Θεμέλιο", "Εργασία", "Ποσότητα", "%", "👷 Προσωπικό",
+        self.log_tbl.setHorizontalHeaderLabels(["Ημερομηνία", "Θέση", "Εργασία", "Ποσότητα", "%", "👷 Προσωπικό",
                                                 "Άτομα", "Ώρες", "Ανθρ.ώρες", "Μηχανήματα", "Καιρός", "Σημειώσεις"])
         self.log_tbl.verticalHeader().setVisible(False)
         self.log_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -19973,7 +19973,7 @@ class MainWindow(QMainWindow):
         # ── Tab βιβλιοθήκη
         w6 = QWidget(); l6 = QVBoxLayout(w6)
         l6.addWidget(QLabel("Αυτές οι εργασίες εμφανίζονται στο μενού «➕ Προσθήκη εργασίας». Διπλό κλικ για αλλαγή "
-                            "(βαρύτητα, μονάδα, ποσότητα ανά θεμέλιο, διάρκεια, λίστα ελέγχου)."))
+                            "(βαρύτητα, μονάδα, ποσότητα ανά θέση, διάρκεια, λίστα ελέγχου)."))
         hl = QHBoxLayout()
         self._btn(hl, "➕ Νέα εργασία μενού", self.lib_add)
         self._btn(hl, "✏️ Επεξεργασία", self.lib_edit)
@@ -19985,7 +19985,7 @@ class MainWindow(QMainWindow):
         l6.addLayout(hl)
         self.lib_table = QTreeWidget()
         self.lib_table.setColumnCount(7)
-        self.lib_table.setHeaderLabels(["Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσ./θεμέλιο",
+        self.lib_table.setHeaderLabels(["Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσ./θέση",
                                         "Διάρκεια", "Λίστα ελέγχου"])
         self.lib_table.setRootIsDecorated(False)
         self.lib_table.setAlternatingRowColors(True)
@@ -19997,7 +19997,7 @@ class MainWindow(QMainWindow):
         gt = QGroupBox("📋 Πρότυπα σειράς εργασιών (ολόκληρη η σειρά ενός θεμελίου με συνδέσεις και 🧪 ελέγχους)")
         lt = QVBoxLayout(gt)
         ht = QHBoxLayout()
-        self._btn(ht, "📋 Εφαρμογή σε θεμέλια…", lambda: self.template_apply(self._tpl_sel()))
+        self._btn(ht, "📋 Εφαρμογή σε θέσεις…", lambda: self.template_apply(self._tpl_sel()))
         self._btn(ht, "➕ Νέο πρότυπο", self.template_new)
         self._btn(ht, "✏️ Επεξεργασία", self.template_edit)
         self._btn(ht, "⧉ Αντίγραφο", self.template_copy)
@@ -20013,13 +20013,13 @@ class MainWindow(QMainWindow):
         self.viewer = MspViewer(self)
         self.tab_msp = self.viewer
         self.tabs.addTab(self.viewer, "📅 Χρονοδιάγραμμα")
-        # προς το παρόν κρυφές (ο κώδικας μένει): «Ανάλυση έργου» και «Θεμέλια» – η ανάλυση και οι ομάδες
+        # προς το παρόν κρυφές (ο κώδικας μένει): «Ανάλυση έργου» και «Θέσεις» – η ανάλυση και οι ομάδες
         # θεμελίων φαίνονται ήδη μέσα στον πίνακα Εργασίες. Επαναφορά: "show_all_tabs": true στο config.
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
                          "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs,
                          "plan": self.tab_plan}
-        # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θεμέλια)
+        # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θέσεις)
         #                 · Διαγράμματα · Βιβλιοθήκη
         for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "plan", "tasks", "bd", "units",
                                   "charts", "library")):
@@ -20607,7 +20607,7 @@ class MainWindow(QMainWindow):
     def _rename_group(self, key):
         old = key[-1]
         new, ok = QInputDialog.getText(self, "Μετονομασία ομάδας",
-                                       f"Νέο όνομα για «{old}»\n(αλλάζει σε όλα τα θεμέλια που ανήκουν εδώ):", text=old)
+                                       f"Νέο όνομα για «{old}»\n(αλλάζει σε όλες τις θέσεις που ανήκουν εδώ):", text=old)
         new = nice_name(" ".join((new or "").split()))
         if not ok or not new or new == old:
             return
@@ -20622,7 +20622,7 @@ class MainWindow(QMainWindow):
             self._save()
             self._fill_units(self.cur_unit())
             self.refresh()
-            self.statusBar().showMessage(f"✏️ «{old}» → «{new}» ({n} θεμέλι{'ο' if n == 1 else 'α'})", 6000)
+            self.statusBar().showMessage(f"✏️ «{old}» → «{new}» ({n} θέσ{'η' if n == 1 else 'εις'})", 6000)
 
     def _task_row(self):
         it = self.table.currentItem()
@@ -20767,7 +20767,7 @@ class MainWindow(QMainWindow):
         self.row_tasks = tasks
         fcast = forecast(p)
         multi = len(p["units"]) > 1
-        self.table.setColumnHidden(1, True)          # το θεμέλιο φαίνεται ως ομάδα (βελάκι) πάνω από τις εργασίες
+        self.table.setColumnHidden(1, True)          # η θέση φαίνεται ως ομάδα (βελάκι) πάνω από τις εργασίες
         self.table.setUpdatesEnabled(False)
         self.table.blockSignals(True)
         self.table.clear()
@@ -21003,7 +21003,7 @@ class MainWindow(QMainWindow):
         self.mtx.clear()
         self.mtx.setRowCount(len(units))
         self.mtx.setColumnCount(len(names) + 3)
-        self.mtx.setHorizontalHeaderLabels(["Θεμέλιο / ζώνη", "Σύνολο", "Εργασίες"] + [_short(n, 18) for n in names])
+        self.mtx.setHorizontalHeaderLabels(["Θέση / ζώνη", "Σύνολο", "Εργασίες"] + [_short(n, 18) for n in names])
         self.mtx.verticalHeader().setVisible(False)
         for j, n in enumerate(names):
             self.mtx.horizontalHeaderItem(j + 3).setToolTip(n)
@@ -21052,7 +21052,7 @@ class MainWindow(QMainWindow):
     def _sel_unit(self):
         r = orig_row(self.mtx, self.mtx.currentRow())
         if r < 0 or r >= len(self.project["units"]):
-            QMessageBox.information(self, "Θεμέλια", "Επιλέξτε πρώτα ένα θεμέλιο (γραμμή) από τον πίνακα.")
+            QMessageBox.information(self, "Θέσεις", "Επιλέξτε πρώτα μία θέση (γραμμή) από τον πίνακα.")
             return None
         return self.project["units"][r]
 
@@ -21073,7 +21073,7 @@ class MainWindow(QMainWindow):
         self._save()
         self._fill_units(self.cur_unit())
         self.refresh()
-        if new and ask(self, "Θεμέλια", f"Δημιουργήθηκαν {len(new)} θεμέλια.\n\nΝα προστεθούν τώρα εργασίες σε αυτά;"):
+        if new and ask(self, "Θέσεις", f"Δημιουργήθηκαν {len(new)} θέσεις.\n\nΝα προστεθούν τώρα εργασίες σε αυτές;"):
             self.multi_add(preselect_cat="Θεμελίωση")
 
     def multi_add(self, preselect_cat=None, unit_id="__cur__"):
@@ -21136,7 +21136,7 @@ class MainWindow(QMainWindow):
             return
         p = self.project
         if len(p["units"]) <= 1:
-            QMessageBox.information(self, "Θεμέλια", "Πρέπει να υπάρχει τουλάχιστον ένα θεμέλιο / ζώνη.")
+            QMessageBox.information(self, "Θέσεις", "Πρέπει να υπάρχει τουλάχιστον μία θέση / ζώνη.")
             return
         ts = [t for t in p["tasks"] if t.get("unit") == u["id"]]
         if not ask(self, "Διαγραφή", f"Διαγραφή του «{u['name']}» και των {len(ts)} εργασιών του;\nΔεν αναιρείται."):
@@ -21166,9 +21166,9 @@ class MainWindow(QMainWindow):
             a = sm.addAction(f"➕ Όλες οι εργασίες της κατηγορίας ({len(items)})…")
             a.triggered.connect(lambda _=False, cat=cat: self.multi_add(preselect_cat=cat))
         m.addSeparator()
-        m.addAction("📋 Από πρότυπο σειράς (π.χ. θεμέλιο: τοπογράφος → … → σκυροδέτηση)…").triggered.connect(
+        m.addAction("📋 Από πρότυπο σειράς (π.χ. θέση: τοπογράφος → … → σκυροδέτηση)…").triggered.connect(
             lambda: self.template_apply())
-        m.addAction("🧱 Μαζική προσθήκη σε θεμέλια…").triggered.connect(lambda: self.multi_add())
+        m.addAction("🧱 Μαζική προσθήκη σε θέσεις…").triggered.connect(lambda: self.multi_add())
         m.addAction("✏️ Νέα εργασία (εκτός λίστας)…").triggered.connect(lambda: self.add_task(None))
         self.btn_add.setMenu(m)
 
@@ -21264,7 +21264,7 @@ class MainWindow(QMainWindow):
         for u in self.project["units"]:
             cb_u.addItem(u["name"], u["id"])
         cb_u.setCurrentIndex(max(0, cb_u.findData(t.get("unit"))))
-        f.addRow("Θεμέλιο / τμήμα:", cb_u)
+        f.addRow("Θέση / τμήμα:", cb_u)
         v.addLayout(f)
         chk = QCheckBox("Να αντιγραφεί και η πρόοδος (έναρξη, λήξη, %)")
         v.addWidget(chk)
@@ -21321,7 +21321,7 @@ class MainWindow(QMainWindow):
                                  d.ck_all.isChecked())
             self._save()
             self.refresh(t)
-            self.statusBar().showMessage(f"🔢 Νέα σειρά σε {n} θεμέλι{'ο' if n == 1 else 'α'}" +
+            self.statusBar().showMessage(f"🔢 Νέα σειρά σε {n} θέσ{'η' if n == 1 else 'εις'}" +
                                          (" · συνδέθηκαν στη σειρά" if d.ck_chain.isChecked() else ""), 8000)
 
     def _drop_task(self, tid, tkey, below):
@@ -21341,7 +21341,7 @@ class MainWindow(QMainWindow):
             us = [u for u in p["units"]
                   if [" ".join(y.split()) for y in u["name"].split("›") if y.strip()][:len(key)] == key]
             if len(us) != 1:
-                self.statusBar().showMessage("Αφήστε την εργασία πάνω σε έναν ζυγό / θεμέλιο ή σε μια εργασία", 6000)
+                self.statusBar().showMessage("Αφήστε την εργασία πάνω σε έναν ζυγό / θέση ή σε μια εργασία", 6000)
                 return
             unit = us[0]["id"]
             p["tasks"].remove(t)
@@ -21365,7 +21365,7 @@ class MainWindow(QMainWindow):
         if r < 0:
             return
         u = self.row_tasks[r].get("unit")
-        j = r + d                            # γειτονική εργασία μέσα στην ίδια ομάδα (θεμέλιο)
+        j = r + d                            # γειτονική εργασία μέσα στην ίδια ομάδα (θέση)
         while 0 <= j < len(self.row_tasks) and self.row_tasks[j].get("unit") != u:
             j += d
         if not (0 <= j < len(self.row_tasks)):
@@ -22292,7 +22292,7 @@ class MainWindow(QMainWindow):
         self._fill_projects(self.store.projects.index(p))
         self.tabs.setCurrentWidget(self.tab_today)
         QTimer.singleShot(500, lambda: self.weather_fetch(True))
-        self.statusBar().showMessage(f"✔ Το έργο «{p['name']}» είναι έτοιμο: {len(p['units'])} θεμέλια, "
+        self.statusBar().showMessage(f"✔ Το έργο «{p['name']}» είναι έτοιμο: {len(p['units'])} θέσεις, "
                                      f"{len(p['tasks'])} εργασίες", 9000)
 
     def new_project_blank(self):
@@ -22420,12 +22420,12 @@ class MainWindow(QMainWindow):
         self.tb_main.visibilityChanged.connect(lambda v: self.a_v_tb.setChecked(v))
         chk(m, "📊 Γραμμή κατάστασης (κάτω)", cfg.get("view_statusbar", True),
             lambda on: self._view_set("view_statusbar", on, self.statusBar().setVisible))
-        self.a_v_hdr = chk(m, "🏗 Γραμμή έργου (έργο / θεμέλιο / πληροφορίες)", cfg.get("view_header", True),
+        self.a_v_hdr = chk(m, "🏗 Γραμμή έργου (έργο / θέση / πληροφορίες)", cfg.get("view_header", True),
                            lambda on: self._view_set("view_header", on, self._set_header_visible))
         QTimer.singleShot(0, lambda: self._set_header_visible(cfg.get("view_header", True)))
         m.addSeparator()
         mt = m.addMenu("🗂 Καρτέλες")
-        names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θεμέλια",
+        names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θέσεις",
                  "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
         for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
@@ -22778,7 +22778,7 @@ class MainWindow(QMainWindow):
         si = sched_info(p)
         msg = [f"✔ {' '.join(p['name'].split())}", "",
                f"📅 Έναρξη {si['start']:%d/%m/%Y}  →  Λήξη {si['finish']:%d/%m/%Y}" if si else "",
-               f"🧱 {st['units']} θεμέλια / ζώνες  ·  {DAY_MODES[st['day_mode']]}"]
+               f"🧱 {st['units']} θέσεις / ζώνες  ·  {DAY_MODES[st['day_mode']]}"]
         if st["added"]:
             msg.append(f"➕ {st['added']} νέες εργασίες")
         if st["updated"]:
@@ -22796,7 +22796,7 @@ class MainWindow(QMainWindow):
         f, _ = QFileDialog.getOpenFileName(self, "Εισαγωγή από Excel", "", "Excel (*.xlsx *.xlsm)")
         if not f:
             return
-        chain = ask(self, "Εισαγωγή", "Να μπουν εξαρτήσεις με τη σειρά των γραμμών, ανά θεμέλιο;\n"
+        chain = ask(self, "Εισαγωγή", "Να μπουν εξαρτήσεις με τη σειρά των γραμμών, ανά θέση;\n"
                                       "(Κάθε εργασία περιμένει την προηγούμενη του ίδιου θεμελίου)")
         try:
             n = excel_import(f, self.project, chain)
@@ -22815,7 +22815,7 @@ class MainWindow(QMainWindow):
             return
         with open(f, "w", newline="", encoding="utf-8-sig") as fh:
             w = csv.writer(fh, delimiter=";")
-            w.writerow(["Θεμέλιο", "Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσότητα", "Εκτελ.", "Έναρξη", "Λήξη",
+            w.writerow(["Θέση", "Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσότητα", "Εκτελ.", "Έναρξη", "Λήξη",
                         "Ημέρες", "Προγρ. ημέρες", "Πρόοδος %", "Συμβολή %", "Κατάσταση"])
             for t in p["tasks"]:
                 w.writerow([c.unit_of(t), t["name"], t.get("category", ""), wgt(t), t.get("uom", ""),
@@ -22979,8 +22979,8 @@ class MainWindow(QMainWindow):
         self._fill_units(self.cur_unit())
         self.refresh(made[0] if made else None)
         self.tabs.setCurrentWidget(self.tab_tasks)
-        self.statusBar().showMessage(f"📋 Δημιουργήθηκαν {len(made)} εργασίες σε {len(ids)} θεμέλι"
-                                     f"{'ο' if len(ids) == 1 else 'α'} – συνδεδεμένες στη σειρά, με ημερομηνίες", 9000)
+        self.statusBar().showMessage(f"📋 Δημιουργήθηκαν {len(made)} εργασίες σε {len(ids)} θέσ"
+                                     f"{'η' if len(ids) == 1 else 'εις'} – συνδεδεμένες στη σειρά, με ημερομηνίες", 9000)
 
     def _fill_library(self, select=None):
         L = self.store.library
@@ -23084,7 +23084,7 @@ class MainWindow(QMainWindow):
 
     def show_about(self):
         QMessageBox.about(self, "Σχετικά", f"<h3>{APP_NAME} v{APP_VERSION}</h3>"
-                          "<p>Παρακολούθηση προόδου εργασιών εργοταξίου: θεμέλια, ποσότητες, ημερολόγιο, "
+                          "<p>Παρακολούθηση προόδου εργασιών εργοταξίου: θέσεις, ποσότητες, ημερολόγιο, "
                           "καμπύλη S, καιρός, φωτογραφίες, PDF & Excel.</p>"
                           f"<p>{CREDIT}<br>{TEAM}</p>")
 
@@ -23163,7 +23163,7 @@ class MainWindow(QMainWindow):
                 op_start(p, nxt, None, True)
                 self._after_action(f"✔ {cur['name']}  →  ▶ {nxt['name']}", nxt)
             else:
-                self._after_action(f"✔ {cur['name']} – το θεμέλιο ολοκληρώθηκε 🎉", cur)
+                self._after_action(f"✔ {cur['name']} – η θέση ολοκληρώθηκε 🎉", cur)
         else:
             self.do_start(cur)
 
@@ -23211,7 +23211,7 @@ class MainWindow(QMainWindow):
             stops.append({"date": date, "reason": d.reason})
         self._after_action(f"⛔ {fmt_date(date)}: {d.reason} – η ημέρα δεν μετράει")
 
-    # ── ↶ αναίρεση / ↷ επανάληψη για ΟΛΗ την εφαρμογή (εργασίες, ανάλυση, ημερολόγιο, θεμέλια, καιρός,
+    # ── ↶ αναίρεση / ↷ επανάληψη για ΟΛΗ την εφαρμογή (εργασίες, ανάλυση, ημερολόγιο, θέσεις, καιρός,
     #    βιβλιοθήκη, πρότυπα, χρονοδιάγραμμα…): κάθε αποθήκευση είναι ένα βήμα
     def _diff_label(self, a_js, b_js):
         """Σύντομη περιγραφή της διαφοράς δύο καταστάσεων (για το ιστορικό)."""
@@ -23241,7 +23241,7 @@ class MainWindow(QMainWindow):
             if len(x.get("log", [])) != len(y.get("log", [])):
                 bits.append("ημερολόγιο")
             if x.get("units") != y.get("units"):
-                bits.append("θεμέλια")
+                bits.append("θέσεις")
             if x.get("stop_days") != y.get("stop_days"):
                 bits.append("διακοπές")
             if {k: v for k, v in x.items() if k not in ("tasks", "log", "units", "stop_days", "weather", "_u", "task_order", "log_order",
@@ -24228,7 +24228,7 @@ _I18N_ROWS = [
     ('Κάτω', '', 'Down', 'Jos', 'Nach unten', 'Descendre', 'Abajo', 'Giù'),
     ('Διαγραφή (Del)', '', 'Delete (Del)', 'Ștergere (Del)', 'Löschen (Entf)', 'Supprimer (Suppr)', 'Eliminar (Supr)', 'Elimina (Canc)'),
     ('🧱 Γρήγορο γέμισμα…', '', '🧱 Quick fill…', '🧱 Completare rapidă…', '🧱 Schnell füllen…', '🧱 Remplissage rapide…', '🧱 Relleno rápido…', '🧱 Riempimento rapido…'),
-    ('Π.χ. 10 θεμέλια Θ1…Θ10 με τις ίδιες εργασίες', '', 'E.g. 10 foundations F1…F10 with the same tasks', 'Ex. 10 fundații F1…F10 cu aceleași lucrări', 'Z. B. 10 Fundamente F1…F10 mit denselben Arbeiten', 'P. ex. 10 fondations F1…F10 avec les mêmes tâches', 'P. ej. 10 cimientos C1…C10 con las mismas tareas', 'Es. 10 fondazioni F1…F10 con le stesse attività'),
+    ('Π.χ. 10 θέσεις Θ1…Θ10 με τις ίδιες εργασίες', '', 'E.g. 10 foundations F1…F10 with the same tasks', 'Ex. 10 fundații F1…F10 cu aceleași lucrări', 'Z. B. 10 Fundamente F1…F10 mit denselben Arbeiten', 'P. ex. 10 fondations F1…F10 avec les mêmes tâches', 'P. ej. 10 cimientos C1…C10 con las mismas tareas', 'Es. 10 fondazioni F1…F10 con le stesse attività'),
     ('📁 {0} επίπεδα  ·  🔧 {1} εργασίες', '', '📁 {0} levels  ·  🔧 {1} tasks', '📁 {0} niveluri  ·  🔧 {1} lucrări', '📁 {0} Ebenen  ·  🔧 {1} Arbeiten', '📁 {0} niveaux  ·  🔧 {1} tâches', '📁 {0} niveles  ·  🔧 {1} tareas', '📁 {0} livelli  ·  🔧 {1} attività'),
     ('Όνομα{0} (πολλά με κόμμα ή εύρος, π.χ. ΖΥΓΟΣ 1-5):', '', 'Name{0} (several with commas or a range, e.g. BAY 1-5):', 'Nume{0} (mai multe cu virgulă sau interval, ex. TRAVEE 1-5):', 'Name{0} (mehrere mit Komma oder Bereich, z. B. FELD 1-5):', 'Nom{0} (plusieurs avec virgules ou plage, p. ex. TRAVÉE 1-5) :', 'Nombre{0} (varios con comas o rango, p. ej. VANO 1-5):', 'Nome{0} (più nomi con virgole o intervallo, es. CAMPATA 1-5):'),
     (' μέσα σε «{0}»', '', ' inside "{0}"', ' în „{0}”', ' in „{0}“', ' dans « {0} »', ' dentro de «{0}»', ' dentro «{0}»'),
@@ -24514,7 +24514,7 @@ _I18N_ROWS = [
     ('✔ Ολοκλήρωση', '', '✔ Completion', '✔ Finalizare', '✔ Abschluss', '✔ Achèvement', '✔ Finalización', '✔ Completamento'),
     ('✔ Ολοκληρώθηκε: {0}', '', '✔ Completed: {0}', '✔ Finalizat: {0}', '✔ Abgeschlossen: {0}', '✔ Terminé : {0}', '✔ Terminado: {0}', '✔ Completato: {0}'),
     ('Όλες οι εργασίες του θεμελίου έχουν ολοκληρωθεί 🎉', '', 'All tasks of the foundation are completed 🎉', 'Toate lucrările fundației sunt finalizate 🎉', 'Alle Arbeiten des Fundaments sind abgeschlossen 🎉', 'Toutes les tâches de la fondation sont terminées 🎉', 'Todas las tareas del cimiento están terminadas 🎉', 'Tutte le attività della fondazione sono completate 🎉'),
-    ('✔ {0} – το θεμέλιο ολοκληρώθηκε 🎉', '', '✔ {0} – foundation completed 🎉', '✔ {0} – fundație finalizată 🎉', '✔ {0} – Fundament abgeschlossen 🎉', '✔ {0} – fondation terminée 🎉', '✔ {0} – cimiento terminado 🎉', '✔ {0} – fondazione completata 🎉'),
+    ('✔ {0} – η θέση ολοκληρώθηκε 🎉', '', '✔ {0} – foundation completed 🎉', '✔ {0} – fundație finalizată 🎉', '✔ {0} – Fundament abgeschlossen 🎉', '✔ {0} – fondation terminée 🎉', '✔ {0} – cimiento terminado 🎉', '✔ {0} – fondazione completata 🎉'),
     ('Η εργασία δεν βρέθηκε (ίσως διαγράφηκε)', '', 'Task not found (maybe deleted)', 'Lucrarea nu a fost găsită (poate ștearsă)', 'Arbeit nicht gefunden (evtl. gelöscht)', 'Tâche introuvable (peut-être supprimée)', 'Tarea no encontrada (quizás eliminada)', 'Attività non trovata (forse eliminata)'),
     ('↶ Αναίρεση: {0}', '', '↶ Undo: {0}', '↶ Anulare: {0}', '↶ Rückgängig: {0}', '↶ Annuler : {0}', '↶ Deshacer: {0}', '↶ Annulla: {0}'),
     ('↶ Ξανά σε εξέλιξη: {0}', '', '↶ In progress again: {0}', '↶ Din nou în curs: {0}', '↶ Wieder in Arbeit: {0}', '↶ De nouveau en cours : {0}', '↶ De nuevo en curso: {0}', '↶ Di nuovo in corso: {0}'),
@@ -24541,7 +24541,7 @@ _I18N_ROWS = [
     ('ορίστηκε', '', 'set', 'setat', 'festgelegt', 'défini', 'definido', 'impostato'),
     ('χωρίς PIN', '', 'no PIN', 'fără PIN', 'ohne PIN', 'sans PIN', 'sin PIN', 'senza PIN'),
     ('{0} v{1} · δεδομένα: {2} · βάσεις έργων: {3}', '', '{0} v{1} · data: {2} · project databases: {3}', '{0} v{1} · date: {2} · baze proiecte: {3}', '{0} v{1} · Daten: {2} · Projektdatenbanken: {3}', '{0} v{1} · données : {2} · bases de projets : {3}', '{0} v{1} · datos: {2} · bases de proyectos: {3}', '{0} v{1} · dati: {2} · database progetti: {3}'),
-    ('  ✔ {0}: {1}% · {2} εργασίες · {3} θεμέλια · {4} εγγραφές', '', '  ✔ {0}: {1}% · {2} tasks · {3} foundations · {4} entries', '  ✔ {0}: {1}% · {2} lucrări · {3} fundații · {4} înregistrări', '  ✔ {0}: {1}% · {2} Arbeiten · {3} Fundamente · {4} Einträge', '  ✔ {0} : {1}% · {2} tâches · {3} fondations · {4} saisies', '  ✔ {0}: {1}% · {2} tareas · {3} cimientos · {4} entradas', '  ✔ {0}: {1}% · {2} attività · {3} fondazioni · {4} voci'),
+    ('  ✔ {0}: {1}% · {2} εργασίες · {3} θέσεις · {4} εγγραφές', '', '  ✔ {0}: {1}% · {2} tasks · {3} foundations · {4} entries', '  ✔ {0}: {1}% · {2} lucrări · {3} fundații · {4} înregistrări', '  ✔ {0}: {1}% · {2} Arbeiten · {3} Fundamente · {4} Einträge', '  ✔ {0} : {1}% · {2} tâches · {3} fondations · {4} saisies', '  ✔ {0}: {1}% · {2} tareas · {3} cimientos · {4} entradas', '  ✔ {0}: {1}% · {2} attività · {3} fondazioni · {4} voci'),
     ('ναι', '', 'yes', 'da', 'ja', 'oui', 'sí', 'sì'),
     ('όχι', '', 'no', 'nu', 'nein', 'non', 'no', 'no'),
     ('Δεν υπάρχουν δεδομένα ακόμα', '', 'No data yet', 'Încă nu există date', 'Noch keine Daten', 'Pas encore de données', 'Aún no hay datos', 'Ancora nessun dato'),
@@ -24550,7 +24550,7 @@ _I18N_ROWS = [
     ('  ·  εκτίμηση λήξης {0} (+{1} ημ.)', '', '  ·  estimated finish {0} (+{1} d)', '  ·  finalizare estimată {0} (+{1} z)', '  ·  voraussichtliches Ende {0} (+{1} T)', '  ·  fin estimée {0} (+{1} j)', '  ·  fin estimado {0} (+{1} d)', '  ·  fine stimata {0} (+{1} gg)'),
     ('Χρονοδιάγραμμα', '', 'Schedule', 'Grafic', 'Zeitplan', 'Planning', 'Cronograma', 'Cronoprogramma'),
     ('Πηγή χρονοδιαγράμματος', '', 'Schedule source', 'Sursa graficului', 'Quelle des Zeitplans', 'Source du planning', 'Origen del cronograma', 'Origine del cronoprogramma'),
-    ('Θεμέλιο', '', 'Foundation', 'Fundație', 'Fundament', 'Fondation', 'Cimiento', 'Fondazione'),
+    ('Θέση', '', 'Foundation', 'Fundație', 'Fundament', 'Fondation', 'Cimiento', 'Fondazione'),
     ('Εργασία', '', 'Task', 'Lucrare', 'Arbeit', 'Tâche', 'Tarea', 'Attività'),
     ('Κατηγορία', '', 'Category', 'Categorie', 'Kategorie', 'Catégorie', 'Categoría', 'Categoria'),
     ('Βαρύτητα', '', 'Weight', 'Pondere', 'Gewichtung', 'Poids', 'Peso', 'Peso'),
@@ -24584,7 +24584,7 @@ _I18N_ROWS = [
     ('Αποθήκευση', '', 'Save', 'Salvare', 'Speichern', 'Enregistrer', 'Guardar', 'Salva'),
     ('Άκυρο', '', 'Cancel', 'Anulare', 'Abbrechen', 'Annuler', 'Cancelar', 'Annulla'),
     (' (μόνο ανάγνωση)', '', ' (read only)', ' (doar citire)', ' (nur lesen)', ' (lecture seule)', ' (solo lectura)', ' (sola lettura)'),
-    ('Θεμέλιο / ζώνη:', '', 'Foundation / zone:', 'Fundație / zonă:', 'Fundament / Zone:', 'Fondation / zone :', 'Cimiento / zona:', 'Fondazione / zona:'),
+    ('Θέση / ζώνη:', '', 'Foundation / zone:', 'Fundație / zonă:', 'Fundament / Zone:', 'Fondation / zone :', 'Cimiento / zona:', 'Fondazione / zona:'),
     ('Εργασία:', '', 'Task:', 'Lucrare:', 'Arbeit:', 'Tâche :', 'Tarea:', 'Attività:'),
     ('Κατηγορία:', '', 'Category:', 'Categorie:', 'Kategorie:', 'Catégorie :', 'Categoría:', 'Categoria:'),
     ('1 = μικρή σημασία … 10 = πολύ μεγάλη σημασία στο σύνολο', '', '1 = low importance … 10 = very high importance overall', '1 = importanță mică … 10 = foarte mare în total', '1 = geringe … 10 = sehr hohe Bedeutung insgesamt', '1 = faible importance … 10 = très grande importance', '1 = poca importancia … 10 = muy grande en el total', '1 = poca importanza … 10 = molto grande sul totale'),
@@ -24609,7 +24609,7 @@ _I18N_ROWS = [
     ('Προγρ. διάρκεια:', '', 'Plan duration:', 'Durată planificată:', 'Plan-Dauer:', 'Durée prévue :', 'Duración prevista:', 'Durata prevista:'),
     ('Προγρ. λήξη:', '', 'Plan finish:', 'Sfârșit planificat:', 'Plan-Ende:', 'Fin prévue :', 'Fin prevista:', 'Fine prevista:'),
     ('Ποσότητα && Πρόγραμμα', '', 'Quantity && schedule', 'Cantitate && grafic', 'Menge && Zeitplan', 'Quantité && planning', 'Cantidad && cronograma', 'Quantità && programma'),
-    ('Εμφάνιση εργασιών από όλα τα θεμέλια', '', 'Show tasks of all foundations', 'Arată lucrările tuturor fundațiilor', 'Arbeiten aller Fundamente zeigen', 'Afficher les tâches de toutes les fondations', 'Mostrar tareas de todos los cimientos', 'Mostra le attività di tutte le fondazioni'),
+    ('Εμφάνιση εργασιών από όλες τις θέσεις', '', 'Show tasks of all foundations', 'Arată lucrările tuturor fundațiilor', 'Arbeiten aller Fundamente zeigen', 'Afficher les tâches de toutes les fondations', 'Mostrar tareas de todos los cimientos', 'Mostra le attività di tutte le fondazioni'),
     ('🔗 Σύνδεση με την επιλεγμένη:', '', '🔗 Link with the selected one:', '🔗 Legătură cu cea selectată:', '🔗 Verknüpfung mit der gewählten:', '🔗 Lien avec la tâche choisie :', '🔗 Vínculo con la seleccionada:', '🔗 Collegamento con quella scelta:'),
     (' εργάσιμες', '', ' working days', ' zile lucrătoare', ' Arbeitstage', ' jours ouvrés', ' días laborables', ' giorni lavorativi'),
     ('Καθυστέρηση (ή επικάλυψη με αρνητικό) σε εργάσιμες ημέρες', '', 'Lag (or overlap if negative) in working days', 'Decalaj (sau suprapunere dacă e negativ) în zile lucrătoare', 'Verzögerung (negativ = Überlappung) in Arbeitstagen', 'Décalage (négatif = chevauchement) en jours ouvrés', 'Desfase (negativo = solape) en días laborables', 'Ritardo (negativo = sovrapposizione) in giorni lavorativi'),
@@ -24665,7 +24665,7 @@ _I18N_ROWS = [
     ('γράψτε τοποθεσία και διαλέξτε από τη λίστα', '', 'type a location and pick from the list', 'scrieți locația și alegeți din listă', 'Ort eingeben und aus der Liste wählen', 'tapez un lieu et choisissez dans la liste', 'escriba la ubicación y elija de la lista', "scrivi la località e scegli dall'elenco"),
     ('Λογότυπο', '', 'Logo', 'Siglă', 'Logo', 'Logo', 'Logotipo', 'Logo'),
     ('Δώστε όνομα έργου.', '', 'Enter a project name.', 'Introduceți numele proiectului.', 'Projektnamen eingeben.', 'Saisissez le nom du projet.', 'Introduzca el nombre del proyecto.', 'Inserisci il nome del progetto.'),
-    ('Νέα θεμέλια / ζώνες', '', 'New foundations / zones', 'Fundații / zone noi', 'Neue Fundamente / Zonen', 'Nouvelles fondations / zones', 'Nuevos cimientos / zonas', 'Nuove fondazioni / zone'),
+    ('Νέες θέσεις / ζώνες', '', 'New foundations / zones', 'Fundații / zone noi', 'Neue Fundamente / Zonen', 'Nouvelles fondations / zones', 'Nuevos cimientos / zonas', 'Nuove fondazioni / zone'),
     ('Πρόθεμα:', '', 'Prefix:', 'Prefix:', 'Präfix:', 'Préfixe :', 'Prefijo:', 'Prefisso:'),
     ('Από:', '', 'From:', 'De la:', 'Von:', 'Du :', 'Desde:', 'Da:'),
     ('Έως:', '', 'To:', 'Până la:', 'Bis:', 'Au :', 'Hasta:', 'A:'),
@@ -24674,21 +24674,21 @@ _I18N_ROWS = [
     ('<i>π.χ. «Θ» 1–24 → Θ1 … Θ24, ή «Container » 1–20</i>', '', '<i>e.g. "F" 1–24 → F1 … F24, or "Container " 1–20</i>', '<i>ex. „F” 1–24 → F1 … F24, sau „Container ” 1–20</i>', '<i>z. B. „F“ 1–24 → F1 … F24 oder „Container “ 1–20</i>', '<i>p. ex. « F » 1–24 → F1 … F24, ou « Container » 1–20</i>', '<i>p. ej. «F» 1–24 → F1 … F24, o «Container » 1–20</i>', '<i>es. «F» 1–24 → F1 … F24, oppure «Container » 1–20</i>'),
     ('Δημιουργία', '', 'Create', 'Creare', 'Erstellen', 'Créer', 'Crear', 'Crea'),
     ('{0} … {1}  ({2} τεμ.)', '', '{0} … {1}  ({2} pcs)', '{0} … {1}  ({2} buc.)', '{0} … {1}  ({2} Stk.)', '{0} … {1}  ({2} pcs)', '{0} … {1}  ({2} uds.)', '{0} … {1}  ({2} pz.)'),
-    ('Προσθήκη εργασιών σε θεμέλια', '', 'Add tasks to foundations', 'Adaugă lucrări la fundații', 'Arbeiten zu Fundamenten hinzufügen', 'Ajouter des tâches aux fondations', 'Añadir tareas a cimientos', 'Aggiungi attività alle fondazioni'),
+    ('Προσθήκη εργασιών σε θέσεις', '', 'Add tasks to foundations', 'Adaugă lucrări la fundații', 'Arbeiten zu Fundamenten hinzufügen', 'Ajouter des tâches aux fondations', 'Añadir tareas a cimientos', 'Aggiungi attività alle fondazioni'),
     ('1. Εργασίες (με τη σειρά εκτέλεσης)', '', '1. Tasks (in execution order)', '1. Lucrări (în ordinea execuției)', '1. Arbeiten (in Ausführungsreihenfolge)', "1. Tâches (dans l'ordre d'exécution)", '1. Tareas (en orden de ejecución)', '1. Attività (in ordine di esecuzione)'),
     ('{0}   [{1}, βαρ. {2}, {3} ημ.]', '', '{0}   [{1}, wt. {2}, {3} d]', '{0}   [{1}, pond. {2}, {3} z]', '{0}   [{1}, Gew. {2}, {3} T]', '{0}   [{1}, poids {2}, {3} j]', '{0}   [{1}, peso {2}, {3} d]', '{0}   [{1}, peso {2}, {3} gg]'),
     ('<i>Σύρετε για να αλλάξετε τη σειρά.</i>', '', '<i>Drag to change the order.</i>', '<i>Trageți pentru a schimba ordinea.</i>', '<i>Ziehen, um die Reihenfolge zu ändern.</i>', "<i>Faites glisser pour changer l'ordre.</i>", '<i>Arrastre para cambiar el orden.</i>', "<i>Trascina per cambiare l'ordine.</i>"),
-    ('2. Θεμέλια / ζώνες', '', '2. Foundations / zones', '2. Fundații / zone', '2. Fundamente / Zonen', '2. Fondations / zones', '2. Cimientos / zonas', '2. Fondazioni / zone'),
+    ('2. Θέσεις / ζώνες', '', '2. Foundations / zones', '2. Fundații / zone', '2. Fundamente / Zonen', '2. Fondations / zones', '2. Cimientos / zonas', '2. Fondazioni / zone'),
     ('Όλα', '', 'All', 'Toate', 'Alle', 'Toutes', 'Todos', 'Tutte'),
     ('Κανένα', '', 'None', 'Niciuna', 'Keine', 'Aucune', 'Ninguno', 'Nessuna'),
     ('3. Επιλογές', '', '3. Options', '3. Opțiuni', '3. Optionen', '3. Options', '3. Opciones', '3. Opzioni'),
-    ('Παράλειψη αν υπάρχει ήδη στο θεμέλιο', '', 'Skip if it already exists in the foundation', 'Omite dacă există deja în fundație', 'Überspringen, wenn bereits im Fundament', 'Ignorer si elle existe déjà dans la fondation', 'Omitir si ya existe en el cimiento', 'Salta se esiste già nella fondazione'),
+    ('Παράλειψη αν υπάρχει ήδη στη θέση', '', 'Skip if it already exists in the foundation', 'Omite dacă există deja în fundație', 'Überspringen, wenn bereits im Fundament', 'Ignorer si elle existe déjà dans la fondation', 'Omitir si ya existe en el cimiento', 'Salta se esiste già nella fondazione'),
     ('Αυτόματο πρόγραμμα (ημέρες από τη βιβλιοθήκη)', '', 'Automatic schedule (days from the library)', 'Grafic automat (zile din bibliotecă)', 'Automatischer Zeitplan (Tage aus Bibliothek)', 'Planning automatique (jours de la bibliothèque)', 'Cronograma automático (días de la biblioteca)', 'Programma automatico (giorni dalla libreria)'),
     ('Έναρξη 1ου θεμελίου:', '', 'Start of 1st foundation:', 'Începutul primei fundații:', 'Start des 1. Fundaments:', 'Début de la 1re fondation :', 'Inicio del 1.er cimiento:', 'Inizio della 1ª fondazione:'),
     (' εργάσιμες ημ.', '', ' working days', ' zile lucrătoare', ' Arbeitstage', ' jours ouvrés', ' días laborables', ' giorni lavorativi'),
-    ('Κάθε επόμενο θεμέλιο ξεκινά μετά από:', '', 'Each next foundation starts after:', 'Fiecare fundație următoare începe după:', 'Jedes nächste Fundament beginnt nach:', 'Chaque fondation suivante commence après :', 'Cada cimiento siguiente empieza tras:', 'Ogni fondazione successiva inizia dopo:'),
+    ('Κάθε επόμενη θέση ξεκινά μετά από:', '', 'Each next foundation starts after:', 'Fiecare fundație următoare începe după:', 'Jedes nächste Fundament beginnt nach:', 'Chaque fondation suivante commence après :', 'Cada cimiento siguiente empieza tras:', 'Ogni fondazione successiva inizia dopo:'),
     ('Προσθήκη', '', 'Add', 'Adaugă', 'Hinzufügen', 'Ajouter', 'Añadir', 'Aggiungi'),
-    ('Επιλέξτε τουλάχιστον μία εργασία και ένα θεμέλιο.', '', 'Select at least one task and one foundation.', 'Selectați cel puțin o lucrare și o fundație.', 'Mindestens eine Arbeit und ein Fundament wählen.', 'Choisissez au moins une tâche et une fondation.', 'Seleccione al menos una tarea y un cimiento.', "Seleziona almeno un'attività e una fondazione."),
+    ('Επιλέξτε τουλάχιστον μία εργασία και μία θέση.', '', 'Select at least one task and one foundation.', 'Selectați cel puțin o lucrare și o fundație.', 'Mindestens eine Arbeit und ein Fundament wählen.', 'Choisissez au moins une tâche et une fondation.', 'Seleccione al menos una tarea y un cimiento.', "Seleziona almeno un'attività e una fondazione."),
     ('Ημερομηνία:', '', 'Date:', 'Data:', 'Datum:', 'Date :', 'Fecha:', 'Data:'),
     ('🧩 Ανάλυση:', '', '🧩 Breakdown:', '🧩 Defalcare:', '🧩 Aufgliederung:', '🧩 Décomposition :', '🧩 Desglose:', '🧩 Suddivisione:'),
     ('Ποσότητα ημέρας:', '', 'Day quantity:', 'Cantitate zi:', 'Tagesmenge:', 'Quantité du jour :', 'Cantidad del día:', 'Quantità del giorno:'),
@@ -24721,7 +24721,7 @@ _I18N_ROWS = [
     ('Εργασία μενού', '', 'Menu task', 'Lucrare din meniu', 'Menü-Arbeit', 'Tâche du menu', 'Tarea del menú', 'Attività del menu'),
     ('Όνομα:', '', 'Name:', 'Nume:', 'Name:', 'Nom :', 'Nombre:', 'Nome:'),
     ('Μονάδα:', '', 'Unit:', 'Unitate:', 'Einheit:', 'Unité :', 'Unidad:', 'Unità:'),
-    ('Ποσότητα ανά θεμέλιο:', '', 'Quantity per foundation:', 'Cantitate pe fundație:', 'Menge pro Fundament:', 'Quantité par fondation :', 'Cantidad por cimiento:', 'Quantità per fondazione:'),
+    ('Ποσότητα ανά θέση:', '', 'Quantity per foundation:', 'Cantitate pe fundație:', 'Menge pro Fundament:', 'Quantité par fondation :', 'Cantidad por cimiento:', 'Quantità per fondazione:'),
     ('Τυπική διάρκεια:', '', 'Typical duration:', 'Durată tipică:', 'Typische Dauer:', 'Durée type :', 'Duración típica:', 'Durata tipica:'),
     ('Ένα σημείο ελέγχου ανά γραμμή', '', 'One checkpoint per line', 'Un punct de control pe rând', 'Ein Prüfpunkt pro Zeile', 'Un point de contrôle par ligne', 'Un punto de control por línea', 'Un punto di controllo per riga'),
     ('Λίστα ελέγχου:', '', 'Checklist:', 'Listă de verificare:', 'Checkliste:', 'Liste de contrôle :', 'Lista de control:', 'Lista di controllo:'),
@@ -24759,8 +24759,8 @@ _I18N_ROWS = [
     ('Φάκελος', '', 'Folder', 'Dosar', 'Ordner', 'Dossier', 'Carpeta', 'Cartella'),
     ('Ο φάκελος δεν υπάρχει.', '', 'The folder does not exist.', 'Dosarul nu există.', 'Der Ordner existiert nicht.', "Le dossier n'existe pas.", 'La carpeta no existe.', 'La cartella non esiste.'),
     ('PDF Report – επιλογές', '', 'PDF Report – options', 'Raport PDF – opțiuni', 'PDF-Bericht – Optionen', 'Rapport PDF – options', 'Informe PDF – opciones', 'Report PDF – opzioni'),
-    ('Μόνο το επιλεγμένο θεμέλιο / ζώνη', '', 'Only the selected foundation / zone', 'Doar fundația / zona selectată', 'Nur das gewählte Fundament / Zone', 'Seulement la fondation / zone choisie', 'Solo el cimiento / zona seleccionado', 'Solo la fondazione / zona selezionata'),
-    ('Πίνακας θεμέλια × εργασίες', '', 'Foundations × tasks table', 'Tabel fundații × lucrări', 'Tabelle Fundamente × Arbeiten', 'Tableau fondations × tâches', 'Tabla cimientos × tareas', 'Tabella fondazioni × attività'),
+    ('Μόνο η επιλεγμένη θέση / ζώνη', '', 'Only the selected foundation / zone', 'Doar fundația / zona selectată', 'Nur das gewählte Fundament / Zone', 'Seulement la fondation / zone choisie', 'Solo el cimiento / zona seleccionado', 'Solo la fondazione / zona selezionata'),
+    ('Πίνακας θέσεις × εργασίες', '', 'Foundations × tasks table', 'Tabel fundații × lucrări', 'Tabelle Fundamente × Arbeiten', 'Tableau fondations × tâches', 'Tabla cimientos × tareas', 'Tabella fondazioni × attività'),
     ('Ημερήσιο ημερολόγιο', '', 'Daily diary', 'Jurnal zilnic', 'Tägliches Bautagebuch', 'Journal quotidien', 'Diario diario', 'Giornale giornaliero'),
     ('Δημιουργία PDF', '', 'Create PDF', 'Creare PDF', 'PDF erstellen', 'Créer le PDF', 'Crear PDF', 'Crea PDF'),
     ('Εβδομαδιαία αναφορά', '', 'Weekly report', 'Raport săptămânal', 'Wochenbericht', 'Rapport hebdomadaire', 'Informe semanal', 'Report settimanale'),
@@ -24897,7 +24897,7 @@ _I18N_ROWS = [
     ('Εφαρμογή', '', 'Apply', 'Aplică', 'Anwenden', 'Appliquer', 'Aplicar', 'Applica'),
     ('Πρότυπο', '', 'Template', 'Șablon', 'Vorlage', 'Modèle', 'Plantilla', 'Modello'),
     ('Όνομα προτύπου:', '', 'Template name:', 'Nume șablon:', 'Vorlagenname:', 'Nom du modèle :', 'Nombre de plantilla:', 'Nome modello:'),
-    ('Θεμέλιο – ', '', 'Foundation – ', 'Fundație – ', 'Fundament – ', 'Fondation – ', 'Cimiento – ', 'Fondazione –'),
+    ('Θέση – ', '', 'Foundation – ', 'Fundație – ', 'Fundament – ', 'Fondation – ', 'Cimiento – ', 'Fondazione –'),
     ('Σύνδεση', '', 'Link', 'Legătură', 'Verknüpfung', 'Lien', 'Vínculo', 'Collegamento'),
     ('Καθυστ.', '', 'Lag', 'Decalaj', 'Verzug', 'Décalage', 'Desfase', 'Ritardo'),
     ('🧪 Έλεγχος (πύλη)', '', '🧪 Check (gate)', '🧪 Control (poartă)', '🧪 Prüfung (Tor)', '🧪 Contrôle (étape)', '🧪 Control (puerta)', '🧪 Controllo (varco)'),
@@ -24912,14 +24912,14 @@ _I18N_ROWS = [
     ('📋 Εργασίες από πρότυπο σειράς', '', '📋 Tasks from a sequence template', '📋 Lucrări din șablon de secvență', '📋 Arbeiten aus Folge-Vorlage', '📋 Tâches depuis un modèle de séquence', '📋 Tareas desde plantilla de secuencia', '📋 Attività da modello di sequenza'),
     ('{0}  ({1} εργασίες)', '', '{0}  ({1} tasks)', '{0}  ({1} lucrări)', '{0}  ({1} Arbeiten)', '{0}  ({1} tâches)', '{0}  ({1} tareas)', '{0}  ({1} attività)'),
     ('1️⃣ Πρότυπο:', '', '1️⃣ Template:', '1️⃣ Șablon:', '1️⃣ Vorlage:', '1️⃣ Modèle :', '1️⃣ Plantilla:', '1️⃣ Modello:'),
-    ('2️⃣ Σε ποια θεμέλια:', '', '2️⃣ Which foundations:', '2️⃣ Ce fundații:', '2️⃣ Welche Fundamente:', '2️⃣ Quelles fondations :', '2️⃣ Qué cimientos:', '2️⃣ Quali fondazioni:'),
-    ('ή νέα θεμέλια, π.χ. Ζυγός 1, Ζυγός 2 (με κόμμα)', '', 'or new foundations, e.g. Bay 1, Bay 2 (comma-separated)', 'sau fundații noi, ex. Travee 1, Travee 2 (cu virgulă)', 'oder neue Fundamente, z. B. Feld 1, Feld 2 (mit Komma)', 'ou nouvelles fondations, p. ex. Travée 1, Travée 2 (virgules)', 'o nuevos cimientos, p. ej. Vano 1, Vano 2 (con comas)', 'o nuove fondazioni, es. Campata 1, Campata 2 (con virgole)'),
+    ('2️⃣ Σε ποια θέσεις:', '', '2️⃣ Which foundations:', '2️⃣ Ce fundații:', '2️⃣ Welche Fundamente:', '2️⃣ Quelles fondations :', '2️⃣ Qué cimientos:', '2️⃣ Quali fondazioni:'),
+    ('ή νέες θέσεις, π.χ. Ζυγός 1, Ζυγός 2 (με κόμμα)', '', 'or new foundations, e.g. Bay 1, Bay 2 (comma-separated)', 'sau fundații noi, ex. Travee 1, Travee 2 (cu virgulă)', 'oder neue Fundamente, z. B. Feld 1, Feld 2 (mit Komma)', 'ou nouvelles fondations, p. ex. Travée 1, Travée 2 (virgules)', 'o nuevos cimientos, p. ej. Vano 1, Vano 2 (con comas)', 'o nuove fondazioni, es. Campata 1, Campata 2 (con virgole)'),
     ('3️⃣ Έναρξη:', '', '3️⃣ Start:', '3️⃣ Început:', '3️⃣ Start:', '3️⃣ Début :', '3️⃣ Inicio:', '3️⃣ Inizio:'),
-    ('Όλα τα θεμέλια ξεκινούν μαζί', '', 'All foundations start together', 'Toate fundațiile încep împreună', 'Alle Fundamente beginnen gleichzeitig', 'Toutes les fondations commencent ensemble', 'Todos los cimientos empiezan a la vez', 'Tutte le fondazioni iniziano insieme'),
-    ('Το ίδιο συνεργείο πάει από θεμέλιο σε θεμέλιο (κλιμακωτά)', '', 'The same crew moves from foundation to foundation (staggered)', 'Aceeași echipă trece de la o fundație la alta (eșalonat)', 'Derselbe Trupp zieht von Fundament zu Fundament (gestaffelt)', 'La même équipe passe de fondation en fondation (échelonné)', 'La misma cuadrilla pasa de cimiento en cimiento (escalonado)', 'La stessa squadra passa da fondazione a fondazione (scaglionato)'),
+    ('Όλες οι θέσεις ξεκινούν μαζί', '', 'All foundations start together', 'Toate fundațiile încep împreună', 'Alle Fundamente beginnen gleichzeitig', 'Toutes les fondations commencent ensemble', 'Todos los cimientos empiezan a la vez', 'Tutte le fondazioni iniziano insieme'),
+    ('Το ίδιο συνεργείο πάει από θέση σε θέση (κλιμακωτά)', '', 'The same crew moves from foundation to foundation (staggered)', 'Aceeași echipă trece de la o fundație la alta (eșalonat)', 'Derselbe Trupp zieht von Fundament zu Fundament (gestaffelt)', 'La même équipe passe de fondation en fondation (échelonné)', 'La misma cuadrilla pasa de cimiento en cimiento (escalonado)', 'La stessa squadra passa da fondazione a fondazione (scaglionato)'),
     ('Συνεργεία:', '', 'Crews:', 'Echipe:', 'Trupps:', 'Équipes :', 'Cuadrillas:', 'Squadre:'),
     ('📋 Δημιουργία', '', '📋 Create', '📋 Creare', '📋 Erstellen', '📋 Créer', '📋 Crear', '📋 Crea'),
-    ('Τσεκάρετε θεμέλια ή γράψτε νέα.', '', 'Tick foundations or write new ones.', 'Bifați fundații sau scrieți altele noi.', 'Fundamente ankreuzen oder neue eingeben.', 'Cochez des fondations ou saisissez-en de nouvelles.', 'Marque cimientos o escriba nuevos.', 'Spunta le fondazioni o scrivine di nuove.'),
+    ('Τσεκάρετε θέσεις ή γράψτε νέες.', '', 'Tick foundations or write new ones.', 'Bifați fundații sau scrieți altele noi.', 'Fundamente ankreuzen oder neue eingeben.', 'Cochez des fondations ou saisissez-en de nouvelles.', 'Marque cimientos o escriba nuevos.', 'Spunta le fondazioni o scrivine di nuove.'),
     ('👷 Εργολάβοι & ειδικότητες', '', '👷 Subcontractors & trades', '👷 Subcontractanți & specialități', '👷 Subunternehmer & Gewerke', '👷 Sous-traitants & corps de métier', '👷 Subcontratistas y oficios', '👷 Subappaltatori e mestieri'),
     ('Ειδικότητες (με κόμμα)', '', 'Trades (comma-separated)', 'Specialități (cu virgulă)', 'Gewerke (mit Komma)', 'Corps de métier (virgules)', 'Oficios (con comas)', 'Mestieri (con virgole)'),
     ('Τηλέφωνο', '', 'Phone', 'Telefon', 'Telefon', 'Téléphone', 'Teléfono', 'Telefono'),
@@ -24960,7 +24960,7 @@ _I18N_ROWS = [
     ('Όλες σε μία ζώνη', '', 'All in one zone', 'Toate într-o zonă', 'Alle in einer Zone', 'Toutes dans une zone', 'Todas en una zona', 'Tutte in una zona'),
     ('Να περάσει και η % ολοκλήρωσης από το χρονοδιάγραμμα', '', 'Also take the % complete from the schedule', 'Preia și % de finalizare din grafic', 'Auch den Fertigstellungsgrad aus dem Zeitplan übernehmen', "Reprendre aussi le % d'achèvement du planning", 'Tomar también el % completado del cronograma', 'Prendi anche la % di completamento dal cronoprogramma'),
     ('Βαρύτητα:', '', 'Weight:', 'Pondere:', 'Gewichtung:', 'Poids :', 'Peso:', 'Peso:'),
-    ('Θεμέλια / ζώνες:', '', 'Foundations / zones:', 'Fundații / zone:', 'Fundamente / Zonen:', 'Fondations / zones :', 'Cimientos / zonas:', 'Fondazioni / zone:'),
+    ('Θέσεις / ζώνες:', '', 'Foundations / zones:', 'Fundații / zone:', 'Fundamente / Zonen:', 'Fondations / zones :', 'Cimientos / zonas:', 'Fondazioni / zone:'),
     ('Ζώνη', '', 'Zone', 'Zonă', 'Zone', 'Zone', 'Zona', 'Zona'),
     ('Αλλαγή στο έργο', '', 'Change in project', 'Modificare în proiect', 'Änderung im Projekt', 'Changement dans le projet', 'Cambio en el proyecto', 'Modifica nel progetto'),
     ('✔ Εισαγωγή', '', '✔ Import', '✔ Import', '✔ Importieren', '✔ Importer', '✔ Importar', '✔ Importa'),
@@ -25016,7 +25016,7 @@ _I18N_ROWS = [
     ('Gantt σε PDF', '', 'Gantt to PDF', 'Gantt în PDF', 'Gantt als PDF', 'Gantt en PDF', 'Gantt a PDF', 'Gantt in PDF'),
     ('Το αρχείο είναι ανοιχτό. Κλείστε το και ξαναδοκιμάστε.', '', 'The file is open. Close it and try again.', 'Fișierul este deschis. Închideți-l și reîncercați.', 'Die Datei ist geöffnet. Schließen und erneut versuchen.', 'Le fichier est ouvert. Fermez-le et réessayez.', 'El archivo está abierto. Ciérrelo y vuelva a intentarlo.', 'Il file è aperto. Chiudilo e riprova.'),
     ('Έργο', '', 'Project', 'Proiect', 'Projekt', 'Projet', 'Proyecto', 'Progetto'),
-    ('Θεμέλια', '', 'Foundations', 'Fundații', 'Fundamente', 'Fondations', 'Cimientos', 'Fondazioni'),
+    ('Θέσεις', '', 'Foundations', 'Fundații', 'Fundamente', 'Fondations', 'Cimientos', 'Fondazioni'),
     ('Εργασίες', '', 'Tasks', 'Lucrări', 'Arbeiten', 'Tâches', 'Tareas', 'Attività'),
     ('Έτοιμο', '', 'Ready', 'Gata', 'Fertig', 'Prêt', 'Listo', 'Pronto'),
     ('🧙 Οδηγός νέου έργου', '', '🧙 New project wizard', '🧙 Asistent proiect nou', '🧙 Assistent neues Projekt', '🧙 Assistant nouveau projet', '🧙 Asistente de nuevo proyecto', '🧙 Procedura guidata nuovo progetto'),
@@ -25103,13 +25103,13 @@ _I18N_ROWS = [
     ('Κλείσιμο της ανάλυσης', '', 'Close the breakdown', 'Închide defalcarea', 'Aufgliederung schließen', 'Fermer la décomposition', 'Cerrar el desglose', 'Chiudi la suddivisione'),
     ('📋 Εργασίες', '', '📋 Tasks', '📋 Lucrări', '📋 Arbeiten', '📋 Tâches', '📋 Tareas', '📋 Attività'),
     ('🧩 Ανάλυση έργου', '', '🧩 Project breakdown', '🧩 Defalcarea proiectului', '🧩 Projektaufgliederung', '🧩 Décomposition du projet', '🧩 Desglose del proyecto', '🧩 Suddivisione del progetto'),
-    ('🧱 Νέα θεμέλια (μαζικά)', '', '🧱 New foundations (bulk)', '🧱 Fundații noi (în masă)', '🧱 Neue Fundamente (mehrere)', '🧱 Nouvelles fondations (en lot)', '🧱 Nuevos cimientos (en bloque)', '🧱 Nuove fondazioni (in blocco)'),
-    ('➕ Εργασίες σε θεμέλια', '', '➕ Tasks on foundations', '➕ Lucrări pe fundații', '➕ Arbeiten an Fundamenten', '➕ Tâches sur fondations', '➕ Tareas en cimientos', '➕ Attività sulle fondazioni'),
+    ('🧱 Νέες θέσεις (μαζικά)', '', '🧱 New foundations (bulk)', '🧱 Fundații noi (în masă)', '🧱 Neue Fundamente (mehrere)', '🧱 Nouvelles fondations (en lot)', '🧱 Nuevos cimientos (en bloque)', '🧱 Nuove fondazioni (in blocco)'),
+    ('➕ Εργασίες σε θέσεις', '', '➕ Tasks on foundations', '➕ Lucrări pe fundații', '➕ Arbeiten an Fundamenten', '➕ Tâches sur fondations', '➕ Tareas en cimientos', '➕ Attività sulle fondazioni'),
     ('✏️ Μετονομασία', '', '✏️ Rename', '✏️ Redenumire', '✏️ Umbenennen', '✏️ Renommer', '✏️ Renombrar', '✏️ Rinomina'),
     ('📋 Αντιγραφή θεμελίου', '', '📋 Copy foundation', '📋 Copiere fundație', '📋 Fundament kopieren', '📋 Copier la fondation', '📋 Copiar cimiento', '📋 Copia fondazione'),
-    ('Νέο θεμέλιο με τις ίδιες εργασίες (χωρίς πρόοδο)', '', 'New foundation with the same tasks (no progress)', 'Fundație nouă cu aceleași lucrări (fără progres)', 'Neues Fundament mit denselben Arbeiten (ohne Fortschritt)', 'Nouvelle fondation avec les mêmes tâches (sans avancement)', 'Nuevo cimiento con las mismas tareas (sin avance)', 'Nuova fondazione con le stesse attività (senza avanzamento)'),
+    ('Νέα θέση με τις ίδιες εργασίες (χωρίς πρόοδο)', '', 'New foundation with the same tasks (no progress)', 'Fundație nouă cu aceleași lucrări (fără progres)', 'Neues Fundament mit denselben Arbeiten (ohne Fortschritt)', 'Nouvelle fondation avec les mêmes tâches (sans avancement)', 'Nuevo cimiento con las mismas tareas (sin avance)', 'Nuova fondazione con le stesse attività (senza avanzamento)'),
     ('🗑 Διαγραφή θεμελίου', '', '🗑 Delete foundation', '🗑 Ștergere fundație', '🗑 Fundament löschen', '🗑 Supprimer la fondation', '🗑 Eliminar cimiento', '🗑 Elimina fondazione'),
-    ('🧱 Θεμέλια', '', '🧱 Foundations', '🧱 Fundații', '🧱 Fundamente', '🧱 Fondations', '🧱 Cimientos', '🧱 Fondazioni'),
+    ('🧱 Θέσεις', '', '🧱 Foundations', '🧱 Fundații', '🧱 Fundamente', '🧱 Fondations', '🧱 Cimientos', '🧱 Fondazioni'),
     ('📓 Νέα εγγραφή', '', '📓 New entry', '📓 Înregistrare nouă', '📓 Neuer Eintrag', '📓 Nouvelle entrée', '📓 Nueva entrada', '📓 Nuova voce'),
     ('Όλες', '', 'All', 'Toate', 'Alle', 'Toutes', 'Todas', 'Tutte'),
     ('⛔ Μη εργάσιμες ημέρες', '', '⛔ Non-working days', '⛔ Zile nelucrătoare', '⛔ Arbeitsfreie Tage', '⛔ Jours non travaillés', '⛔ Días no laborables', '⛔ Giorni non lavorativi'),
@@ -25141,8 +25141,8 @@ _I18N_ROWS = [
     ('🌦 Καιρός && Διακοπές', '', '🌦 Weather && Stoppages', '🌦 Vreme && Opriri', '🌦 Wetter && Stillstände', '🌦 Météo && Arrêts', '🌦 Tiempo && Paradas', '🌦 Meteo && Fermi'),
     ('➕ Νέα εργασία μενού', '', '➕ New menu task', '➕ Lucrare nouă în meniu', '➕ Neue Menü-Arbeit', '➕ Nouvelle tâche du menu', '➕ Nueva tarea de menú', '➕ Nuova attività del menu'),
     ('↺ Προεπιλογές', '', '↺ Defaults', '↺ Implicite', '↺ Standardwerte', '↺ Valeurs par défaut', '↺ Valores predeterminados', '↺ Predefiniti'),
-    ('Ποσ./θεμέλιο', '', 'Qty/foundation', 'Cant./fundație', 'Menge/Fundament', 'Qté/fondation', 'Cant./cimiento', 'Q.tà/fondazione'),
-    ('📋 Εφαρμογή σε θεμέλια…', '', '📋 Apply to foundations…', '📋 Aplică pe fundații…', '📋 Auf Fundamente anwenden…', '📋 Appliquer aux fondations…', '📋 Aplicar a cimientos…', '📋 Applica alle fondazioni…'),
+    ('Ποσ./θέση', '', 'Qty/foundation', 'Cant./fundație', 'Menge/Fundament', 'Qté/fondation', 'Cant./cimiento', 'Q.tà/fondazione'),
+    ('📋 Εφαρμογή σε θέσεις…', '', '📋 Apply to foundations…', '📋 Aplică pe fundații…', '📋 Auf Fundamente anwenden…', '📋 Appliquer aux fondations…', '📋 Aplicar a cimientos…', '📋 Applica alle fondazioni…'),
     ('➕ Νέο πρότυπο', '', '➕ New template', '➕ Șablon nou', '➕ Neue Vorlage', '➕ Nouveau modèle', '➕ Nueva plantilla', '➕ Nuovo modello'),
     ('⧉ Αντίγραφο', '', '⧉ Duplicate', '⧉ Duplicat', '⧉ Duplikat', '⧉ Dupliquer', '⧉ Duplicar', '⧉ Duplica'),
     ('📚 Βιβλιοθήκη εργασιών', '', '📚 Task library', '📚 Biblioteca de lucrări', '📚 Arbeitsbibliothek', '📚 Bibliothèque de tâches', '📚 Biblioteca de tareas', '📚 Libreria attività'),
@@ -25180,7 +25180,7 @@ _I18N_ROWS = [
     ('δεν ξεκίνησε', '', 'not started', 'neînceput', 'nicht begonnen', 'non commencé', 'sin iniciar', 'non iniziato'),
     ('❌ Ο έλεγχος απέτυχε: {0}', '', '❌ The check failed: {0}', '❌ Controlul a eșuat: {0}', '❌ Prüfung nicht bestanden: {0}', '❌ Le contrôle a échoué : {0}', '❌ El control falló: {0}', '❌ Il controllo è fallito: {0}'),
     ('Μετονομασία ομάδας', '', 'Rename group', 'Redenumire grup', 'Gruppe umbenennen', 'Renommer le groupe', 'Renombrar grupo', 'Rinomina gruppo'),
-    ('✏️ «{0}» → «{1}» ({2} θεμέλι{3})', '', '✏️ "{0}" → "{1}" ({2} foundation(s))', '✏️ „{0}” → „{1}” ({2} fundații)', '✏️ „{0}“ → „{1}“ ({2} Fundament(e))', '✏️ « {0} » → « {1} » ({2} fondation(s))', '✏️ «{0}» → «{1}» ({2} cimiento(s))', '✏️ «{0}» → «{1}» ({2} fondazioni)'),
+    ('✏️ «{0}» → «{1}» ({2} θέσ{3})', '', '✏️ "{0}" → "{1}" ({2} foundation(s))', '✏️ „{0}” → „{1}” ({2} fundații)', '✏️ „{0}“ → „{1}“ ({2} Fundament(e))', '✏️ « {0} » → « {1} » ({2} fondation(s))', '✏️ «{0}» → «{1}» ({2} cimiento(s))', '✏️ «{0}» → «{1}» ({2} fondazioni)'),
     ('Επιλέξτε πρώτα μια εργασία από τον πίνακα.', '', 'Select a task from the table first.', 'Selectați întâi o lucrare din tabel.', 'Zuerst eine Arbeit in der Tabelle wählen.', "Sélectionnez d'abord une tâche dans le tableau.", 'Seleccione primero una tarea de la tabla.', "Seleziona prima un'attività dalla tabella."),
     ('Έναρξη: π.χ. 1/12 ή σήμερα · κενό = δεν ξεκίνησε', '', 'Start: e.g. 1/12 or today · empty = not started', 'Început: ex. 1/12 sau azi · gol = neînceput', 'Start: z. B. 1/12 oder heute · leer = nicht begonnen', "Début : p. ex. 1/12 ou aujourd'hui · vide = non commencé", 'Inicio: p. ej. 1/12 u hoy · vacío = sin iniciar', 'Inizio: es. 1/12 o oggi · vuoto = non iniziato'),
     ('Λήξη: π.χ. 5/12 ή σήμερα · κενό = σε εξέλιξη', '', 'End: e.g. 5/12 or today · empty = in progress', 'Sfârșit: ex. 5/12 sau azi · gol = în curs', 'Ende: z. B. 5/12 oder heute · leer = in Arbeit', "Fin : p. ex. 5/12 ou aujourd'hui · vide = en cours", 'Fin: p. ej. 5/12 u hoy · vacío = en curso', 'Fine: es. 5/12 o oggi · vuoto = in corso'),
@@ -25202,19 +25202,19 @@ _I18N_ROWS = [
     ('Πρόγραμμα σήμερα: {0}%   ·   ', '', 'Planned today: {0}%   ·   ', 'Planificat azi: {0}%   ·   ', 'Soll heute: {0}%   ·   ', "Prévu aujourd'hui : {0}%   ·   ", 'Previsto hoy: {0}%   ·   ', 'Previsto oggi: {0}%   ·'),
     ('⚠ Καθυστέρηση {0} ημέρες', '', '⚠ Delay {0} days', '⚠ Întârziere {0} zile', '⚠ Verzug {0} Tage', '⚠ Retard de {0} jours', '⚠ Retraso de {0} días', '⚠ Ritardo di {0} giorni'),
     ('✔ Εντός / μπροστά από το πρόγραμμα', '', '✔ On / ahead of schedule', '✔ În grafic / înaintea graficului', '✔ Im / vor dem Plan', '✔ Dans les délais / en avance', '✔ En plazo / adelantado', '✔ In linea / in anticipo'),
-    ('Θεμέλιο / ζώνη', '', 'Foundation / zone', 'Fundație / zonă', 'Fundament / Zone', 'Fondation / zone', 'Cimiento / zona', 'Fondazione / zona'),
+    ('Θέση / ζώνη', '', 'Foundation / zone', 'Fundație / zonă', 'Fundament / Zone', 'Fondation / zone', 'Cimiento / zona', 'Fondazione / zona'),
     ('Σύνολο', '', 'Total', 'Total', 'Summe', 'Total', 'Total', 'Totale'),
-    ('Επιλέξτε πρώτα ένα θεμέλιο (γραμμή) από τον πίνακα.', '', 'Select a foundation (row) from the table first.', 'Selectați întâi o fundație (rând) din tabel.', 'Zuerst ein Fundament (Zeile) in der Tabelle wählen.', "Sélectionnez d'abord une fondation (ligne) dans le tableau.", 'Seleccione primero un cimiento (fila) de la tabla.', 'Seleziona prima una fondazione (riga) dalla tabella.'),
+    ('Επιλέξτε πρώτα μία θέση (γραμμή) από τον πίνακα.', '', 'Select a foundation (row) from the table first.', 'Selectați întâi o fundație (rând) din tabel.', 'Zuerst ein Fundament (Zeile) in der Tabelle wählen.', "Sélectionnez d'abord une fondation (ligne) dans le tableau.", 'Seleccione primero un cimiento (fila) de la tabla.', 'Seleziona prima una fondazione (riga) dalla tabella.'),
     ('Προστέθηκαν {0} εργασίες', '', '{0} tasks added', 'S-au adăugat {0} lucrări', '{0} Arbeiten hinzugefügt', '{0} tâches ajoutées', 'Se añadieron {0} tareas', 'Aggiunte {0} attività'),
     ('Μετονομασία', '', 'Rename', 'Redenumire', 'Umbenennen', 'Renommer', 'Renombrar', 'Rinomina'),
     ('Νέο όνομα:', '', 'New name:', 'Nume nou:', 'Neuer Name:', 'Nouveau nom :', 'Nuevo nombre:', 'Nuovo nome:'),
     ('Αντιγραφή θεμελίου', '', 'Copy foundation', 'Copiere fundație', 'Fundament kopieren', 'Copier la fondation', 'Copiar cimiento', 'Copia fondazione'),
     ('Όνομα νέου θεμελίου:', '', 'New foundation name:', 'Numele noii fundații:', 'Name des neuen Fundaments:', 'Nom de la nouvelle fondation :', 'Nombre del nuevo cimiento:', 'Nome della nuova fondazione:'),
-    ('Πρέπει να υπάρχει τουλάχιστον ένα θεμέλιο / ζώνη.', '', 'There must be at least one foundation / zone.', 'Trebuie să existe cel puțin o fundație / zonă.', 'Mindestens ein Fundament / eine Zone ist nötig.', 'Il faut au moins une fondation / zone.', 'Debe haber al menos un cimiento / zona.', 'Deve esserci almeno una fondazione / zona.'),
+    ('Πρέπει να υπάρχει τουλάχιστον μία θέση / ζώνη.', '', 'There must be at least one foundation / zone.', 'Trebuie să existe cel puțin o fundație / zonă.', 'Mindestens ein Fundament / eine Zone ist nötig.', 'Il faut au moins une fondation / zone.', 'Debe haber al menos un cimiento / zona.', 'Deve esserci almeno una fondazione / zona.'),
     ('Χωρίς κατηγορία', '', 'Uncategorised', 'Fără categorie', 'Ohne Kategorie', 'Sans catégorie', 'Sin categoría', 'Senza categoria'),
     ('{0}   (βαρ. {1})', '', '{0}   (wt. {1})', '{0}   (pond. {1})', '{0}   (Gew. {1})', '{0}   (poids {1})', '{0}   (peso {1})', '{0}   (peso {1})'),
     ('➕ Όλες οι εργασίες της κατηγορίας ({0})…', '', '➕ All tasks of the category ({0})…', '➕ Toate lucrările categoriei ({0})…', '➕ Alle Arbeiten der Kategorie ({0})…', '➕ Toutes les tâches de la catégorie ({0})…', '➕ Todas las tareas de la categoría ({0})…', '➕ Tutte le attività della categoria ({0})…'),
-    ('🧱 Μαζική προσθήκη σε θεμέλια…', '', '🧱 Bulk add to foundations…', '🧱 Adăugare în masă pe fundații…', '🧱 Mehrfach zu Fundamenten hinzufügen…', '🧱 Ajout en lot aux fondations…', '🧱 Añadir en bloque a cimientos…', '🧱 Aggiunta in blocco alle fondazioni…'),
+    ('🧱 Μαζική προσθήκη σε θέσεις…', '', '🧱 Bulk add to foundations…', '🧱 Adăugare în masă pe fundații…', '🧱 Mehrfach zu Fundamenten hinzufügen…', '🧱 Ajout en lot aux fondations…', '🧱 Añadir en bloque a cimientos…', '🧱 Aggiunta in blocco alle fondazioni…'),
     ('✏️ Νέα εργασία (εκτός λίστας)…', '', '✏️ New task (not in the list)…', '✏️ Lucrare nouă (în afara listei)…', '✏️ Neue Arbeit (nicht in der Liste)…', '✏️ Nouvelle tâche (hors liste)…', '✏️ Nueva tarea (fuera de la lista)…', '✏️ Nuova attività (fuori elenco)…'),
     ('Να προστεθεί η «{0}» και στο μενού εργασιών;', '', 'Also add "{0}" to the task menu?', 'Adăugați „{0}” și în meniul de lucrări?', '„{0}“ auch ins Arbeitsmenü aufnehmen?', 'Ajouter aussi « {0} » au menu des tâches ?', '¿Añadir también «{0}» al menú de tareas?', 'Aggiungere «{0}» anche al menu attività?'),
     ('Βιβλιοθήκη', '', 'Library', 'Bibliotecă', 'Bibliothek', 'Bibliothèque', 'Biblioteca', 'Libreria'),
@@ -25222,10 +25222,10 @@ _I18N_ROWS = [
     ('Η εργασία είχε ολοκληρωθεί. Να ξαναξεκινήσει σήμερα;', '', 'The task had been completed. Restart it today?', 'Lucrarea fusese finalizată. O reporniți azi?', 'Die Arbeit war abgeschlossen. Heute neu starten?', "La tâche était terminée. La relancer aujourd'hui ?", 'La tarea estaba terminada. ¿Reiniciarla hoy?', "L'attività era completata. Riavviarla oggi?"),
     ('Επαναφορά', '', 'Reset', 'Resetare', 'Zurücksetzen', 'Réinitialiser', 'Restablecer', 'Ripristina'),
     ('📋 Αντιγραφή εργασίας', '', '📋 Copy task', '📋 Copiere lucrare', '📋 Arbeit kopieren', '📋 Copier la tâche', '📋 Copiar tarea', '📋 Copia attività'),
-    ('Θεμέλιο / τμήμα:', '', 'Foundation / section:', 'Fundație / tronson:', 'Fundament / Abschnitt:', 'Fondation / section :', 'Cimiento / tramo:', 'Fondazione / tratto:'),
+    ('Θέση / τμήμα:', '', 'Foundation / section:', 'Fundație / tronson:', 'Fundament / Abschnitt:', 'Fondation / section :', 'Cimiento / tramo:', 'Fondazione / tratto:'),
     ('Να αντιγραφεί και η πρόοδος (έναρξη, λήξη, %)', '', 'Also copy the progress (start, end, %)', 'Copiază și progresul (început, sfârșit, %)', 'Auch den Fortschritt kopieren (Start, Ende, %)', "Copier aussi l'avancement (début, fin, %)", 'Copiar también el avance (inicio, fin, %)', "Copia anche l'avanzamento (inizio, fine, %)"),
     ('📋 Δημιουργήθηκε η «{0}»', '', '📋 "{0}" created', '📋 S-a creat „{0}”', '📋 „{0}“ erstellt', '📋 « {0} » créée', '📋 «{0}» creada', '📋 «{0}» creata'),
-    ('🔢 Νέα σειρά σε {0} θεμέλι{1}', '', '🔢 New order in {0} foundation(s)', '🔢 Ordine nouă în {0} fundații', '🔢 Neue Reihenfolge in {0} Fundament(en)', '🔢 Nouvel ordre dans {0} fondation(s)', '🔢 Nuevo orden en {0} cimiento(s)', '🔢 Nuovo ordine in {0} fondazioni'),
+    ('🔢 Νέα σειρά σε {0} θέσ{1}', '', '🔢 New order in {0} foundation(s)', '🔢 Ordine nouă în {0} fundații', '🔢 Neue Reihenfolge in {0} Fundament(en)', '🔢 Nouvel ordre dans {0} fondation(s)', '🔢 Nuevo orden en {0} cimiento(s)', '🔢 Nuovo ordine in {0} fondazioni'),
     (' · συνδέθηκαν στη σειρά', '', ' · linked in sequence', ' · legate în ordine', ' · der Reihe nach verknüpft', ' · liées en séquence', ' · vinculadas en secuencia', ' · collegate in sequenza'),
     ('↪ Η «{0}» μεταφέρθηκε στο «{1}»', '', '↪ "{0}" moved to "{1}"', '↪ „{0}” mutat în „{1}”', '↪ „{0}“ nach „{1}“ verschoben', '↪ « {0} » déplacée vers « {1} »', '↪ «{0}» movida a «{1}»', '↪ «{0}» spostata in «{1}»'),
     ('Διαγραφή της εργασίας «{0}» ({1});', '', 'Delete task "{0}" ({1})?', 'Ștergeți lucrarea „{0}” ({1})?', 'Arbeit „{0}“ ({1}) löschen?', 'Supprimer la tâche « {0} » ({1}) ?', '¿Eliminar la tarea «{0}» ({1})?', "Eliminare l'attività «{0}» ({1})?"),
@@ -25272,14 +25272,14 @@ _I18N_ROWS = [
     ('Ημέρα διακοπής', '', 'Stoppage day', 'Zi de oprire', 'Stillstandstag', "Jour d'arrêt", 'Día de parada', 'Giorno di fermo'),
     ('π.χ. Βροχή, αργία, απεργία…', '', 'e.g. Rain, holiday, strike…', 'ex. Ploaie, sărbătoare, grevă…', 'z. B. Regen, Feiertag, Streik…', 'p. ex. Pluie, jour férié, grève…', 'p. ej. Lluvia, festivo, huelga…', 'es. Pioggia, festività, sciopero…'),
     ('Αιτία:', '', 'Reason:', 'Motiv:', 'Grund:', 'Motif :', 'Motivo:', 'Motivo:'),
-    ('✔ Το έργο «{0}» είναι έτοιμο: {1} θεμέλια, {2} εργασίες', '', '✔ Project "{0}" is ready: {1} foundations, {2} tasks', '✔ Proiectul „{0}” este gata: {1} fundații, {2} lucrări', '✔ Projekt „{0}“ ist bereit: {1} Fundamente, {2} Arbeiten', '✔ Le projet « {0} » est prêt : {1} fondations, {2} tâches', '✔ El proyecto «{0}» está listo: {1} cimientos, {2} tareas', '✔ Il progetto «{0}» è pronto: {1} fondazioni, {2} attività'),
+    ('✔ Το έργο «{0}» είναι έτοιμο: {1} θέσεις, {2} εργασίες', '', '✔ Project "{0}" is ready: {1} foundations, {2} tasks', '✔ Proiectul „{0}” este gata: {1} fundații, {2} lucrări', '✔ Projekt „{0}“ ist bereit: {1} Fundamente, {2} Arbeiten', '✔ Le projet « {0} » est prêt : {1} fondations, {2} tâches', '✔ El proyecto «{0}» está listo: {1} cimientos, {2} tareas', '✔ Il progetto «{0}» è pronto: {1} fondazioni, {2} attività'),
     (' (αντίγραφο)', '', ' (copy)', ' (copie)', ' (Kopie)', ' (copie)', ' (copia)', ' (copia)'),
     ('Διπλότυπο', '', 'Duplicate', 'Duplicat', 'Duplikat', 'Dupliquer', 'Duplicar', 'Duplica'),
     ('Υπάρχει μόνο ένα έργο – δημιουργήστε άλλο πρώτα.', '', 'There is only one project – create another first.', 'Există un singur proiect – creați altul întâi.', 'Es gibt nur ein Projekt – zuerst ein weiteres anlegen.', "Il n'y a qu'un projet – créez-en un autre d'abord.", 'Solo hay un proyecto – cree otro primero.', "C'è un solo progetto – creane prima un altro."),
     ('Αποθήκευση PDF', '', 'Save PDF', 'Salvare PDF', 'PDF speichern', 'Enregistrer le PDF', 'Guardar PDF', 'Salva PDF'),
     ('🧰 Κύρια γραμμή εργαλείων', '', '🧰 Main toolbar', '🧰 Bara principală de instrumente', '🧰 Hauptsymbolleiste', "🧰 Barre d'outils principale", '🧰 Barra de herramientas principal', '🧰 Barra strumenti principale'),
     ('📊 Γραμμή κατάστασης (κάτω)', '', '📊 Status bar (bottom)', '📊 Bara de stare (jos)', '📊 Statusleiste (unten)', "📊 Barre d'état (bas)", '📊 Barra de estado (abajo)', '📊 Barra di stato (in basso)'),
-    ('🏗 Γραμμή έργου (έργο / θεμέλιο / πληροφορίες)', '', '🏗 Project bar (project / foundation / info)', '🏗 Bara proiectului (proiect / fundație / informații)', '🏗 Projektleiste (Projekt / Fundament / Infos)', '🏗 Barre du projet (projet / fondation / infos)', '🏗 Barra del proyecto (proyecto / cimiento / info)', '🏗 Barra del progetto (progetto / fondazione / info)'),
+    ('🏗 Γραμμή έργου (έργο / θέση / πληροφορίες)', '', '🏗 Project bar (project / foundation / info)', '🏗 Bara proiectului (proiect / fundație / informații)', '🏗 Projektleiste (Projekt / Fundament / Infos)', '🏗 Barre du projet (projet / fondation / infos)', '🏗 Barra del proyecto (proyecto / cimiento / info)', '🏗 Barra del progetto (progetto / fondazione / info)'),
     ('🗂 Καρτέλες', '', '🗂 Tabs', '🗂 File', '🗂 Tabs', '🗂 Onglets', '🗂 Pestañas', '🗂 Schede'),
     ('👁 Εμφάνιση όλων', '', '👁 Show all', '👁 Afișează tot', '👁 Alle anzeigen', '👁 Tout afficher', '👁 Mostrar todo', '👁 Mostra tutto'),
     ('📊 Gantt στις Εργασίες', '', '📊 Gantt in Tasks', '📊 Gantt în Lucrări', '📊 Gantt in Arbeiten', '📊 Gantt dans Tâches', '📊 Gantt en Tareas', '📊 Gantt in Attività'),
@@ -25311,7 +25311,7 @@ _I18N_ROWS = [
     ('Άνοιγμα χρονοδιαγράμματος…', '', 'Open schedule…', 'Deschide grafic…', 'Zeitplan öffnen…', 'Ouvrir un planning…', 'Abrir cronograma…', 'Apri cronoprogramma…'),
     ('Το αρχείο δεν έχει εργασίες με ημερομηνίες.', '', 'The file has no tasks with dates.', 'Fișierul nu are lucrări cu date.', 'Die Datei enthält keine Arbeiten mit Daten.', "Le fichier n'a pas de tâches datées.", 'El archivo no tiene tareas con fechas.', 'Il file non contiene attività con date.'),
     ('📅 Έναρξη {0}  →  Λήξη {1}', '', '📅 Start {0}  →  End {1}', '📅 Început {0}  →  Sfârșit {1}', '📅 Start {0}  →  Ende {1}', '📅 Début {0}  →  Fin {1}', '📅 Inicio {0}  →  Fin {1}', '📅 Inizio {0}  →  Fine {1}'),
-    ('🧱 {0} θεμέλια / ζώνες  ·  {1}', '', '🧱 {0} foundations / zones  ·  {1}', '🧱 {0} fundații / zone  ·  {1}', '🧱 {0} Fundamente / Zonen  ·  {1}', '🧱 {0} fondations / zones  ·  {1}', '🧱 {0} cimientos / zonas  ·  {1}', '🧱 {0} fondazioni / zone  ·  {1}'),
+    ('🧱 {0} θέσεις / ζώνες  ·  {1}', '', '🧱 {0} foundations / zones  ·  {1}', '🧱 {0} fundații / zone  ·  {1}', '🧱 {0} Fundamente / Zonen  ·  {1}', '🧱 {0} fondations / zones  ·  {1}', '🧱 {0} cimientos / zonas  ·  {1}', '🧱 {0} fondazioni / zone  ·  {1}'),
     ('➕ {0} νέες εργασίες', '', '➕ {0} new tasks', '➕ {0} lucrări noi', '➕ {0} neue Arbeiten', '➕ {0} nouvelles tâches', '➕ {0} tareas nuevas', '➕ {0} nuove attività'),
     ('🔄 {0} ενημερώθηκαν ({1} με νέες ημερομηνίες)', '', '🔄 {0} updated ({1} with new dates)', '🔄 {0} actualizate ({1} cu date noi)', '🔄 {0} aktualisiert ({1} mit neuen Daten)', '🔄 {0} mises à jour ({1} avec nouvelles dates)', '🔄 {0} actualizadas ({1} con fechas nuevas)', '🔄 {0} aggiornate ({1} con nuove date)'),
     ('Εισαγωγή από Excel', '', 'Import from Excel', 'Import din Excel', 'Import aus Excel', 'Importer depuis Excel', 'Importar desde Excel', 'Importa da Excel'),
@@ -25345,7 +25345,7 @@ _I18N_ROWS = [
     ('−{0} εργασ{1}', '', '−{0} task(s)', '−{0} lucrări', '−{0} Arbeit(en)', '−{0} tâche(s)', '−{0} tarea(s)', '−{0} attività'),
     ('σειρά', '', 'order', 'ordine', 'Reihenfolge', 'ordre', 'orden', 'ordine'),
     ('ημερολόγιο', '', 'diary', 'jurnal', 'Tagebuch', 'journal', 'diario', 'giornale'),
-    ('θεμέλια', '', 'foundations', 'fundații', 'Fundamente', 'fondations', 'cimientos', 'fondazioni'),
+    ('θέσεις', '', 'foundations', 'fundații', 'Fundamente', 'fondations', 'cimientos', 'fondazioni'),
     ('διακοπές', '', 'stoppages', 'opriri', 'Stillstände', 'arrêts', 'paradas', 'fermi'),
     ('στοιχεία έργου', '', 'project details', 'detalii proiect', 'Projektdaten', 'détails du projet', 'datos del proyecto', 'dati del progetto'),
     ('βιβλιοθήκη', '', 'library', 'bibliotecă', 'Bibliothek', 'bibliothèque', 'biblioteca', 'libreria'),
@@ -25399,7 +25399,7 @@ _I18N_ROWS = [
     ('📅 Αυτόματες ημερομηνίες από τις συνδέσεις (όπως στο MS Project)', '', '📅 Automatic dates from the links (as in MS Project)'),
     ("<small style='color:{0}'>PNG, JPG, SVG, WEBP, HEIC…<br>κόβονται αυτόματα τα κενά<br>και μικραίνει για το PDF</small>", '', "<small style='color:{0}'>PNG, JPG, SVG, WEBP, HEIC…<br>blank margins are trimmed automatically<br>and it is shrunk for the PDF</small>"),
     ('Η εικόνα δεν ανοίγει:\n{0}', '', 'The image cannot be opened:\n{0}'),
-    ('Αλυσίδα εξαρτήσεων: κάθε εργασία περιμένει την προηγούμενη στο ίδιο θεμέλιο', '', 'Dependency chain: each task waits for the previous one on the same foundation'),
+    ('Αλυσίδα εξαρτήσεων: κάθε εργασία περιμένει την προηγούμενη στην ίδια θέση', '', 'Dependency chain: each task waits for the previous one on the same foundation'),
     ('Ώρες εργασίας της ημέρας (από το ωράριο του έργου) – αλλάζει και σε όλες τις γραμμές', '', "Working hours of the day (from the project's schedule) – also changes all lines"),
     ('Η εργασία δεν μπορεί να κλείσει – εκκρεμούν:\n\n• ', 'f', 'The task cannot be closed – pending:\n\n• '),
     ('Η εργασία ξεκινά αλλά δεν έχουν ολοκληρωθεί:\n\n• ', 'f', 'The task starts but these are not finished:\n\n• '),
@@ -25414,18 +25414,18 @@ _I18N_ROWS = [
     ('Τσεκάρετε τις εργασίες που ξεκινούν. Πάνω-πάνω όσες είναι <b>έτοιμες</b> (έχει τελειώσει ό,τι προηγείται).', '', 'Tick the tasks that start. At the top are the <b>ready</b> ones (everything before them is finished).'),
     ('Τσεκάρετε τις εργασίες που τελείωσαν. Αν έχουν λίστα ελέγχου, θα σας ζητηθεί.', '', 'Tick the tasks that finished. If they have a checklist, you will be asked.'),
     ('<h2>⛔ Δεν δουλέψαμε</h2>Η ημέρα δεν θα μετράει στις ημέρες των εργασιών.', '', '<h2>⛔ We did not work</h2>The day will not count in the task days.'),
-    ("<b style='font-size:15px'>🧱 Θεμέλια / ζώνες</b>  <span style='color:{0}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>", '', "<b style='font-size:15px'>🧱 Foundations / zones</b>  <span style='color:{0}'>— click a tile for details, or the button for the next step</span>"),
+    ("<b style='font-size:15px'>🧱 Θέσεις / ζώνες</b>  <span style='color:{0}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>", '', "<b style='font-size:15px'>🧱 Foundations / zones</b>  <span style='color:{0}'>— click a tile for details, or the button for the next step</span>"),
     ('🆕 <b>Νέα έκδοση v{0}</b> είναι διαθέσιμη. Η ενημέρωση γίνεται με ένα κλικ (τα δεδομένα σας μένουν ως έχουν).', '', '🆕 <b>New version v{0}</b> is available. Updating takes one click (your data stays as it is).'),
     ('📅 Το χρονοδιάγραμμα <b>{0}</b> άλλαξε. Να περάσουν οι νέες ημερομηνίες; (η πρόοδος που έχετε γράψει μένει)', '', '📅 The schedule <b>{0}</b> has changed. Apply the new dates? (the progress you have entered is kept)'),
-    ('👋 <b>Καλωσήρθες!</b> Ο οδηγός σε βάζει σε λειτουργία σε 1 λεπτό: όνομα έργου → πόσα θεμέλια → ποιες εργασίες → πότε ξεκινάτε. Έχεις χρονοδιάγραμμα <b>MS Project</b>; Σύρε το .mpp μέσα στο παράθυρο.', '', '👋 <b>Welcome!</b> The wizard gets you going in 1 minute: project name → how many foundations → which tasks → when you start. Have an <b>MS Project</b> schedule? Drag the .mpp into the window.'),
-    ('<b>Βήμα 2:</b> Πρόσθεσε εργασίες στα θεμέλια (π.χ. όλη τη Θεμελίωση).', '', '<b>Step 2:</b> Add tasks to the foundations (e.g. all of Foundation works).'),
+    ('👋 <b>Καλωσήρθες!</b> Ο οδηγός σε βάζει σε λειτουργία σε 1 λεπτό: όνομα έργου → πόσες θέσεις → ποιες εργασίες → πότε ξεκινάτε. Έχεις χρονοδιάγραμμα <b>MS Project</b>; Σύρε το .mpp μέσα στο παράθυρο.', '', '👋 <b>Welcome!</b> The wizard gets you going in 1 minute: project name → how many foundations → which tasks → when you start. Have an <b>MS Project</b> schedule? Drag the .mpp into the window.'),
+    ('<b>Βήμα 2:</b> Πρόσθεσε εργασίες στις θέσεις (π.χ. όλη τη Θεμελίωση).', '', '<b>Step 2:</b> Add tasks to the foundations (e.g. all of Foundation works).'),
     ('<b>Βήμα 3:</b> Όταν ξεκινήσει η πρώτη εργασία, πάτησε <b>▶</b> στο πλακίδιο του θεμελίου ή «▶ Ξεκινάει κάτι». Η εφαρμογή γράφει μόνη της το ημερολόγιο.', '', '<b>Step 3:</b> When the first task starts, press <b>▶</b> on the foundation tile or "▶ Something starts". The app writes the diary by itself.'),
     ('📍 Γράψε την <b>τοποθεσία</b> του έργου (π.χ. «Πτολ» → διάλεξε): ο καιρός όλου του έργου βγαίνει αυτόματα.', '', '📍 Enter the project <b>location</b> (e.g. "Ptol" → choose): the weather for the whole project comes automatically.'),
     ('📓 Σήμερα δεν έχει γραφτεί τίποτα ακόμα. Τι έγινε; (ή «⛔ Δεν δουλέψαμε»)', '', '📓 Nothing has been logged today yet. What happened? (or "⛔ We did not work")'),
     ('⚠ <b>Καθυστέρηση {0} ημέρες</b> σε σχέση με το πρόγραμμα. Δες την καμπύλη S για το πού χάνεται χρόνος.', '', '⚠ <b>Delay of {0} days</b> compared to the schedule. See the S-curve for where time is lost.'),
     ('📅 Τέλος εβδομάδας: βγάλε την <b>εβδομαδιαία αναφορά</b> για τον εργοδότη.', '', '📅 End of week: create the <b>weekly report</b> for the client.'),
     ('📱 Θες να γράφουν και τα συνεργεία από το <b>κινητό</b>; Σύνδεσε server (Raspberry Pi / Luckfox, ή αυτός ο υπολογιστής).', '', '📱 Want the crews to log from their <b>phone</b> too? Connect a server (Raspberry Pi / Luckfox, or this computer).'),
-    ("<div style='font-size:16px;color:{0};padding:40px'>🧱 Δεν υπάρχουν ακόμα θεμέλια με εργασίες.<br><br>Πάτα <b>🧙 Ξεκίνα τον οδηγό</b> στην κίτρινη μπάρα – σε 1 λεπτό είναι όλα έτοιμα.</div>", '', "<div style='font-size:16px;color:{0};padding:40px'>🧱 There are no foundations with tasks yet.<br><br>Press <b>🧙 Start the wizard</b> in the yellow bar – everything is ready in 1 minute.</div>"),
+    ("<div style='font-size:16px;color:{0};padding:40px'>🧱 Δεν υπάρχουν ακόμα θέσεις με εργασίες.<br><br>Πάτα <b>🧙 Ξεκίνα τον οδηγό</b> στην κίτρινη μπάρα – σε 1 λεπτό είναι όλα έτοιμα.</div>", '', "<div style='font-size:16px;color:{0};padding:40px'>🧱 There are no foundations with tasks yet.<br><br>Press <b>🧙 Start the wizard</b> in the yellow bar – everything is ready in 1 minute.</div>"),
     ("<span style='color:{0}'>➡ <b>Επόμενο κουτί = ένα επίπεδο πιο μέσα</b> (π.χ. ΠΥΛΗ 830 › ΖΥΓΟΣ 3).<br>↔ <b>Δίπλα-δίπλα (ίδιο επίπεδο) = με κόμμα στο ίδιο κουτί</b>, π.χ. <b>ΠΥΛΗ 830</b> › <b>ΖΥΓΟΣ 3</b> › <b>ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ</b> = 3 θέσεις.</span>", '', "<span style='color:{0}'>➡ <b>Next box = one level deeper</b> (e.g. GATE 830 › BAY 3).<br>↔ <b>Side by side (same level) = with a comma in the same box</b>, e.g. <b>GATE 830</b> › <b>BAY 3</b> › <b>PHASE A, PHASE B, PHASE C</b> = 3 items.</span>"),
     ("Η ανάλυση της <b>{0}</b> ({1} υπο-εργασίες) να μπει και σε:<br><span style='color:", 'f', "Also apply the breakdown of <b>{0}</b> ({1} sub-tasks) to:<br><span style='color:"),
     ("'>(χωρίς πρόοδο · όσες υπάρχουν ήδη δεν διπλασιάζονται)</span>", 'f', "'>(no progress · existing ones are not duplicated)</span>"),
@@ -25442,11 +25442,11 @@ _I18N_ROWS = [
     ('Βάλτε τις εργασίες με τη σειρά που γίνονται στο εργοτάξιο. Σύρετε με το ποντίκι ή χρησιμοποιήστε τα ▲ ▼.', '', 'Put the tasks in the order they are done on site. Drag with the mouse or use ▲ ▼.'),
     ('🔗 Σύνδεση στη σειρά: η καθεμία ξεκινά όταν τελειώσει η προηγούμενη', '', '🔗 Link in sequence: each one starts when the previous one finishes'),
     ('Οι ημερομηνίες προγράμματος ξαναϋπολογίζονται αυτόματα.\nΣυνδέσεις με εργασίες άλλων θεμελίων μένουν όπως είναι.', '', 'Schedule dates are recalculated automatically.\nLinks to tasks of other foundations stay as they are.'),
-    ('Ίδια σειρά και σε όλα τα άλλα θεμέλια που έχουν τις ίδιες εργασίες', '', 'Same order on all other foundations that have the same tasks'),
-    ('Για να τη βάζετε με ένα κλικ σε νέα θεμέλια (📋 Από πρότυπο σειράς)', '', 'To apply it with one click on new foundations (📋 From sequence template)'),
+    ('Ίδια σειρά και σε όλες τις άλλες θέσεις που έχουν τις ίδιες εργασίες', '', 'Same order on all other foundations that have the same tasks'),
+    ('Για να τη βάζετε με ένα κλικ σε νέες θέσεις (📋 Από πρότυπο σειράς)', '', 'To apply it with one click on new foundations (📋 From sequence template)'),
     ('Αποθηκεύτηκε το πρότυπο «{0}» ({1} εργασίες).\nΤο βρίσκετε στο «➕ Προσθήκη εργασίας ▾ → 📋 Από πρότυπο σειράς».', '', 'Template "{0}" saved ({1} tasks).\nYou will find it in "➕ Add task ▾ → 📋 From sequence template".'),
     ('Οι εργασίες γίνονται με αυτή τη σειρά. Κάθε μία συνδέεται με την προηγούμενη. Ένας <b>🧪 έλεγχος</b> λειτουργεί σαν πύλη: η επόμενη εργασία δεν ξεκινά αν δεν περάσει.', '', 'The tasks are done in this order. Each one is linked to the previous one. A <b>🧪 check</b> works like a gate: the next task does not start unless it passes.'),
-    ('Παράλειψη εργασιών που υπάρχουν ήδη στο θεμέλιο (μόνο σύνδεση)', '', 'Skip tasks that already exist on the foundation (link only)'),
+    ('Παράλειψη εργασιών που υπάρχουν ήδη στη θέση (μόνο σύνδεση)', '', 'Skip tasks that already exist on the foundation (link only)'),
     ('Οι εργολάβοι εμφανίζονται στην εγγραφή ημερολογίου. Οι ειδικότητες (π.χ. Σιδεράδες, Καλουπατζήδες) γράφονται με κόμμα· η πρώτη προτείνεται αυτόματα. Όποιον γράψετε στο ημερολόγιο προστίθεται και εδώ μόνος του.', '', 'Subcontractors appear in the diary entry. Trades (e.g. Steel fixers, Formwork carpenters) are comma-separated; the first one is suggested automatically. Anyone you enter in the diary is added here automatically.'),
     ("<br><span style='color:{0}'>Ισχύει για όλες τις {1} υπο-εργασίες από κάτω</span>", '', "<br><span style='color:{0}'>Applies to all {1} sub-tasks below</span>"),
     ("<span style='color:{0}'>Η εργασία παίρνει αυτόματα από την πρώτη έναρξη έως την τελευταία λήξη των φάσεων· ολοκληρώνεται όταν κλείσουν όλες.</span>", '', "<span style='color:{0}'>The task automatically spans from the first start to the last end of its phases; it is complete when all of them are closed.</span>"),
@@ -25461,16 +25461,16 @@ _I18N_ROWS = [
     ("<div style='font-size:18px;color:{0}'>📅 Προβολή χρονοδιαγράμματος</div><div style='font-size:14px;color:{1};margin-top:8px'>Ανοίξτε ένα αρχείο MS Project (.mpp, .xml, .mpx) ή Primavera (.xer)<br>– ή απλώς σύρετέ το εδώ.</div>", '', "<div style='font-size:18px;color:{0}'>📅 Schedule view</div><div style='font-size:14px;color:{1};margin-top:8px'>Open an MS Project file (.mpp, .xml, .mpx) or Primavera (.xer)<br>– or simply drag it here.</div>"),
     ('Σφάλμα:\n{0}', '', 'Error:\n{0}'),
     ("📅  Έχω ήδη χρονοδιάγραμμα MS Project (.mpp / .xml) – φέρ' το έτοιμο", '', '📅  I already have an MS Project schedule (.mpp / .xml) – bring it in'),
-    ('Εργασίες, ομάδες/θεμέλια, ημερομηνίες έναρξης-λήξης και εξαρτήσεις περνούν αυτόματα', '', 'Tasks, groups/foundations, start-end dates and dependencies are imported automatically'),
+    ('Εργασίες, ομάδες/θέσεις, ημερομηνίες έναρξης-λήξης και εξαρτήσεις περνούν αυτόματα', '', 'Tasks, groups/foundations, start-end dates and dependencies are imported automatically'),
     ("<span style='color:{0}'>— ή φτιάξ' το από την αρχή σε 5 βήματα: —</span>", '', "<span style='color:{0}'>— or build it from scratch in 5 steps: —</span>"),
-    ('<h2>2. Πόσα θεμέλια / ζώνες έχει;</h2>Κάθε θεμέλιο θα έχει τις ίδιες εργασίες.', '', '<h2>2. How many foundations / zones are there?</h2>Each foundation will have the same tasks.'),
-    ('<h2>3. Ποιες εργασίες γίνονται σε κάθε θεμέλιο;</h2>Τσεκάρετε, και σύρετε για να αλλάξει η σειρά εκτέλεσης.', '', '<h2>3. Which tasks are done on each foundation?</h2>Tick them, and drag to change the execution order.'),
+    ('<h2>2. Πόσες θέσεις / ζώνες έχει;</h2>Κάθε θέση θα έχει τις ίδιες εργασίες.', '', '<h2>2. How many foundations / zones are there?</h2>Each foundation will have the same tasks.'),
+    ('<h2>3. Ποιες εργασίες γίνονται σε κάθε θέση;</h2>Τσεκάρετε, και σύρετε για να αλλάξει η σειρά εκτέλεσης.', '', '<h2>3. Which tasks are done on each foundation?</h2>Tick them, and drag to change the execution order.'),
     ('<i>Βαρύτητα, διάρκεια και λίστες ελέγχου αλλάζουν αργότερα στη «📚 Βιβλιοθήκη».</i>', '', '<i>Weight, duration and checklists can be changed later in the "📚 Library".</i>'),
     ('<h2>4. Πότε ξεκινάτε;</h2>Με αυτά βγαίνει το πρόγραμμα και η καμπύλη S.', '', '<h2>4. When do you start?</h2>This produces the schedule and the S-curve.'),
-    ("<h2>5. Έτοιμο!</h2><p style='font-size:14px'>Θα δημιουργηθεί το έργο <b>{0}</b> με <b>{1}</b> θεμέλια × <b>{2}</b> εργασίες = <b>{3}</b> εργασίες, με αυτόματο πρόγραμμα από <b>{4}</b>.</p><p style='font-size:14px'>Μετά:<br>• πατάς <b>▶ / ✔</b> στα πλακίδια όταν ξεκινά ή τελειώνει κάτι,<br>• γράφεις <b>📓 τι έγινε</b> (ποσότητες, συνεργείο),<br>• βγάζεις <b>📄 PDF</b> με ένα κλικ.</p>", '', "<h2>5. Ready!</h2><p style='font-size:14px'>Project <b>{0}</b> will be created with <b>{1}</b> foundations × <b>{2}</b> tasks = <b>{3}</b> tasks, with an automatic schedule from <b>{4}</b>.</p><p style='font-size:14px'>Then:<br>• press <b>▶ / ✔</b> on the tiles when something starts or finishes,<br>• log <b>📓 what happened</b> (quantities, crew),<br>• create a <b>📄 PDF</b> with one click.</p>"),
+    ("<h2>5. Έτοιμο!</h2><p style='font-size:14px'>Θα δημιουργηθεί το έργο <b>{0}</b> με <b>{1}</b> θέσεις × <b>{2}</b> εργασίες = <b>{3}</b> εργασίες, με αυτόματο πρόγραμμα από <b>{4}</b>.</p><p style='font-size:14px'>Μετά:<br>• πατάς <b>▶ / ✔</b> στα πλακίδια όταν ξεκινά ή τελειώνει κάτι,<br>• γράφεις <b>📓 τι έγινε</b> (ποσότητες, συνεργείο),<br>• βγάζεις <b>📄 PDF</b> με ένα κλικ.</p>", '', "<h2>5. Ready!</h2><p style='font-size:14px'>Project <b>{0}</b> will be created with <b>{1}</b> foundations × <b>{2}</b> tasks = <b>{3}</b> tasks, with an automatic schedule from <b>{4}</b>.</p><p style='font-size:14px'>Then:<br>• press <b>▶ / ✔</b> on the tiles when something starts or finishes,<br>• log <b>📓 what happened</b> (quantities, crew),<br>• create a <b>📄 PDF</b> with one click.</p>"),
     ('Ο υπολογιστής έχει ανοιχτό παράθυρο – θα ξαναδοκιμάσει σε λίγο', '', 'The computer has a window open – it will retry shortly'),
     ('<h2>📱 Σύνδεση κινητού</h2><b>1.</b> Κατεβάστε την εφαρμογή (QR αριστερά) · <b>2.</b> Στην εφαρμογή «📷 Σκανάρισμα QR» → σκανάρετε το QR δεξιά. Τέλος.', '', '<h2>📱 Connect phone</h2><b>1.</b> Download the app (QR on the left) · <b>2.</b> In the app "📷 Scan QR" → scan the QR on the right. Done.'),
-    ('\n<h2>{0} v{1} – Οδηγός χρήσης</h2>\n<h3>Η καθημερινή δουλειά (καρτέλα 🏠 Σήμερα)</h3>\n<ol style="line-height:160%">\n<li><b>Ξεκινάει κάτι;</b> Πάτα <b>▶</b> στο πλακίδιο του θεμελίου, ή «▶ Ξεκινάει κάτι» και τσέκαρε.</li>\n<li><b>Τελείωσε κάτι;</b> Πάτα <b>✔ Τέλος → επόμενο</b> στο πλακίδιο: κλείνει η εργασία και ξεκινά η επόμενη.\n    Αν έχει λίστα ελέγχου, σου τη δείχνει πρώτα.</li>\n<li><b>📓 Γράψε τι έγινε:</b> ποσότητα (m³, kg…), συνεργείο, άτομα, μηχανήματα. Τα προηγούμενα συνεργεία προτείνονται μόνα τους.</li>\n<li><b>⛔ Δεν δουλέψαμε:</b> βροχή, παγετός, αργία – η μέρα δεν μετράει.</li>\n<li><b>↶ Αναίρεση</b> (Ctrl+Z) / <b>↷ Επανάληψη</b> (Ctrl+Y): κάθε λάθος πάτημα διορθώνεται με ένα κλικ · Επεξεργασία → Ιστορικό αλλαγών για επιστροφή σε προηγούμενο σημείο.</li>\n</ol>\n<p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>\n<h3>Νέο έργο</h3>\n<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσα θεμέλια, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>\n<h3>🧩 Ανάλυση εργασίας (καθημερινή δουλειά)</h3>\n<p>Οι εργασίες του χρονοδιαγράμματος (π.χ. <b>ΕΚΣΚΑΦΗ</b>) σπάνε σε υπο-εργασίες με επίπεδα, π.χ.\n<b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.\nΠολλά μαζί με κόμμα: «ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ». Μετά ▶ / ✔ / % σε κάθε υπο-εργασία (ή σε ολόκληρη ομάδα).\nΗ πρόοδος της εργασίας βγαίνει αυτόματα από την ανάλυση · 📋 η ίδια ανάλυση περνάει με ένα κλικ και σε άλλες εργασίες.</p>\n<p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια\nανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,\nδιπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>\n<h3>🗄 Αποθήκευση</h3>\n<p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>\n<h3>📅 Χρονοδιάγραμμα MS Project</h3>\n<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θεμέλια/ζώνες,\nημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.\nΒαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει\n<b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.\n(την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>\n<p><b>📅 Καρτέλα «Χρονοδιάγραμμα»</b>: προβολή του .mpp σαν MS Project (δέντρο + Gantt, κρίσιμη διαδρομή, εξαρτήσεις,\nβασικό). Ctrl + ροδέλα = ζουμ · Shift + ροδέλα = οριζόντια κύλιση · 📄 PDF για εκτύπωση.</p>\n<h3>Κινητά & server</h3>\n<ul style="line-height:160%">\n<li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>\n<li>Ρυθμίσεις → <b>🔗 Σύνδεση σε server</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>\n<li>Χωρίς πλακέτα: <b>🖥 Αυτός ο υπολογιστής είναι ο server</b>.</li>\n<li><b>📱 Κινητά</b> → QR: κατεβάζεις την εφαρμογή και σκανάρεις τη σύνδεση.</li>\n</ul>\n<h3>Αναφορές</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Εβδομαδιαία</b> · <b>📊 Excel</b> – με ένα κλικ.</p>\n<h3>Τύπος προόδου</h3>\n<p>Συνολική πρόοδος = Σ(βαρύτητα × πρόοδος) ÷ Σ(βαρύτητα). SPI = πραγματική ÷ προγραμματισμένη (κάτω από 1 = καθυστέρηση).</p>\n<p>🔄 Οι ενημερώσεις έρχονται αυτόματα από το GitHub (Βοήθεια → Έλεγχος για ενημερώσεις).</p>\n<hr><p>{2}<br>{3}</p>\n', 'f', '\n<h2>{0} v{1} – User guide</h2>\n<h3>Daily work (🏠 Today tab)</h3>\n<ol style="line-height:160%">\n<li><b>Something starts?</b> Press <b>▶</b> on the foundation tile, or "▶ Something starts" and tick.</li>\n<li><b>Something finished?</b> Press <b>✔ Finish → next</b> on the tile: the task closes and the next one starts.\n    If it has a checklist, it is shown first.</li>\n<li><b>📓 Log what happened:</b> quantity (m³, kg…), crew, workers, machinery. Previous crews are suggested automatically.</li>\n<li><b>⛔ We did not work:</b> rain, frost, holiday – the day does not count.</li>\n<li><b>↶ Undo</b> (Ctrl+Z) / <b>↷ Redo</b> (Ctrl+Y): every wrong click is fixed with one click · Edit → Change history to go back to an earlier point.</li>\n</ol>\n<p>The yellow bar at the top always tells you <b>the next step</b>. Every start/finish is written to the diary <b>automatically</b>.</p>\n<h3>New project</h3>\n<p><b>🧙 New project</b> → 5 questions (name, how many foundations, which tasks, when you start) → everything ready with a schedule.</p>\n<h3>🧩 Task breakdown (daily work)</h3>\n<p>Schedule tasks (e.g. <b>EXCAVATION</b>) are split into sub-tasks with levels, e.g.\n<b>GATE 830 › BAY 3 › PHASE A</b>. In the <b>📋 Tasks</b> tab choose a task → on the right <b>➕ Breakdown</b>.\nSeveral at once with commas: "PHASE A, PHASE B, PHASE C". Then ▶ / ✔ / % on each sub-task (or on a whole group).\nTask progress is calculated automatically from the breakdown · 📋 the same breakdown can be applied to other tasks with one click.</p>\n<p><b>🧩 Project breakdown</b> (tab): the whole project in one tree · "➕ Breakdown in many tasks" to apply the same\nbreakdown everywhere · "Breakdown ▸ Task" view to see e.g. all of GATE 830 · click the headers = sorting,\ndouble-click the divider = auto width.</p>\n<h3>🗄 Saving</h3>\n<p>Every change is saved <b>immediately</b> (there is no "Save" button). Each project has its <b>own database</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). From "Export / Import → 🗄 Project database" you make a copy or open a database from elsewhere.</p>\n<h3>📅 MS Project schedule</h3>\n<p>Use <b>📥 Import → 📅 Schedule</b> or simply <b>drag the .mpp</b> into the window. Imported automatically: tasks, groups → foundations/zones,\nstart-end dates, dependencies, working days (e.g. Mon–Sat) and the <b>schedule end</b>.\nWeight is set automatically by duration. When the file changes (new revision), the yellow bar offers\n<b>🔄 Update</b>: only the dates change, progress stays. Accepts .mpp, .xml, .mpx, Primavera .xer etc.\n(the first time, whatever is needed is downloaded automatically).</p>\n<p><b>📅 "Schedule" tab</b>: view of the .mpp like MS Project (tree + Gantt, critical path, dependencies,\nbaseline). Ctrl + wheel = zoom · Shift + wheel = horizontal scroll · 📄 PDF for printing.</p>\n<h3>Phones & server</h3>\n<ul style="line-height:160%">\n<li><b>Board</b> (Raspberry Pi Zero 2 W / Luckfox Pico): one install command – see the README on GitHub. It stays on 24/7.</li>\n<li>Settings → <b>🔗 Connect to a server</b> → "🔍 Find automatically". Sync happens by itself every 30″.</li>\n<li>Without a board: <b>🖥 This computer is the server</b>.</li>\n<li><b>📱 Phones</b> → QR: download the app and scan the connection.</li>\n</ul>\n<h3>Reports</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Weekly</b> · <b>📊 Excel</b> – with one click (reports are in Greek).</p>\n<h3>Progress formula</h3>\n<p>Overall progress = Σ(weight × progress) ÷ Σ(weight). SPI = actual ÷ planned (below 1 = delay).</p>\n<p>🔄 Updates come automatically from GitHub (Help → Check for updates).</p>\n<hr><p>{2}<br>{3}</p>\n'),
+    ('\n<h2>{0} v{1} – Οδηγός χρήσης</h2>\n<h3>Η καθημερινή δουλειά (καρτέλα 🏠 Σήμερα)</h3>\n<ol style="line-height:160%">\n<li><b>Ξεκινάει κάτι;</b> Πάτα <b>▶</b> στο πλακίδιο του θεμελίου, ή «▶ Ξεκινάει κάτι» και τσέκαρε.</li>\n<li><b>Τελείωσε κάτι;</b> Πάτα <b>✔ Τέλος → επόμενο</b> στο πλακίδιο: κλείνει η εργασία και ξεκινά η επόμενη.\n    Αν έχει λίστα ελέγχου, σου τη δείχνει πρώτα.</li>\n<li><b>📓 Γράψε τι έγινε:</b> ποσότητα (m³, kg…), συνεργείο, άτομα, μηχανήματα. Τα προηγούμενα συνεργεία προτείνονται μόνα τους.</li>\n<li><b>⛔ Δεν δουλέψαμε:</b> βροχή, παγετός, αργία – η μέρα δεν μετράει.</li>\n<li><b>↶ Αναίρεση</b> (Ctrl+Z) / <b>↷ Επανάληψη</b> (Ctrl+Y): κάθε λάθος πάτημα διορθώνεται με ένα κλικ · Επεξεργασία → Ιστορικό αλλαγών για επιστροφή σε προηγούμενο σημείο.</li>\n</ol>\n<p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>\n<h3>Νέο έργο</h3>\n<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσες θέσεις, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>\n<h3>🧩 Ανάλυση εργασίας (καθημερινή δουλειά)</h3>\n<p>Οι εργασίες του χρονοδιαγράμματος (π.χ. <b>ΕΚΣΚΑΦΗ</b>) σπάνε σε υπο-εργασίες με επίπεδα, π.χ.\n<b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.\nΠολλά μαζί με κόμμα: «ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ». Μετά ▶ / ✔ / % σε κάθε υπο-εργασία (ή σε ολόκληρη ομάδα).\nΗ πρόοδος της εργασίας βγαίνει αυτόματα από την ανάλυση · 📋 η ίδια ανάλυση περνάει με ένα κλικ και σε άλλες εργασίες.</p>\n<p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια\nανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,\nδιπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>\n<h3>🗄 Αποθήκευση</h3>\n<p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>\n<h3>📅 Χρονοδιάγραμμα MS Project</h3>\n<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θέσεις/ζώνες,\nημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.\nΒαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει\n<b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.\n(την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>\n<p><b>📅 Καρτέλα «Χρονοδιάγραμμα»</b>: προβολή του .mpp σαν MS Project (δέντρο + Gantt, κρίσιμη διαδρομή, εξαρτήσεις,\nβασικό). Ctrl + ροδέλα = ζουμ · Shift + ροδέλα = οριζόντια κύλιση · 📄 PDF για εκτύπωση.</p>\n<h3>Κινητά & server</h3>\n<ul style="line-height:160%">\n<li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>\n<li>Ρυθμίσεις → <b>🔗 Σύνδεση σε server</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>\n<li>Χωρίς πλακέτα: <b>🖥 Αυτός ο υπολογιστής είναι ο server</b>.</li>\n<li><b>📱 Κινητά</b> → QR: κατεβάζεις την εφαρμογή και σκανάρεις τη σύνδεση.</li>\n</ul>\n<h3>Αναφορές</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Εβδομαδιαία</b> · <b>📊 Excel</b> – με ένα κλικ.</p>\n<h3>Τύπος προόδου</h3>\n<p>Συνολική πρόοδος = Σ(βαρύτητα × πρόοδος) ÷ Σ(βαρύτητα). SPI = πραγματική ÷ προγραμματισμένη (κάτω από 1 = καθυστέρηση).</p>\n<p>🔄 Οι ενημερώσεις έρχονται αυτόματα από το GitHub (Βοήθεια → Έλεγχος για ενημερώσεις).</p>\n<hr><p>{2}<br>{3}</p>\n', 'f', '\n<h2>{0} v{1} – User guide</h2>\n<h3>Daily work (🏠 Today tab)</h3>\n<ol style="line-height:160%">\n<li><b>Something starts?</b> Press <b>▶</b> on the foundation tile, or "▶ Something starts" and tick.</li>\n<li><b>Something finished?</b> Press <b>✔ Finish → next</b> on the tile: the task closes and the next one starts.\n    If it has a checklist, it is shown first.</li>\n<li><b>📓 Log what happened:</b> quantity (m³, kg…), crew, workers, machinery. Previous crews are suggested automatically.</li>\n<li><b>⛔ We did not work:</b> rain, frost, holiday – the day does not count.</li>\n<li><b>↶ Undo</b> (Ctrl+Z) / <b>↷ Redo</b> (Ctrl+Y): every wrong click is fixed with one click · Edit → Change history to go back to an earlier point.</li>\n</ol>\n<p>The yellow bar at the top always tells you <b>the next step</b>. Every start/finish is written to the diary <b>automatically</b>.</p>\n<h3>New project</h3>\n<p><b>🧙 New project</b> → 5 questions (name, how many foundations, which tasks, when you start) → everything ready with a schedule.</p>\n<h3>🧩 Task breakdown (daily work)</h3>\n<p>Schedule tasks (e.g. <b>EXCAVATION</b>) are split into sub-tasks with levels, e.g.\n<b>GATE 830 › BAY 3 › PHASE A</b>. In the <b>📋 Tasks</b> tab choose a task → on the right <b>➕ Breakdown</b>.\nSeveral at once with commas: "PHASE A, PHASE B, PHASE C". Then ▶ / ✔ / % on each sub-task (or on a whole group).\nTask progress is calculated automatically from the breakdown · 📋 the same breakdown can be applied to other tasks with one click.</p>\n<p><b>🧩 Project breakdown</b> (tab): the whole project in one tree · "➕ Breakdown in many tasks" to apply the same\nbreakdown everywhere · "Breakdown ▸ Task" view to see e.g. all of GATE 830 · click the headers = sorting,\ndouble-click the divider = auto width.</p>\n<h3>🗄 Saving</h3>\n<p>Every change is saved <b>immediately</b> (there is no "Save" button). Each project has its <b>own database</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). From "Export / Import → 🗄 Project database" you make a copy or open a database from elsewhere.</p>\n<h3>📅 MS Project schedule</h3>\n<p>Use <b>📥 Import → 📅 Schedule</b> or simply <b>drag the .mpp</b> into the window. Imported automatically: tasks, groups → foundations/zones,\nstart-end dates, dependencies, working days (e.g. Mon–Sat) and the <b>schedule end</b>.\nWeight is set automatically by duration. When the file changes (new revision), the yellow bar offers\n<b>🔄 Update</b>: only the dates change, progress stays. Accepts .mpp, .xml, .mpx, Primavera .xer etc.\n(the first time, whatever is needed is downloaded automatically).</p>\n<p><b>📅 "Schedule" tab</b>: view of the .mpp like MS Project (tree + Gantt, critical path, dependencies,\nbaseline). Ctrl + wheel = zoom · Shift + wheel = horizontal scroll · 📄 PDF for printing.</p>\n<h3>Phones & server</h3>\n<ul style="line-height:160%">\n<li><b>Board</b> (Raspberry Pi Zero 2 W / Luckfox Pico): one install command – see the README on GitHub. It stays on 24/7.</li>\n<li>Settings → <b>🔗 Connect to a server</b> → "🔍 Find automatically". Sync happens by itself every 30″.</li>\n<li>Without a board: <b>🖥 This computer is the server</b>.</li>\n<li><b>📱 Phones</b> → QR: download the app and scan the connection.</li>\n</ul>\n<h3>Reports</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Weekly</b> · <b>📊 Excel</b> – with one click (reports are in Greek).</p>\n<h3>Progress formula</h3>\n<p>Overall progress = Σ(weight × progress) ÷ Σ(weight). SPI = actual ÷ planned (below 1 = delay).</p>\n<p>🔄 Updates come automatically from GitHub (Help → Check for updates).</p>\n<hr><p>{2}<br>{3}</p>\n'),
     ('Σφάλμα διαγράμματος:\n{0}', '', 'Chart error:\n{0}'),
     ('Τα δεδομένα είναι {0}.\n\nΑνοίξατε σε λειτουργία ΜΟΝΟ ΑΝΑΓΝΩΣΗΣ – η οθόνη ανανεώνεται αυτόματα με τις αλλαγές.', '', 'The data is {0}.\n\nYou opened in READ-ONLY mode – the screen refreshes automatically with the changes.'),
     ('Γίνεται και μόνο του (κάθε 20″, όταν γυρίζεις στο παράθυρο και σε κάθε αλλαγή):\nαποθήκευση · server/κινητά · αλλαγές από άλλο PC · καιρός · ημερολόγιο → εργασίες · χρονοδιάγραμμα', '', 'It also happens by itself (every 20″, when you return to the window and on every change):\nsave · server/phones · changes from another PC · weather · diary → tasks · schedule'),
@@ -25484,7 +25484,7 @@ _I18N_ROWS = [
     ('Δείχνει μέσα στο ημερολόγιο τις διακοπές («Δεν δουλέψαμε»), τις αργίες του χρονοδιαγράμματος και τα ρεπό (Κυριακές) – πάντα ενημερωμένα αυτόματα.\nΔεξί κλικ σε μια μέρα: δήλωση / αλλαγή / αφαίρεση διακοπής.', '', 'Shows stoppages ("We did not work"), schedule holidays and days off (Sundays) inside the diary – always updated automatically.\nRight-click on a day: declare / change / remove a stoppage.'),
     ('Αναδρομικά από την πρώτη ημέρα του έργου έως σήμερα – γίνεται και αυτόματα', '', 'Retroactively from the first day of the project until today – also done automatically'),
     ('🌦 Ο καιρός κατεβαίνει <b>αυτόματα</b> για όλη την περίοδο του έργου (και αναδρομικά). Τσεκάρετε «Διακοπή» για ημέρες που ΔΕΝ δουλέψατε – δεν μετράνε στις ημέρες εργασιών.', '', '🌦 The weather is downloaded <b>automatically</b> for the whole project period (retroactively too). Tick "Stoppage" for days you did NOT work – they do not count in the task days.'),
-    ('Αυτές οι εργασίες εμφανίζονται στο μενού «➕ Προσθήκη εργασίας». Διπλό κλικ για αλλαγή (βαρύτητα, μονάδα, ποσότητα ανά θεμέλιο, διάρκεια, λίστα ελέγχου).', '', 'These tasks appear in the "➕ Add task" menu. Double-click to change (weight, unit, quantity per foundation, duration, checklist).'),
+    ('Αυτές οι εργασίες εμφανίζονται στο μενού «➕ Προσθήκη εργασίας». Διπλό κλικ για αλλαγή (βαρύτητα, μονάδα, ποσότητα ανά θέση, διάρκεια, λίστα ελέγχου).', '', 'These tasks appear in the "➕ Add task" menu. Double-click to change (weight, unit, quantity per foundation, duration, checklist).'),
     ('📋 Πρότυπα σειράς εργασιών (ολόκληρη η σειρά ενός θεμελίου με συνδέσεις και 🧪 ελέγχους)', '', '📋 Task sequence templates (the whole sequence of a foundation with links and 🧪 checks)'),
     ('Σφάλμα αποθήκευσης:\n{0}', '', 'Save error:\n{0}'),
     ('Αποθηκεύτηκε αυτόματα {0} ({1} αλλαγές)\nΒάση του έργου: {2} ({3} KB)', '', 'Saved automatically {0} ({1} changes)\nProject database: {2} ({3} KB)'),
@@ -25494,7 +25494,7 @@ _I18N_ROWS = [
     ('Δεν κατάλαβα την ημερομηνία «{0}».\nΓράψτε π.χ. 1/12, 01/12/2026 ή σήμερα.', '', 'I did not understand the date "{0}".\nWrite e.g. 1/12, 01/12/2026 or today.'),
     ('Εκκρεμούν σημεία της λίστας ελέγχου:\n\n• ', 'f', 'Checklist points are pending:\n\n• '),
     ("\n\nΝα κλείσει παρ' όλα αυτά;", 'f', '\n\nClose it anyway?'),
-    ('Νέο όνομα για «{0}»\n(αλλάζει σε όλα τα θεμέλια που ανήκουν εδώ):', '', 'New name for "{0}"\n(changes in all foundations belonging here):'),
+    ('Νέο όνομα για «{0}»\n(αλλάζει σε όλες τις θέσεις που ανήκουν εδώ):', '', 'New name for "{0}"\n(changes in all foundations belonging here):'),
     ('Η εργασία έχει φάσεις: έναρξη, λήξη και πρόοδος βγαίνουν από τις φάσεις (διπλό κλικ σε κάθε φάση)', '', 'The task has phases: start, end and progress come from the phases (double-click each phase)'),
     ('Οι αλλαγές στην ανάλυση γίνονται από το πάνελ «🧩 Ανάλυση» δεξιά', '', 'Breakdown changes are made in the "🧩 Breakdown" panel on the right'),
     ('\nΜέτρηση: {0}', 'f', '\nMeasurement: {0}'),
@@ -25504,12 +25504,12 @@ _I18N_ROWS = [
     ('Με βάση την πρόοδο και τις συνδέσεις τελειώνει {0} εργάσιμες αργότερα από το πρόγραμμα ({1})', '', 'Based on progress and links it finishes {0} working days later than scheduled ({1})'),
     ('Εργασίες: {0}   ·   ✔ {1}   ·   ◐ {2}   ·   ○ {3}   ·   Σύνολο βαρύτητας: {4}{5}', '', 'Tasks: {0}   ·   ✔ {1}   ·   ◐ {2}   ·   ○ {3}   ·   Total weight: {4}{5}'),
     ('Χωρίς πρόγραμμα – ορίστε προγρ. ημερομηνίες για σύγκριση (καμπύλη S)', '', 'No schedule – set planned dates for comparison (S-curve)'),
-    ('Δημιουργήθηκαν {0} θεμέλια.\n\nΝα προστεθούν τώρα εργασίες σε αυτά;', '', '{0} foundations created.\n\nAdd tasks to them now?'),
+    ('Δημιουργήθηκαν {0} θέσεις.\n\nΝα προστεθούν τώρα εργασίες σε αυτές;', '', '{0} foundations created.\n\nAdd tasks to them now?'),
     ('Διαγραφή του «{0}» και των {1} εργασιών του;\nΔεν αναιρείται.', '', 'Delete "{0}" and its {1} tasks?\nThis cannot be undone.'),
-    ('📋 Από πρότυπο σειράς (π.χ. θεμέλιο: τοπογράφος → … → σκυροδέτηση)…', '', '📋 From sequence template (e.g. foundation: surveyor → … → concreting)…'),
+    ('📋 Από πρότυπο σειράς (π.χ. θέση: τοπογράφος → … → σκυροδέτηση)…', '', '📋 From sequence template (e.g. foundation: surveyor → … → concreting)…'),
     ('Να σβηστούν έναρξη, λήξη και πρόοδος της εργασίας;\n(Οι εγγραφές ημερολογίου μένουν.)', '', 'Clear start, end and progress of the task?\n(Diary entries remain.)'),
     ('Αντίγραφο της «{0}» ({1}) με όλα τα στοιχεία της: ανάλυση, checklist, ποσότητες, βάρος, προγραμματισμό, εξαρτήσεις.', '', 'Copy of "{0}" ({1}) with all its data: breakdown, checklist, quantities, weight, scheduling, dependencies.'),
-    ('Αφήστε την εργασία πάνω σε έναν ζυγό / θεμέλιο ή σε μια εργασία', '', 'Drop the task on a bay / foundation or on a task'),
+    ('Αφήστε την εργασία πάνω σε έναν ζυγό / θέση ή σε μια εργασία', '', 'Drop the task on a bay / foundation or on a task'),
     ('\nΘα διαγραφούν και {0} εγγραφές ημερολογίου.', 'f', '\n{0} diary entries will also be deleted.'),
     ('{0} ημέρες με προσωπικό  ·  {1} εργολάβοι  ·  {2} ανθρωποημέρες  ·  {3} ανθρωποώρες', '', '{0} days with personnel  ·  {1} subcontractors  ·  {2} man-days  ·  {3} man-hours'),
     ('{0} εγγραφές  ·  σύνολο ανθρωποημερών: {1}  ·  ανθρωποώρες: {2}  ·  {3}', '', '{0} entries  ·  total man-days: {1}  ·  man-hours: {2}  ·  {3}'),
@@ -25528,15 +25528,15 @@ _I18N_ROWS = [
     ('Δεν ήταν δυνατή η ανάγνωση του αρχείου:\n\n{0}\n\nΣυμβουλή: στο MS Project «Αρχείο → Αποθήκευση ως → XML» και ξαναδοκιμάστε με το .xml.', '', 'The file could not be read:\n\n{0}\n\nTip: in MS Project use "File → Save as → XML" and try again with the .xml.'),
     ('⚠ {0} εργασίες δεν υπάρχουν πια στο χρονοδιάγραμμα (δεν σβήστηκαν – δείτε τις)', '', '⚠ {0} tasks are no longer in the schedule (they were not deleted – check them)'),
     ('Τώρα πατάτε ▶ / ✔ στα πλακίδια όπως πάντα: η καμπύλη S, η καθυστέρηση και η εκτίμηση λήξης βγαίνουν αυτόματα από το χρονοδιάγραμμα.', '', 'Now press ▶ / ✔ on the tiles as always: the S-curve, the delay and the end estimate come automatically from the schedule.'),
-    ('Να μπουν εξαρτήσεις με τη σειρά των γραμμών, ανά θεμέλιο;\n(Κάθε εργασία περιμένει την προηγούμενη του ίδιου θεμελίου)', '', 'Add dependencies in row order, per foundation?\n(Each task waits for the previous one of the same foundation)'),
+    ('Να μπουν εξαρτήσεις με τη σειρά των γραμμών, ανά θέση;\n(Κάθε εργασία περιμένει την προηγούμενη του ίδιου θεμελίου)', '', 'Add dependencies in row order, per foundation?\n(Each task waits for the previous one of the same foundation)'),
     ('Ο φάκελος έχει ήδη δεδομένα SiteLeader – θα χρησιμοποιηθούν αυτά.', '', 'The folder already has SiteLeader data – that will be used.'),
     ('Ο νέος φάκελος είναι κενός.\nΝα αντιγραφούν εκεί τα τρέχοντα δεδομένα και οι φωτογραφίες;', '', 'The new folder is empty.\nCopy the current data and photos there?'),
     ('Αποτυχία αντιγραφής:\n{0}', '', 'Copy failed:\n{0}'),
     ('Διαγραφή του προτύπου «{0}»;\n(Δεν επηρεάζει τα έργα.)', '', 'Delete template "{0}"?\n(It does not affect the projects.)'),
     ('Δεν υπάρχουν πρότυπα – φτιάξτε ένα από τη «📚 Βιβλιοθήκη εργασιών».', '', 'There are no templates – create one from the "📚 Task library".'),
-    ('📋 Δημιουργήθηκαν {0} εργασίες σε {1} θεμέλι{2} – συνδεδεμένες στη σειρά, με ημερομηνίες', '', '📋 {0} tasks created in {1} foundation(s) – linked in sequence, with dates'),
+    ('📋 Δημιουργήθηκαν {0} εργασίες σε {1} θέσ{2} – συνδεδεμένες στη σειρά, με ημερομηνίες', '', '📋 {0} tasks created in {1} foundation(s) – linked in sequence, with dates'),
     ('Διαγραφή της «{0}» από το μενού;\n(Δεν επηρεάζει τα έργα.)', '', 'Delete "{0}" from the menu?\n(It does not affect the projects.)'),
-    ('<h3>{0} v{1}</h3><p>Παρακολούθηση προόδου εργασιών εργοταξίου: θεμέλια, ποσότητες, ημερολόγιο, καμπύλη S, καιρός, φωτογραφίες, PDF & Excel.</p><p>{2}<br>{3}</p>', '', '<h3>{0} v{1}</h3><p>Site task progress tracking: foundations, quantities, diary, S-curve, weather, photos, PDF & Excel.</p><p>{2}<br>{3}</p>'),
+    ('<h3>{0} v{1}</h3><p>Παρακολούθηση προόδου εργασιών εργοταξίου: θέσεις, ποσότητες, ημερολόγιο, καμπύλη S, καιρός, φωτογραφίες, PDF & Excel.</p><p>{2}<br>{3}</p>', '', '<h3>{0} v{1}</h3><p>Site task progress tracking: foundations, quantities, diary, S-curve, weather, photos, PDF & Excel.</p><p>{2}<br>{3}</p>'),
     ('Δεν έχει περάσει ο έλεγχος:\n\n• ', 'f', 'The check has not passed:\n\n• '),
     ("\n\nΚανονικά η εργασία ξεκινά μόνο αφού περάσει.\nΝα ξεκινήσει παρ' όλα αυτά;", 'f', '\n\nNormally the task starts only after it passes.\nStart it anyway?'),
     ('Πρώτα πρέπει να τελειώσουν:\n\n• ', 'f', 'These must finish first:\n\n• '),

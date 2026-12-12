@@ -328,7 +328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         send(ops, "✔ Ολοκληρώθηκε: ${t.name}", listOf(setOp(t)))
     }
 
-    /** ➡ Επόμενο στο θεμέλιο (το UI ζητά πρώτα τη λίστα ελέγχου αν χρειάζεται). */
+    /** ➡ Επόμενο στη θέση (το UI ζητά πρώτα τη λίστα ελέγχου αν χρειάζεται). */
     fun next(unitId: String, checks: List<Boolean>? = null) {
         val p = project ?: return
         val u = p.units.firstOrNull { it.id == unitId } ?: return
