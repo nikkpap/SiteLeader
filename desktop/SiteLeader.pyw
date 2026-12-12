@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.41.4"
+APP_VERSION = "1.41.5"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -7288,8 +7288,8 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
         start_marker._ds_day = (d, day["sheet_no"])
         story.append(start_marker)
         lw, lh = 42 * mm, 22 * mm
-        hdr = Table([[logo(p.get("logo"), lw, lh), [P(L["title"], s_title), Spacer(1, 2), P(p.get("name"), s_sub)],
-                      logo(p.get("client_logo"), lw, lh)]],
+        hdr = Table([[logo(p.get("client_logo"), lw, lh), [P(L["title"], s_title), Spacer(1, 2), P(p.get("name"), s_sub)],
+                      logo(p.get("logo"), lw, lh)]],          # πελάτης αριστερά · ανάδοχος δεξιά
                     colWidths=[lw + 4 * mm, W - 2 * (lw + 4 * mm), lw + 4 * mm], rowHeights=[lh + 4 * mm])
         hdr.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
                                  ("ALIGN", (2, 0), (2, 0), "RIGHT"), ("LINEBELOW", (0, 0), (-1, 0), 1.5, accent),
@@ -7397,7 +7397,7 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
                                         ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
             return [P(x.get("title"), s_sig_t), P(x.get("company"), s_sig_r), holder, P("_" * 34, s_c),
                     P(x.get("name"), s_sig_t), P(x.get("role"), s_sig_r)]
-        sg = Table([[sig_col("left"), sig_col("right")]], colWidths=[W / 2, W / 2])
+        sg = Table([[sig_col("right"), sig_col("left")]], colWidths=[W / 2, W / 2])   # πελάτης αριστερά · ανάδοχος δεξιά
         sg.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
         story.append(KeepTogether(sg))
         # φωτογραφίες (2 ανά σελίδα)
@@ -9457,8 +9457,8 @@ class ProjectDialog(QDialog):
         self.sig = {s_: dict(sig0.get(s_) or {}) for s_ in ("left", "right")}
         self.sig_ed, self.sig_img, self.sig_lbl = {}, {}, {}
         hs = QHBoxLayout()
-        for side, title, nm0, role0 in (("left", "✍ Site Manager (ανάδοχος)", p.get("site_manager", ""), "Site Manager"),
-                                        ("right", "✍ Υπεύθυνος πελάτη", p.get("supervisor", ""), "Επιβλέπων")):
+        for side, title, nm0, role0 in (("right", "✍ Υπεύθυνος πελάτη (αριστερά)", p.get("supervisor", ""), "Επιβλέπων"),
+                                        ("left", "✍ Site Manager – ανάδοχος (δεξιά)", p.get("site_manager", ""), "Site Manager")):
             gb = QGroupBox(title); fl = QFormLayout(gb)
             e_n = QLineEdit(self.sig[side].get("name") or nm0); e_n.setPlaceholderText("Ονοματεπώνυμο")
             e_r = QLineEdit(self.sig[side].get("role", "")); e_r.setPlaceholderText(role0)
@@ -18334,12 +18334,12 @@ class DsSetupDialog(QDialog):
             b1 = QPushButton("📂 Επιλογή…"); b1.clicked.connect(lambda: self._pick(key))
             b2 = QPushButton("✕"); b2.setFixedWidth(34); b2.clicked.connect(lambda: self._set_img(key, ""))
             gl.addWidget(b1, r, 2); gl.addWidget(b2, r, 3)
-        img_row(0, "logo", "Λογότυπο αναδόχου (αριστερά):")
-        img_row(1, "client_logo", "Λογότυπο κυρίου του έργου (δεξιά):")
+        img_row(0, "logo", "Λογότυπο αναδόχου (δεξιά):")
+        img_row(1, "client_logo", "Λογότυπο κυρίου του έργου (αριστερά):")
         lay.addWidget(g2)
         hs = QHBoxLayout()
         self.sig_ed = {}
-        for side, title in (("left", "✍ Υπογραφή αριστερά (ανάδοχος)"), ("right", "✍ Υπογραφή δεξιά (πελάτης)")):
+        for side, title in (("right", "✍ Υπογραφή αριστερά (πελάτης)"), ("left", "✍ Υπογραφή δεξιά (ανάδοχος)")):
             gb = QGroupBox(title); fl = QFormLayout(gb)
             dflt = {"left": ("Για τον Ανάδοχο", p.get("contractor", ""), p.get("site_manager", ""), "Civil Site Manager"),
                     "right": ("Για τον Πελάτη", p.get("client", ""), p.get("supervisor", ""), "Site Manager")}[side]
@@ -24649,10 +24649,10 @@ _I18N_ROWS = [
     ('Αρ. φύλλου:', '', 'Sheet no.:', 'Nr. fișă:', 'Blatt-Nr.:', 'N° de feuille :', 'N.º de hoja:', 'N. foglio:'),
     ('🖼 Λογότυπα && ✍ υπογραφές', '', '🖼 Logos && ✍ signatures', '🖼 Logo-uri && ✍ semnături', '🖼 Logos && ✍ Unterschriften', '🖼 Logos && ✍ signatures', '🖼 Logotipos && ✍ firmas', '🖼 Loghi && ✍ firme'),
     ('📂 Επιλογή…', '', '📂 Choose…', '📂 Alege…', '📂 Auswählen…', '📂 Choisir…', '📂 Elegir…', '📂 Scegli…'),
-    ('Λογότυπο αναδόχου (αριστερά):', '', 'Contractor logo (left):', 'Logo antreprenor (stânga):', 'Logo Auftragnehmer (links):', "Logo de l'entreprise (gauche) :", 'Logotipo del contratista (izquierda):', 'Logo appaltatore (sinistra):'),
-    ('Λογότυπο κυρίου του έργου (δεξιά):', '', 'Client logo (right):', 'Logo beneficiar (dreapta):', 'Logo Bauherr (rechts):', "Logo du maître d'ouvrage (droite) :", 'Logotipo del promotor (derecha):', 'Logo committente (destra):'),
-    ('✍ Υπογραφή αριστερά (ανάδοχος)', '', '✍ Left signature (contractor)', '✍ Semnătură stânga (antreprenor)', '✍ Unterschrift links (Auftragnehmer)', '✍ Signature gauche (entreprise)', '✍ Firma izquierda (contratista)', '✍ Firma a sinistra (appaltatore)'),
-    ('✍ Υπογραφή δεξιά (πελάτης)', '', '✍ Right signature (client)', '✍ Semnătură dreapta (beneficiar)', '✍ Unterschrift rechts (Bauherr)', '✍ Signature droite (client)', '✍ Firma derecha (cliente)', '✍ Firma a destra (committente)'),
+    ('Λογότυπο αναδόχου (δεξιά):', '', 'Contractor logo (left):', 'Logo antreprenor (stânga):', 'Logo Auftragnehmer (links):', "Logo de l'entreprise (gauche) :", 'Logotipo del contratista (izquierda):', 'Logo appaltatore (sinistra):'),
+    ('Λογότυπο κυρίου του έργου (αριστερά):', '', 'Client logo (right):', 'Logo beneficiar (dreapta):', 'Logo Bauherr (rechts):', "Logo du maître d'ouvrage (droite) :", 'Logotipo del promotor (derecha):', 'Logo committente (destra):'),
+    ('✍ Υπογραφή δεξιά (ανάδοχος)', '', '✍ Right signature (contractor)', '✍ Semnătură stânga (antreprenor)', '✍ Unterschrift links (Auftragnehmer)', '✍ Signature gauche (entreprise)', '✍ Firma izquierda (contratista)', '✍ Firma a sinistra (appaltatore)'),
+    ('✍ Υπογραφή αριστερά (πελάτης)', '', '✍ Left signature (client)', '✍ Semnătură dreapta (beneficiar)', '✍ Unterschrift rechts (Bauherr)', '✍ Signature droite (client)', '✍ Firma derecha (cliente)', '✍ Firma a destra (committente)'),
     ('Τίτλος:', '', 'Title:', 'Titlu:', 'Titel:', 'Titre :', 'Título:', 'Titolo:'),
     ('Εταιρεία:', '', 'Company:', 'Companie:', 'Firma:', 'Société :', 'Empresa:', 'Società:'),
     ('Ιδιότητα:', '', 'Role:', 'Funcție:', 'Funktion:', 'Fonction :', 'Cargo:', 'Ruolo:'),
