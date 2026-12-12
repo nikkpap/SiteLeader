@@ -83,10 +83,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Ο server δεν απαντά: δοκιμή άλλων διευθύνσεων και, αν χρειάζεται, άνοιγμα του Tailscale. */
     private suspend fun resolve(): Boolean {
         val ctx = getApplication<Application>()
-        val r = Net.pick(ctx, listOf(prefs.server) + prefs.alts, prefs.tsAuto)
+        val r = Net.pick(ctx, listOf(prefs.server) + prefs.alts, prefs.tsAuto, prefs.serverHost)
         needTsApp = r.needTsApp
         if (r.startedTs) prefs.tsStartedByApp = true
         if (r.url != null) {
+            // ίδιος server σε νέα τοπική IP → διορθώνεται μόνη της η διεύθυνση
+            if (r.lan && !Net.isTs(r.url) && r.url != Api.normUrl(prefs.server)) {
+                prefs.server = r.url
+                message = UiMsg("🔎 Ο server βρέθηκε σε νέα διεύθυνση: ${r.url}")
+            }
             val changed = r.url != activeBase
             activeBase = r.url
             if (changed && Net.isTs(r.url)) message = UiMsg("🌍 Σύνδεση από παντού μέσω Tailscale")
@@ -148,11 +153,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { api().view(prefs.projectId) }
             }
             needTsApp = false
-            if (System.currentTimeMillis() - lastAltCheck > 600_000) {
+            if (System.currentTimeMillis() - lastAltCheck > (if (viaTs) 120_000 else 600_000)) {
                 lastAltCheck = System.currentTimeMillis()
                 val base = activeBase ?: prefs.server
                 val alts = withContext(Dispatchers.IO) { Net.serverUrls(base) }
                 if (alts.isNotEmpty()) prefs.alts = (prefs.alts + alts).distinct().takeLast(12)
+                val h = withContext(Dispatchers.IO) { Net.serverHost(base) }
+                if (h.isNotBlank() && h != prefs.serverHost) prefs.serverHost = h
+                // ήρθες πάλι στο WiFi του server → πίσω στο τοπικό δίκτυο (πιο γρήγορο, χωρίς Tailscale)
+                if (viaTs && withContext(Dispatchers.IO) { Net.alive(prefs.server) }) activeBase = prefs.server
             }
             prefs.cachedView = js.toString()
             view = try { parseView(js) } catch (e: Exception) {

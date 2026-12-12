@@ -31,6 +31,40 @@ object Discovery {
         Socket().use { it.connect(InetSocketAddress(ip, Api.PORT), ms) }; true
     }.getOrDefault(false)
 
+    /** Το hostname που δηλώνει ο server στο /api/status (null = δεν είναι SiteLeader). */
+    fun hostOf(host: String, port: Int = Api.PORT): String? = runCatching {
+        val c = URL("http://$host:$port/api/status").openConnection() as HttpURLConnection
+        c.connectTimeout = 1500; c.readTimeout = 2500
+        try {
+            if (c.responseCode != 200) return@runCatching null
+            val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            if (j.optString("app") == "SiteLeader") j.optString("host") else null
+        } finally { c.disconnect() }
+    }.getOrNull()
+
+    /** Ξαναβρίσκει τον ΙΔΙΟ server στο WiFi (π.χ. πήρε νέα IP από το router). */
+    suspend fun findHost(want: String, port: Int = Api.PORT): String? = withContext(Dispatchers.IO) {
+        val mine = myIps()
+        if (mine.isEmpty()) return@withContext null
+        val hosts = mine.map { it.substringBeforeLast('.') }.distinct().flatMap { n -> (1..254).map { "$n.$it" } }
+            .filter { it !in mine }
+        val sem = Semaphore(64)
+        val hits = coroutineScope {
+            hosts.map { ip ->
+                async {
+                    sem.withPermit {
+                        if (!runCatching { Socket().use { it.connect(InetSocketAddress(ip, port), 450) }; true }.getOrDefault(false))
+                            null
+                        else hostOf(ip, port)?.let { h -> ip to h }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        val m = hits.firstOrNull { want.isNotBlank() && it.second.equals(want, true) }
+            ?: hits.singleOrNull()?.takeIf { want.isBlank() }
+        m?.let { "http://${it.first}:$port" }
+    }
+
     private fun isSiteLeader(host: String): Boolean = runCatching {
         val c = URL("http://$host:${Api.PORT}/api/status").openConnection() as HttpURLConnection
         c.connectTimeout = 1500; c.readTimeout = 2500

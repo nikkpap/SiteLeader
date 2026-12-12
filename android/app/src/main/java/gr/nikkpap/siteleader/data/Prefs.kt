@@ -48,6 +48,10 @@ class Prefs(ctx: Context) {
     var tsOff: Boolean
         get() = sp.getBoolean("ts_off", true)
         set(v) = sp.edit().putBoolean("ts_off", v).apply()
+    /** όνομα του server (hostname) – για να τον ξαναβρίσκει σε νέα IP ή στο Tailscale (MagicDNS) */
+    var serverHost: String
+        get() = sp.getString("server_host", "") ?: ""
+        set(v) = sp.edit().putString("server_host", v).apply()
     var tsStartedByApp: Boolean
         get() = sp.getBoolean("ts_started", false)
         set(v) = sp.edit().putBoolean("ts_started", v).apply()

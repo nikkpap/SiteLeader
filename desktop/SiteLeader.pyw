@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.25.0"
+APP_VERSION = "1.25.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2462,30 +2462,143 @@ def server_alive(url, timeout=2.5):
         return False
 
 
-def pick_server(cands, allow_ts=True, log=None):
-    """Πρώτα το τοπικό δίκτυο, μετά Tailscale (το ανοίγει μόνο του αν χρειαστεί). → (url ή None, ανοίξαμε_tailscale)"""
+def server_info(url, timeout=2.5):
+    """/api/status ενός SiteLeader server ή None."""
+    try:
+        j = json.loads(http_call(norm_url(url) + "/api/status", timeout=timeout).decode("utf-8"))
+        return j if j.get("app") == APP_NAME else None
+    except Exception:
+        return None
+
+
+def url_port(u, default=None):
+    try:
+        return urllib.parse.urlparse(norm_url(u)).port or default or SERVER_PORT
+    except Exception:
+        return default or SERVER_PORT
+
+
+def ts_peers():
+    """Συσκευές του δικτύου Tailscale που είναι online → [(ip, dnsname, hostname)]."""
+    r = _ts_run(["status", "--json"], 8)
+    out = []
+    try:
+        for pe in (json.loads(r.stdout).get("Peer") or {}).values() if r and r.stdout else []:
+            if pe.get("Online") is False:
+                continue
+            ip4 = next((x for x in pe.get("TailscaleIPs") or [] if x.count(".") == 3), None)
+            if ip4:
+                out.append((ip4, (pe.get("DNSName") or "").rstrip("."), pe.get("HostName") or ""))
+    except Exception:
+        pass
+    return out
+
+
+def discover_servers(timeout=0.6, port=None):
+    """Ψάχνει SiteLeader servers στο τοπικό δίκτυο (θύρα 8766) + siteleader.local."""
+    SERVER_PORT_ = port or SERVER_PORT
+    from concurrent.futures import ThreadPoolExecutor
+    found = []
+    nets = sorted({ip.rsplit(".", 1)[0] for ip in local_ips() if ip.count(".") == 3 and not ip.startswith("100.")})
+    hosts = [f"{n}.{i}" for n in nets for i in range(1, 255)] + ["siteleader.local"]
+
+    def probe(h):
+        try:
+            if h[0].isdigit():
+                s = socket.socket()
+                s.settimeout(timeout)
+                if s.connect_ex((h, SERVER_PORT_)) != 0:
+                    s.close()
+                    return None
+                s.close()
+            j = json.loads(http_call(f"http://{h}:{SERVER_PORT_}/api/status", timeout=2).decode("utf-8"))
+            if j.get("app") == APP_NAME:
+                return (f"http://{h}:{SERVER_PORT_}", j)
+        except Exception:
+            return None
+        return None
+
+    with ThreadPoolExecutor(64) as ex:
+        for r in ex.map(probe, hosts):
+            if r and r[0] not in [x[0] for x in found]:
+                found.append(r)
+    return found
+
+
+_LAN_SCAN = {"t": 0.0}
+
+
+def find_server(cands, allow_ts=True, want_host="", log=None, lan_scan=True):
+    """Βρίσκει μόνο του τον server, όπου κι αν είναι:
+    1) γνωστές διευθύνσεις στο τοπικό δίκτυο (WiFi)
+    2) σάρωση του τοπικού δικτύου (αν άλλαξε IP) – ψάχνει τον ίδιο server με το όνομά του
+    3) ανοίγει μόνο του το Tailscale και ψάχνει σε γνωστές διευθύνσεις Tailscale ΚΑΙ σε όλες τις συσκευές του δικτύου Tailscale.
+    → (url ή None, ανοίξαμε_tailscale, info)"""
     seen = []
     for u in cands:
-        u = norm_url(u)
+        u = norm_url(u) if u else ""
         if u and u not in seen:
             seen.append(u)
-    for u in [x for x in seen if not is_ts_url(x)] + [x for x in seen if is_ts_url(x)]:
-        if server_alive(u):
-            return u, False
+    port = url_port(seen[0]) if seen else SERVER_PORT
+    want_host = (want_host or "").lower()
+
+    def match(info):
+        return info and (not want_host or (info.get("host") or "").lower() == want_host)
+
+    # 1) γνωστές τοπικές
+    for u in [x for x in seen if not is_ts_url(x)]:
+        info = server_info(u)
+        if info:                                   # οι ρυθμισμένες διευθύνσεις είναι αξιόπιστες
+            return u, False, info
+    # 2) σάρωση WiFi (το πολύ κάθε 2′)
+    if lan_scan and time.time() - _LAN_SCAN["t"] > 120:
+        _LAN_SCAN["t"] = time.time()
+        if log:
+            log("🔎 Αναζήτηση server στο τοπικό δίκτυο…")
+        found = discover_servers(port=port)
+        hit = next((f for f in found if match(f[1])), None) or (found[0] if len(found) == 1 and not want_host else None)
+        if hit:
+            return hit[0], False, hit[1]
+    # 3) Tailscale
     tsu = [x for x in seen if is_ts_url(x)]
-    if not (allow_ts and tsu and ts_cli()):
-        return None, False
+    for u in tsu:                                  # ίσως είναι ήδη ανοιχτό
+        info = server_info(u)
+        if info:
+            return u, False, info
+    if not (allow_ts and ts_cli()):
+        return None, False, None
     started = False
     if ts_state() != "Running":
         if log:
             log("🌍 Tailscale: ενεργοποίηση…")
         started = ts_up()
-    for _ in range(10):
+    from concurrent.futures import ThreadPoolExecutor
+    for attempt in range(10):
         for u in tsu:
-            if server_alive(u, 3):
-                return u, started
+            info = server_info(u, 3)
+            if info:
+                return u, started, info
+        peers = ts_peers()
+        if peers:
+            if log and attempt == 0:
+                log(f"🌍 Αναζήτηση σε {len(peers)} συσκευές Tailscale…")
+            # πρώτα όσες έχουν το ίδιο όνομα με τον server
+            peers.sort(key=lambda pe: 0 if want_host and want_host in (pe[2].lower(), pe[1].split(".")[0].lower()) else 1)
+            urls = [f"http://{ip}:{port}" for ip, _dn, _hn in peers]
+            with ThreadPoolExecutor(16) as ex:
+                res = list(ex.map(lambda u: (u, server_info(u, 3)), urls))
+            hit = next(((u, i) for u, i in res if match(i)), None) or \
+                next(((u, i) for u, i in res if i and not want_host), None)
+            if hit:
+                return hit[0], started, hit[1]
         time.sleep(1.5)
-    return None, started
+    return None, started, None
+
+
+def pick_server(cands, allow_ts=True, log=None):
+    """Συμβατότητα: → (url ή None, ανοίξαμε_tailscale)"""
+    u, st, _i = find_server(cands, allow_ts, log=log, lan_scan=False)
+    return u, st
 
 
 _TS_URLS = {"t": 0.0, "port": None, "urls": []}
@@ -13685,36 +13798,6 @@ def run_bg(parent, fn, cb):
     return w
 
 
-def discover_servers(timeout=0.6):
-    """Ψάχνει SiteLeader servers στο τοπικό δίκτυο (θύρα 8766) + siteleader.local."""
-    from concurrent.futures import ThreadPoolExecutor
-    found = []
-    nets = sorted({ip.rsplit(".", 1)[0] for ip in local_ips() if ip.count(".") == 3 and not ip.startswith("100.")})
-    hosts = [f"{n}.{i}" for n in nets for i in range(1, 255)] + ["siteleader.local"]
-
-    def probe(h):
-        try:
-            if h[0].isdigit():
-                s = socket.socket()
-                s.settimeout(timeout)
-                if s.connect_ex((h, SERVER_PORT)) != 0:
-                    s.close()
-                    return None
-                s.close()
-            j = json.loads(http_call(f"http://{h}:{SERVER_PORT}/api/status", timeout=2).decode("utf-8"))
-            if j.get("app") == APP_NAME:
-                return (f"http://{h}:{SERVER_PORT}", j)
-        except Exception:
-            return None
-        return None
-
-    with ThreadPoolExecutor(64) as ex:
-        for r in ex.map(probe, hosts):
-            if r and r[0] not in [x[0] for x in found]:
-                found.append(r)
-    return found
-
-
 def qr_pixmap(text, size=240):
     try:
         import qrcode
@@ -13928,23 +14011,43 @@ class RemoteControlDialog(QDialog):
             self._connected({"ok": True, "host": socket.gethostname()})
             return
         key = self.ed_key.text()
+        known = [norm_url(self.cfg.get("server_url", ""))] + [norm_url(x) for x in self.cfg.get("server_alt", [])]
+        cands = [url] + ([u for u in known if u] if url in known else [])
+        want = self.cfg.get("server_host", "") if url in known else ""
+        allow_ts = bool(self.cfg.get("ts_auto", True))
+        self.lbl.setText(f"Σύνδεση με {url} … (αν δεν βρεθεί στο WiFi, ανοίγει μόνο του το Tailscale και ψάχνει εκεί)")
 
         def fn():
-            return self._call("/api/admin/login", {"key": key}, url=url, timeout=15)
+            try:
+                return self._call("/api/admin/login", {"key": key}, url=url, timeout=8)
+            except Exception:
+                # δεν απαντά εδώ → ψάχνει μόνο του: τοπικό δίκτυο → Tailscale (το ανοίγει) → όλες οι συσκευές Tailscale
+                found, started, _inf = find_server(cands, allow_ts, want)
+                if not found:
+                    raise
+                r_ = self._call("/api/admin/login", {"key": key}, url=found, timeout=15)
+                r_["_url"], r_["_ts"] = found, started
+                return r_
 
         def cb(r, e):
             self.b_con.setEnabled(True)
+            if r and r.get("_ts"):
+                self.win._ts_started = True
+            if r and r.get("_url"):
+                self.base = r["_url"]
+                self.cb.setEditText(r["_url"])
             if e or not r or not r.get("ok"):
                 self.dot.setText("🔴")
                 self.lbl.setText("✖ " + (str(r.get("msg")) if r else f"Ο server δεν απαντά ({e})"))
                 return
             self.token = r["token"]
             keys = dict(self.cfg.get("admin_keys", {}))
-            if self.ck_rem.isChecked():
-                keys[url] = key
-            else:
-                keys.pop(url, None)
-            urls = [u for u in self.cfg.get("admin_urls", []) if u != url] + [url]
+            for u_ in {url, self.base}:
+                if self.ck_rem.isChecked():
+                    keys[u_] = key
+                else:
+                    keys.pop(u_, None)
+            urls = [u for u in self.cfg.get("admin_urls", []) if u not in (url, self.base)] + [url]
             self.cfg.update(admin_keys=keys, admin_urls=urls[-10:])
             save_config(self.cfg)
             self._connected(r)
@@ -13973,7 +14076,11 @@ class RemoteControlDialog(QDialog):
 
         def cb(r, e):
             if e or not r:
-                self.dot.setText("🔴"); self.lbl_h.setText("<b>🩺 Κατάσταση</b> – χωρίς απάντηση")
+                self.dot.setText("🔴"); self.lbl_h.setText("<b>🩺 Κατάσταση</b> – χωρίς απάντηση · ξαναψάχνω…")
+                # χάθηκε (π.χ. έφυγες από το WiFi) → ξαναβρίσκει μόνο του τον server (WiFi / Tailscale)
+                if not self._is_local() and self.b_con.isEnabled() and time.time() - getattr(self, "_last_rec", 0) > 30:
+                    self._last_rec = time.time()
+                    self.connect_()
                 return
             if self._lost(r) or not r.get("ok"):
                 return
@@ -19316,26 +19423,32 @@ class MainWindow(QMainWindow):
         self.sync_busy = True
         cands = [url, self.cfg["server_url"]] + list(self.cfg.get("server_alt", []))
         allow_ts = bool(self.cfg.get("ts_auto", True))
+        want_host = self.cfg.get("server_host", "")
 
         def work():
             nonlocal url
             meta = {}
+            prim = norm_url(self.cfg["server_url"])
+            if is_ts_url(url) and not is_ts_url(prim) and server_info(prim, 1.5):
+                url = prim                       # πάλι στο WiFi του server → τοπικά (χωρίς Tailscale)
             try:
                 j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
             except urllib.error.HTTPError:
                 raise
             except Exception:
                 # ο server δεν απαντά εδώ → άλλη διεύθυνση (τοπική / Tailscale, που ανοίγει μόνο του)
-                found, started = pick_server(cands, allow_ts)
+                found, started, _inf = find_server(cands, allow_ts, want_host)
                 meta["ts_started"] = started
                 if not found:
                     raise
                 url = found
+                meta["found"] = True
                 j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
             meta["url"] = url
             try:
                 st = json.loads(http_call(url + "/api/status", timeout=5).decode("utf-8"))
                 meta["alt"] = [x.get("url") for x in st.get("urls", []) if x.get("url")]
+                meta["host"] = st.get("host", "")
             except Exception:
                 pass
             j["_meta"] = meta
@@ -19379,9 +19492,18 @@ class MainWindow(QMainWindow):
             self._ts_started = True
         if meta.get("url"):
             self._active_url = meta["url"]
+        upd = {}
         if meta.get("alt") and meta["alt"] != self.cfg.get("server_alt"):
-            self.cfg["server_alt"] = meta["alt"]
-            c_ = load_config(); c_["server_alt"] = meta["alt"]; save_config(c_)
+            upd["server_alt"] = meta["alt"]
+        if meta.get("host") and meta["host"] != self.cfg.get("server_host"):
+            upd["server_host"] = meta["host"]
+        # βρέθηκε σε άλλη τοπική IP (π.χ. το router έδωσε νέα) → διορθώνεται μόνη της η διεύθυνση
+        if meta.get("found") and meta.get("url") and not is_ts_url(meta["url"]) \
+                and norm_url(meta["url"]) != norm_url(self.cfg.get("server_url", "")):
+            upd["server_url"] = meta["url"]
+        if upd:
+            self.cfg.update(upd)
+            c_ = load_config(); c_.update(upd); save_config(c_)
         self._sync_apply(j.get("data") or {})
         via = " · 🌍 Tailscale" if self._active_url and is_ts_url(self._active_url) else ""
         self._sync_label(f"🟢 Συγχρονισμένο {dt.datetime.now():%H:%M}{via}", "#27ae60")

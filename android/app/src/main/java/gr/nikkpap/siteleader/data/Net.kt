@@ -83,22 +83,49 @@ object Net {
         } finally { c.disconnect() }
     }.getOrDefault(emptyList())
 
-    data class Pick(val url: String?, val startedTs: Boolean, val needTsApp: Boolean)
+    /** Όνομα (hostname) του server, από το /api/status. */
+    fun serverHost(url: String): String = runCatching {
+        val c = URL(Api.normUrl(url) + "/api/status").openConnection() as HttpURLConnection
+        c.connectTimeout = 4000; c.readTimeout = 4000
+        try { JSONObject(c.inputStream.bufferedReader().readText()).optString("host") } finally { c.disconnect() }
+    }.getOrDefault("")
 
-    /** Βρίσκει πού απαντά ο server: τοπικά → Tailscale (το ανοίγει μόνο του αν επιτρέπεται). */
-    suspend fun pick(ctx: Context, cands: List<String>, allowTs: Boolean): Pick = withContext(Dispatchers.IO) {
-        val all = cands.map { Api.normUrl(it) }.filter { it.isNotBlank() }.distinct()
-        val local = all.filter { !isTs(it) }
-        val ts = all.filter { isTs(it) }
-        for (u in local + ts) if (alive(u)) return@withContext Pick(u, false, false)
-        if (ts.isEmpty() || !allowTs) return@withContext Pick(null, false, false)
-        if (!tsInstalled(ctx)) return@withContext Pick(null, false, true)
-        var started = false
-        if (!vpnActive(ctx)) { tsSend(ctx, true); started = true }
-        repeat(12) {
-            delay(1500)
-            for (u in ts) if (alive(u, 3000)) return@withContext Pick(u, started, false)
+    fun portOf(url: String): Int = runCatching { Uri.parse(Api.normUrl(url)).port }.getOrDefault(-1)
+        .let { if (it > 0) it else Api.PORT }
+
+    data class Pick(val url: String?, val startedTs: Boolean, val needTsApp: Boolean, val lan: Boolean = false)
+
+    @Volatile private var lastScan = 0L
+
+    /**
+     * Βρίσκει μόνο του πού απαντά ο server:
+     * 1) γνωστές διευθύνσεις στο WiFi  2) σάρωση WiFi για τον ίδιο server (νέα IP)
+     * 3) ανοίγει μόνο του το Tailscale → γνωστές διευθύνσεις Tailscale + όνομα MagicDNS του server.
+     */
+    suspend fun pick(ctx: Context, cands: List<String>, allowTs: Boolean, host: String = "", lanScan: Boolean = true): Pick =
+        withContext(Dispatchers.IO) {
+            val all = cands.map { Api.normUrl(it) }.filter { it.isNotBlank() }.distinct()
+            val port = all.firstOrNull()?.let { portOf(it) } ?: Api.PORT
+            val local = all.filter { !isTs(it) }
+            val ts = all.filter { isTs(it) }
+            for (u in local) if (alive(u)) return@withContext Pick(u, false, false)
+            // 2) σάρωση WiFi (το πολύ κάθε 2′, μόνο αν το κινητό έχει τοπική IP)
+            if (lanScan && host.isNotBlank() && System.currentTimeMillis() - lastScan > 120_000 && Discovery.myIps().isNotEmpty()) {
+                lastScan = System.currentTimeMillis()
+                Discovery.findHost(host, port)?.let { return@withContext Pick(it, false, false, lan = true) }
+            }
+            for (u in ts) if (alive(u)) return@withContext Pick(u, false, false)
+            // 3) Tailscale (MagicDNS: το σκέτο όνομα του server λύνεται μέσα στο δίκτυο Tailscale)
+            val magic = if (host.isNotBlank()) listOf("http://${host.lowercase()}:$port") else emptyList()
+            val tsC = (ts + magic).distinct()
+            if (!allowTs || tsC.isEmpty()) return@withContext Pick(null, false, false)
+            if (!tsInstalled(ctx)) return@withContext Pick(null, false, true)
+            var started = false
+            if (!vpnActive(ctx)) { tsSend(ctx, true); started = true }
+            repeat(12) {
+                delay(1500)
+                for (u in tsC) if (alive(u, 3000)) return@withContext Pick(u, started, false)
+            }
+            Pick(null, started, false)
         }
-        Pick(null, started, false)
-    }
 }

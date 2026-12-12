@@ -40,8 +40,9 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         // 🌍 ο server δεν απαντά εδώ → άλλη διεύθυνση / Tailscale (μόνο αν περιμένουν ενέργειες στην ουρά)
         if (!Net.alive(base)) {
             val r = Net.pick(applicationContext, listOf(prefs.server) + prefs.alts,
-                prefs.tsAuto && prefs.queue().isNotEmpty())
+                prefs.tsAuto && prefs.queue().isNotEmpty(), prefs.serverHost)
             r.url?.let { base = it }
+            if (r.lan && r.url != null) prefs.server = r.url
             started = r.startedTs
         }
         val api = Api(base, prefs.pin, dev)
