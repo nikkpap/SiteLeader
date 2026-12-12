@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.24.2"
+APP_VERSION = "1.25.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2510,6 +2510,756 @@ def tailscale_urls(port):
     return out
 
 
+# ════════════════════════════════════════════════════════════════════
+#  6c-2. ΑΠΟΜΑΚΡΥΣΜΕΝΟΣ ΕΛΕΓΧΟΣ SERVER (υγεία · έτοιμες εντολές · ελεύθερη εντολή · έξοδος τερματικού)
+#  Μόνο Python stdlib – τρέχει στην πλακέτα (Pi/Luckfox) και στο PC όταν είναι server.
+#  Κλειστό μέχρι να οριστεί «κωδικός διαχείρισης» (ξεχωριστός από το PIN των κινητών).
+# ════════════════════════════════════════════════════════════════════
+import hashlib as _hashlib
+import hmac as _hmac
+import secrets as _secrets
+import platform as _platform
+
+ADMIN_MIN_KEY = 6
+ADMIN_TOKEN_TTL = 12 * 3600
+ADMIN_MAX_OUT = 1_500_000            # χαρακτήρες εξόδου που κρατιούνται ανά εντολή
+_ANSI_RE = None
+
+
+def admin_hash(key, salt=None):
+    salt = salt or _secrets.token_hex(8)
+    h = _hashlib.pbkdf2_hmac("sha256", (key or "").encode("utf-8"), salt.encode(), 60000).hex()
+    return {"salt": salt, "hash": h}
+
+
+def admin_check(key, rec):
+    if not rec or not rec.get("hash"):
+        return False
+    return _hmac.compare_digest(admin_hash(key, rec.get("salt", ""))["hash"], rec["hash"])
+
+
+def strip_ansi(s):
+    global _ANSI_RE
+    if _ANSI_RE is None:
+        import re
+        _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r(?!\n)")
+    return _ANSI_RE.sub("", s)
+
+
+_ANSI_COL = {30: "#555", 31: "#ff6b6b", 32: "#51cf66", 33: "#fcc419", 34: "#4dabf7", 35: "#da77f2", 36: "#3bc9db",
+             37: "#e9ecef", 90: "#868e96", 91: "#ff8787", 92: "#69db7c", 93: "#ffd43b", 94: "#74c0fc", 95: "#e599f7",
+             96: "#66d9e8", 97: "#fff"}
+
+
+def ansi_html(s):
+    """Έξοδος τερματικού (με χρώματα ANSI) → HTML για <pre>."""
+    import re
+    out, open_ = [], False
+    pos = 0
+    for m in re.finditer(r"\x1b\[([0-9;]*)m", s):
+        out.append(_h(strip_ansi(s[pos:m.start()])))
+        pos = m.end()
+        codes = [int(x) for x in m.group(1).split(";") if x.isdigit()] or [0]
+        if open_:
+            out.append("</span>"); open_ = False
+        st = []
+        for c in codes:
+            if c in _ANSI_COL:
+                st.append("color:" + _ANSI_COL[c])
+            elif c == 1:
+                st.append("font-weight:bold")
+            elif c == 2:
+                st.append("opacity:.65")
+        if st:
+            out.append(f'<span style="{";".join(st)}">'); open_ = True
+    out.append(_h(strip_ansi(s[pos:])))
+    if open_:
+        out.append("</span>")
+    return "".join(out)
+
+
+def _read(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except Exception:
+        return default
+
+
+def _fmt_bytes(n):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB") else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def _fmt_dur(sec):
+    sec = int(sec or 0)
+    d, r = divmod(sec, 86400)
+    h, r = divmod(r, 3600)
+    m = r // 60
+    return (f"{d}μ " if d else "") + (f"{h}ω " if h or d else "") + f"{m}λ"
+
+
+_CPU_PREV = {}
+
+
+def _cpu_pct():
+    """% χρήση CPU (Linux: /proc/stat · Windows: GetSystemTimes)."""
+    try:
+        if sys.platform.startswith("linux"):
+            v = [int(x) for x in _read("/proc/stat").split("\n", 1)[0].split()[1:]]
+            idle, tot = v[3] + (v[4] if len(v) > 4 else 0), sum(v)
+        elif os.name == "nt":
+            import ctypes
+            ft = [ctypes.c_ulonglong() for _ in range(3)]
+            ctypes.windll.kernel32.GetSystemTimes(*[ctypes.byref(x) for x in ft])
+            idle, tot = ft[0].value, ft[1].value + ft[2].value
+        else:
+            return None
+        p = _CPU_PREV.get("v")
+        _CPU_PREV["v"] = (idle, tot)
+        if not p:
+            time.sleep(0.25)
+            return _cpu_pct()
+        di, dt_ = idle - p[0], tot - p[1]
+        return round(100.0 * (1 - di / dt_), 1) if dt_ > 0 else 0.0
+    except Exception:
+        return None
+
+
+def _mem():
+    try:
+        if sys.platform.startswith("linux"):
+            mi = {}
+            for ln in _read("/proc/meminfo").splitlines():
+                k, _, v = ln.partition(":")
+                mi[k] = int(v.split()[0]) * 1024 if v.split() else 0
+            tot = mi.get("MemTotal", 0)
+            av = mi.get("MemAvailable", mi.get("MemFree", 0))
+            return {"total": tot, "used": tot - av, "swap_total": mi.get("SwapTotal", 0),
+                    "swap_used": mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)}
+        if os.name == "nt":
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong), ("tot", ctypes.c_ulonglong),
+                            ("av", ctypes.c_ulonglong), ("pt", ctypes.c_ulonglong), ("pa", ctypes.c_ulonglong),
+                            ("vt", ctypes.c_ulonglong), ("va", ctypes.c_ulonglong), ("x", ctypes.c_ulonglong)]
+            m = MS(); m.l = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return {"total": m.tot, "used": m.tot - m.av}
+    except Exception:
+        pass
+    return None
+
+
+def _temp():
+    """Θερμοκρασία CPU σε °C (Linux)."""
+    best = None
+    try:
+        import glob
+        for z in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+            t = _read(z).strip()
+            if t.lstrip("-").isdigit():
+                c = int(t) / (1000.0 if abs(int(t)) > 200 else 1.0)
+                if 0 < c < 130:
+                    best = max(best or 0, c)
+    except Exception:
+        pass
+    return round(best, 1) if best is not None else None
+
+
+def _throttled():
+    """Raspberry Pi: υπόταση / περιορισμός ταχύτητας (vcgencmd get_throttled)."""
+    if not shutil.which("vcgencmd"):
+        return None
+    try:
+        r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3)
+        v = int(r.stdout.strip().split("=")[-1], 16)
+        now, past = [], []
+        for bit, txt in ((0, "υπόταση"), (1, "όριο συχνότητας"), (2, "περιορισμός"), (3, "όριο θερμοκρασίας")):
+            if v & (1 << bit):
+                now.append(txt)
+            if v & (1 << (bit + 16)):
+                past.append(txt)
+        return {"raw": hex(v), "now": now, "past": past}
+    except Exception:
+        return None
+
+
+def _sys_uptime():
+    try:
+        if sys.platform.startswith("linux"):
+            return float(_read("/proc/uptime").split()[0])
+        if os.name == "nt":
+            import ctypes
+            return ctypes.windll.kernel32.GetTickCount64() / 1000.0
+    except Exception:
+        pass
+    return None
+
+
+def _tcp_ok(host, port, timeout=2.5):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _gateway():
+    try:
+        for ln in _read("/proc/net/route").splitlines()[1:]:
+            f = ln.split()
+            if len(f) > 2 and f[1] == "00000000":
+                g = int(f[2], 16)
+                return ".".join(str((g >> (8 * i)) & 255) for i in range(4))
+    except Exception:
+        pass
+    return None
+
+
+class AdminJob:
+    """Μια εντολή που τρέχει: κρατά την έξοδο (stdout+stderr) για ζωντανή προβολή."""
+
+    def __init__(self, title, cmd, shell, timeout, who, cwd=None):
+        self.id = new_id()
+        self.title, self.cmd, self.who = title, cmd, who
+        self.started = time.time()
+        self.ended = None
+        self.rc = None
+        self.out = ""
+        self.base = 0                  # χαρακτήρες που πετάχτηκαν από την αρχή (πολύ μεγάλη έξοδος)
+        self.killed = False
+        self.lock = threading.Lock()
+        env = dict(os.environ, PYTHONUNBUFFERED="1", COLUMNS="120", LINES="40")
+        env.setdefault("TERM", "xterm")
+        kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd, env=env)
+        if os.name == "nt":
+            if shell:
+                cmd = "chcp 65001 >nul & " + cmd
+        else:
+            kw["start_new_session"] = True
+        self.proc = subprocess.Popen(cmd, shell=shell, **kw)
+        threading.Thread(target=self._reader, daemon=True).start()
+        if timeout and timeout > 0:
+            threading.Timer(timeout, lambda: self.kill(f"⏱ Τέλος χρόνου ({int(timeout)}″)")).start()
+
+    def _add(self, txt):
+        with self.lock:
+            self.out += txt
+            if len(self.out) > ADMIN_MAX_OUT:
+                cut = len(self.out) - ADMIN_MAX_OUT
+                self.out = self.out[cut:]
+                self.base += cut
+
+    def _reader(self):
+        import codecs
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            while True:
+                b = self.proc.stdout.read1(4096) if hasattr(self.proc.stdout, "read1") else self.proc.stdout.read(1024)
+                if not b:
+                    break
+                self._add(dec.decode(b))
+            self._add(dec.decode(b"", final=True))
+        except Exception as ex:
+            self._add(f"\n[σφάλμα ανάγνωσης: {ex}]\n")
+        try:
+            self.rc = self.proc.wait(timeout=10)
+        except Exception:
+            self.rc = -1
+        self.ended = time.time()
+
+    def kill(self, why="■ Διακόπηκε"):
+        if self.ended:
+            return
+        self.killed = True
+        self._add(f"\n{why}\n")
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True, timeout=10)
+            else:
+                import signal
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                time.sleep(1)
+                if self.proc.poll() is None:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+
+    def send(self, text):
+        try:
+            self.proc.stdin.write((text + ("\r\n" if os.name == "nt" else "\n")).encode("utf-8"))
+            self.proc.stdin.flush()
+            self._add(text + "\n")
+            return True
+        except Exception:
+            return False
+
+    def info(self):
+        return {"id": self.id, "title": self.title, "cmd": self.cmd, "who": self.who,
+                "started": dt.datetime.fromtimestamp(self.started).strftime("%H:%M:%S"),
+                "elapsed": round((self.ended or time.time()) - self.started, 1),
+                "done": self.ended is not None, "rc": self.rc, "killed": self.killed}
+
+    def read(self, off):
+        with self.lock:
+            off = max(int(off or 0), self.base)
+            return self.out[off - self.base:], self.base + len(self.out)
+
+
+class ServerAdmin:
+    """Απομακρυσμένος έλεγχος: σύνδεση με κωδικό → token · υγεία · εντολές · ζωντανή έξοδος."""
+
+    def __init__(self, srv, rec=None, shell=True, restart_cb=None):
+        self.srv = srv
+        self.rec = rec or {}           # {"salt", "hash"} – κενό = κλειστό
+        self.shell = bool(shell)
+        self.restart_cb = restart_cb   # PC: επανεκκίνηση του server μέσα από την εφαρμογή
+        self.tokens = {}               # token → {"until", "ip"}
+        self.fails = {}                # ip → [πλήθος, μέχρι]
+        self.jobs = {}
+        self.clients = {}              # συσκευή → {"ip", "last", "path"}
+        self.lock = threading.Lock()
+
+    # ── πρόσβαση ──
+    @property
+    def enabled(self):
+        return bool(self.rec.get("hash"))
+
+    def login(self, key, ip):
+        with self.lock:
+            n, until = self.fails.get(ip, [0, 0])
+            if until > time.time():
+                return {"ok": False, "msg": f"Πολλές λάθος προσπάθειες – δοκίμασε σε {int(until - time.time()) // 60 + 1}′"}
+        if not self.enabled:
+            return {"ok": False, "off": True, "msg": "Ο απομακρυσμένος έλεγχος είναι κλειστός. Όρισε «κωδικό διαχείρισης» "
+                                                     "στη συσκευή του server (PC: Ρυθμίσεις · πλακέτα: siteleader set-admin ΚΩΔΙΚΟΣ)."}
+        if not admin_check(key, self.rec):
+            with self.lock:
+                n += 1
+                self.fails[ip] = [n, time.time() + 600 if n >= 5 else 0]
+            self.audit(ip, "LOGIN-FAIL", "")
+            return {"ok": False, "msg": "Λάθος κωδικός διαχείρισης"}
+        tok = _secrets.token_urlsafe(24)
+        with self.lock:
+            self.fails.pop(ip, None)
+            now = time.time()
+            self.tokens = {k: v for k, v in self.tokens.items() if v["until"] > now}
+            self.tokens[tok] = {"until": now + ADMIN_TOKEN_TTL, "ip": ip}
+        self.audit(ip, "LOGIN", "")
+        return {"ok": True, "token": tok, "shell": self.shell, "host": socket.gethostname(),
+                "platform": self.platform_name(), "version": APP_VERSION}
+
+    def check(self, tok):
+        t = self.tokens.get(tok or "")
+        return bool(t and t["until"] > time.time() and (self.enabled or t.get("local")))
+
+    def local_token(self):
+        """Η ίδια η εφαρμογή του PC ελέγχει τον δικό της server: χωρίς κωδικό."""
+        tok = _secrets.token_urlsafe(24)
+        self.tokens[tok] = {"until": time.time() + ADMIN_TOKEN_TTL, "ip": "127.0.0.1", "local": True}
+        return tok
+
+    def logout(self, tok):
+        self.tokens.pop(tok or "", None)
+
+    def audit(self, ip, what, cmd):
+        try:
+            p = os.path.join(self.srv.store.dir, "admin_audit.log")
+            if os.path.isfile(p) and os.path.getsize(p) > 400_000:
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    keep = f.read()[-150_000:]
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(keep)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(f"{dt.datetime.now().isoformat(timespec='seconds')}\t{ip}\t{what}\t{cmd}\n")
+        except Exception:
+            pass
+
+    def seen(self, who, ip, path):
+        if path.startswith("/api/admin"):
+            return
+        self.clients[who or ip] = {"ip": ip, "last": time.time(), "path": path}
+
+    # ── πληροφορίες ──
+    @staticmethod
+    def platform_name():
+        model = _read("/proc/device-tree/model").strip("\x00 \n") if sys.platform.startswith("linux") else ""
+        osr = ""
+        for ln in _read("/etc/os-release").splitlines():
+            if ln.startswith("PRETTY_NAME="):
+                osr = ln.split("=", 1)[1].strip('"')
+        if os.name == "nt":
+            osr = f"Windows {_platform.release()} ({_platform.version()})"
+        return " · ".join(x for x in (model, osr or _platform.platform(), f"Python {_platform.python_version()}") if x)
+
+    def is_board(self):
+        return sys.platform.startswith("linux") and os.path.isfile("/usr/local/bin/siteleader")
+
+    def health(self):
+        srv, st = self.srv, self.srv.store
+        checks = []
+
+        def add(group, name, state, value, hint=""):
+            checks.append({"group": group, "name": name, "state": state, "value": value, "hint": hint})
+
+        # σύστημα
+        cpu = _cpu_pct()
+        load = os.getloadavg() if hasattr(os, "getloadavg") else None
+        ncpu = os.cpu_count() or 1
+        if cpu is not None:
+            add("Σύστημα", "CPU", "bad" if cpu > 90 else "warn" if cpu > 70 else "ok",
+                f"{cpu:.0f}%" + (f" · φορτίο {load[0]:.2f} / {load[1]:.2f} / {load[2]:.2f} ({ncpu} πυρήνες)" if load else f" · {ncpu} πυρήνες"))
+        m = _mem()
+        if m and m.get("total"):
+            pc = 100.0 * m["used"] / m["total"]
+            add("Σύστημα", "Μνήμη RAM", "bad" if pc > 92 else "warn" if pc > 80 else "ok",
+                f"{_fmt_bytes(m['used'])} / {_fmt_bytes(m['total'])} ({pc:.0f}%)"
+                + (f" · swap {_fmt_bytes(m['swap_used'])}" if m.get("swap_total") else ""))
+        try:
+            du = shutil.disk_usage(st.dir)
+            pc = 100.0 * du.used / du.total
+            add("Σύστημα", "Δίσκος (δεδομένα)", "bad" if du.free < 200e6 or pc > 95 else "warn" if pc > 85 else "ok",
+                f"ελεύθερα {_fmt_bytes(du.free)} από {_fmt_bytes(du.total)} ({pc:.0f}% γεμάτος)")
+        except Exception:
+            pass
+        t = _temp()
+        if t is not None:
+            add("Σύστημα", "Θερμοκρασία CPU", "bad" if t >= 80 else "warn" if t >= 70 else "ok", f"{t:.1f} °C")
+        th = _throttled()
+        if th is not None:
+            if th["now"]:
+                add("Σύστημα", "Τροφοδοσία / throttling", "bad", "ΤΩΡΑ: " + ", ".join(th["now"]),
+                    "Αδύναμο τροφοδοτικό ή καλώδιο – βάλε το επίσημο 5V/3A")
+            elif th["past"]:
+                add("Σύστημα", "Τροφοδοσία / throttling", "warn", "έγινε από την εκκίνηση: " + ", ".join(th["past"]))
+            else:
+                add("Σύστημα", "Τροφοδοσία / throttling", "ok", "κανένα πρόβλημα")
+        up = _sys_uptime()
+        if up is not None:
+            add("Σύστημα", "Ανοιχτό εδώ και", "ok", _fmt_dur(up))
+        # server
+        add("Server", "SiteLeader", "ok", f"v{APP_VERSION} · σε λειτουργία {_fmt_dur(time.time() - srv.started)} · rev {srv.rev}")
+        add("Server", "PIN κινητών", "ok" if srv.pin else "warn", "ορισμένο" if srv.pin else "χωρίς PIN",
+            "" if srv.pin else "Όποιος είναι στο ίδιο δίκτυο μπορεί να γράψει")
+        try:
+            sz = os.path.getsize(st.file) if os.path.isfile(st.file) else 0
+            dbs = 0
+            if os.path.isdir(st.pdir):
+                dbs = sum(os.path.getsize(os.path.join(st.pdir, f)) for f in os.listdir(st.pdir)
+                          if os.path.isfile(os.path.join(st.pdir, f)))
+            ph = 0
+            for root, _d, fs in os.walk(os.path.join(st.dir, "photos")):
+                ph += sum(os.path.getsize(os.path.join(root, f)) for f in fs)
+            n = len(st.data.get("projects", []))
+            add("Server", "Δεδομένα", "ok" if n else "warn",
+                f"{n} έργα · βάσεις {_fmt_bytes(sz + dbs)} · φωτογραφίες {_fmt_bytes(ph)}",
+                "" if n else "Συγχρόνισε από το PC")
+            mt = max([os.path.getmtime(st.file)] if os.path.isfile(st.file) else [0])
+            if mt:
+                add("Server", "Τελευταία αποθήκευση", "ok", dt.datetime.fromtimestamp(mt).strftime("%d/%m %H:%M:%S"))
+        except Exception as ex:
+            add("Server", "Δεδομένα", "bad", f"σφάλμα: {ex}")
+        locks = [f"{v.get('name') or v.get('by')}" for v in srv.diary.values() if v.get("until", 0) > time.time()]
+        add("Server", "Ημερολόγιο", "warn" if locks else "ok", ("γράφει τώρα: " + ", ".join(locks)) if locks else "ελεύθερο")
+        now = time.time()
+        act = sorted(((k, v) for k, v in self.clients.items() if now - v["last"] < 3600), key=lambda kv: -kv[1]["last"])
+        add("Server", "Συσκευές (τελευταία ώρα)", "ok",
+            ", ".join(f"{k} ({int((now - v['last']) // 60)}′)" for k, v in act[:8]) or "καμία")
+        running = [j for j in self.jobs.values() if not j.ended]
+        if running:
+            add("Server", "Εντολές σε εξέλιξη", "warn", ", ".join(j.title for j in running))
+        # δίκτυο
+        ips = local_ips()
+        add("Δίκτυο", "Διευθύνσεις", "ok" if ips else "bad", ", ".join(ips) or "καμία IP", "" if ips else "Καλώδιο / WiFi;")
+        gw = _gateway()
+        if gw:
+            if shutil.which("ping"):
+                try:
+                    ok_ = subprocess.run(["ping", "-c", "1", "-W", "2", gw], capture_output=True, timeout=5).returncode == 0
+                except Exception:
+                    ok_ = False
+            else:
+                ok_ = _tcp_ok(gw, 80, 1.5) or _tcp_ok(gw, 53, 1.5)
+            add("Δίκτυο", "Router", "ok" if ok_ else "warn", gw + ("" if ok_ else " (δεν απαντά)"))
+        net = _tcp_ok("1.1.1.1", 443) or _tcp_ok("8.8.8.8", 53)
+        dns = False
+        if net:
+            try:
+                socket.getaddrinfo("github.com", 443)
+                dns = True
+            except Exception:
+                pass
+        add("Δίκτυο", "Internet", "ok" if net and dns else "warn" if net else "bad",
+            "OK" if net and dns else "χωρίς DNS" if net else "χωρίς σύνδεση", "" if net else "Ενημερώσεις/καιρός δεν θα δουλεύουν")
+        try:
+            ts = ts_state()
+        except Exception:
+            ts = None
+        if ts:
+            tu = tailscale_urls(srv.port)
+            add("Δίκτυο", "Tailscale", "ok" if tu else "warn", ", ".join(tu) or "εγκατεστημένο αλλά όχι συνδεδεμένο")
+        # ώρα
+        add("Σύστημα", "Ώρα συσκευής", "ok", dt.datetime.now().strftime("%d/%m/%Y %H:%M:%S"))
+        worst = "bad" if any(c["state"] == "bad" for c in checks) else "warn" if any(c["state"] == "warn" for c in checks) else "ok"
+        return {"ok": True, "state": worst, "host": socket.gethostname(), "platform": self.platform_name(),
+                "version": APP_VERSION, "checks": checks, "time": dt.datetime.now().isoformat(timespec="seconds"),
+                "board": self.is_board(), "shell": self.shell}
+
+    # ── έτοιμες εντολές ──
+    def commands(self):
+        L, W, B = sys.platform.startswith("linux"), os.name == "nt", self.is_board()
+        sl = "/usr/local/bin/siteleader"
+        C = []
+
+        def c(id_, group, title, cmd=None, internal=None, confirm="", timeout=120, need=None, detach=False, tip=""):
+            if cmd is None and internal is None:
+                return
+            exe = need or (cmd.split()[0] if cmd else None)
+            if exe and not (os.path.isabs(exe) and os.path.exists(exe)) and not shutil.which(exe):
+                return
+            C.append({"id": id_, "group": group, "title": title, "cmd": cmd or "", "internal": internal,
+                      "confirm": confirm, "timeout": timeout, "detach": detach, "tip": tip})
+
+        g = "🩺 Έλεγχοι"
+        c("health", g, "Υγεία (σύνοψη)", internal="health", tip="Όλοι οι έλεγχοι σε κείμενο")
+        if B:
+            c("doctor", g, "Πλήρης διάγνωση πλακέτας", f"{sl} status", timeout=90)
+            c("logs", g, "Μηνύματα server (logs)", f"{sl} logs", timeout=30)
+            c("live", g, "Ζωντανά μηνύματα (live)", "journalctl -u siteleader-boot -f -n 30 --no-pager", timeout=1800,
+              tip="Τρέχει μέχρι να πατήσεις ■ Διακοπή")
+            c("updlog", g, "Ιστορικό ενημερώσεων", "tail -n 60 /var/lib/siteleader/update.log", timeout=15)
+        c("audit", g, "Ιστορικό απομακρυσμένων εντολών", internal="audit")
+        if L:
+            c("df", g, "Δίσκοι", "df -h", timeout=15)
+            c("free", g, "Μνήμη", "free -h", timeout=15)
+            c("top", g, "Διεργασίες (top)", "top -b -n 1 -w 120", timeout=15)
+            c("temp", g, "Θερμοκρασία / τροφοδοσία", "sh -c 'vcgencmd measure_temp; vcgencmd get_throttled'",
+              need="vcgencmd", timeout=10)
+            c("uptime", g, "Uptime / φορτίο", "uptime", timeout=10)
+            c("dmesg", g, "Μηνύματα πυρήνα (τελευταία)", "sh -c 'dmesg -T 2>/dev/null | tail -n 40'", timeout=15)
+        if W:
+            c("tasks", g, "Διεργασίες Python", 'tasklist /FI "IMAGENAME eq python*"', timeout=20)
+            c("sysinfo", g, "Πληροφορίες συστήματος", "systeminfo", timeout=90)
+            c("wdisk", g, "Δίσκοι", "wmic logicaldisk get caption,freespace,size", timeout=20)
+        g = "🌐 Δίκτυο"
+        if L:
+            c("ip", g, "Διευθύνσεις IP", "ip -br addr", timeout=10)
+            c("route", g, "Router / διαδρομές", "ip route", timeout=10)
+            c("ping", g, "Ping internet", "ping -c 4 1.1.1.1", timeout=20)
+            c("pingdns", g, "Ping github.com (DNS)", "ping -c 3 github.com", timeout=20)
+            c("wifi", g, "WiFi δίκτυα γύρω", "nmcli -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list", timeout=30)
+        if W:
+            c("ipconfig", g, "Διευθύνσεις IP", "ipconfig", timeout=15)
+            c("ping", g, "Ping internet", "ping -n 4 1.1.1.1", timeout=20)
+            c("pingdns", g, "Ping github.com (DNS)", "ping -n 3 github.com", timeout=20)
+            c("netstat", g, "Θύρα server (netstat)", f'cmd /c netstat -ano | findstr ":{self.srv.port}"', need="netstat", timeout=20)
+        ts = ts_cli()
+        if ts:
+            q = f'"{ts}"' if " " in ts else ts
+            c("tss", g, "Tailscale κατάσταση", f"{q} status", need=ts, timeout=20)
+            c("tsping", g, "Tailscale netcheck", f"{q} netcheck", need=ts, timeout=40)
+        if B:
+            c("clock", g, "Ώρα / συγχρονισμός NTP", f"{sl} clock", timeout=30)
+        g = "⚙ Server"
+        c("backup", g, "💾 Backup δεδομένων τώρα", internal="backup", tip="Αντίγραφο στον φάκελο backups του server")
+        c("backups", g, "Λίστα backups", internal="backups")
+        c("unlock", g, "🔓 Ξεκλείδωμα ημερολογίου", internal="unlock", confirm="Να ελευθερωθεί το ημερολόγιο για όλους;")
+        if B or not self.restart_cb:
+            c("reload", g, "Επαναφόρτωση δεδομένων από δίσκο", internal="reload")
+        if B:
+            c("update", g, "🔄 Ενημέρωση από GitHub τώρα", "/usr/local/sbin/siteleader-update --force",
+              confirm="Έλεγχος και εγκατάσταση νέας έκδοσης; Ο server θα κάνει επανεκκίνηση (≈30″).",
+              detach=True, timeout=900, tip="Η έξοδος γράφεται στο «Ιστορικό ενημερώσεων»")
+            c("restart", g, "↻ Επανεκκίνηση server", "systemctl restart siteleader-boot",
+              confirm="Επανεκκίνηση του server; Τα κινητά θα ξανασυνδεθούν μόνα τους.", detach=True)
+            c("auon", g, "Αυτόματες ενημερώσεις ON", f"{sl} autoupdate on", timeout=20)
+            c("auoff", g, "Αυτόματες ενημερώσεις OFF", f"{sl} autoupdate off", timeout=20)
+        elif self.restart_cb:
+            c("restart", g, "↻ Επανεκκίνηση server", internal="restart", confirm="Επανεκκίνηση του server;")
+        if B and ts:
+            c("tson", g, "Tailscale ON", f"{sl} tailscale on", timeout=120)
+            c("tsoff", g, "Tailscale OFF", f"{sl} tailscale off", timeout=60,
+              confirm="⚠ Αν είσαι συνδεδεμένος μέσω Tailscale θα χάσεις τη σύνδεση! Συνέχεια;")
+        g = "⚡ Συσκευή"
+        if L:
+            c("reboot", g, "🔁 Επανεκκίνηση συσκευής", "systemctl reboot", need="systemctl", detach=True,
+              confirm="Επανεκκίνηση όλης της συσκευής; Επιστρέφει σε ≈1-2′.")
+            c("poweroff", g, "⏻ Τερματισμός συσκευής", "systemctl poweroff", need="systemctl", detach=True,
+              confirm="⚠ ΤΕΡΜΑΤΙΣΜΟΣ: για να ξανανοίξει πρέπει να βγάλεις/βάλεις το ρεύμα. Σίγουρα;")
+            c("aptup", g, "Ενημέρωση συστήματος (apt upgrade)",
+              "sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade'", need="apt-get",
+              timeout=3600, confirm="Ενημέρωση όλων των πακέτων του συστήματος (μπορεί να πάρει ώρα);")
+        if W:
+            c("wreboot", g, "🔁 Επανεκκίνηση υπολογιστή", "shutdown /r /t 30", need="shutdown",
+              confirm="Επανεκκίνηση του υπολογιστή σε 30″;")
+            c("wabort", g, "Ακύρωση επανεκκίνησης", "shutdown /a", need="shutdown", timeout=10)
+        return C
+
+    # ── εκτέλεση ──
+    def _detach(self, cmd, title):
+        """Εντολές που σταματούν τον ίδιο τον server (restart/update/reboot): τρέχουν ανεξάρτητα."""
+        logf = os.path.join(self.srv.store.dir, "admin_detached.log")
+        full = f"sleep 2; ( {cmd} ) >> '{logf}' 2>&1"
+        if shutil.which("systemd-run") and hasattr(os, "geteuid") and os.geteuid() == 0:
+            subprocess.Popen(["systemd-run", "--collect", "--no-block", "--quiet",
+                              f"--unit=siteleader-admin-{int(time.time())}", "/bin/sh", "-c", full],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(["/bin/sh", "-c", full], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"▶ {title}\nΞεκίνησε ανεξάρτητα (σε 2″). Η σύνδεση μπορεί να κοπεί για λίγο – ο έλεγχος ξανασυνδέεται μόνος του.\n" \
+               f"Έξοδος: {logf}\n"
+
+    def _internal(self, name):
+        st = self.srv.store
+        if name == "health":
+            h = self.health()
+            mark = {"ok": "\x1b[32m✔\x1b[0m", "warn": "\x1b[33m⚠\x1b[0m", "bad": "\x1b[31m✖\x1b[0m"}
+            out, grp = [f"\x1b[1;36m{h['host']}\x1b[0m · {h['platform']}"], None
+            for c_ in h["checks"]:
+                if c_["group"] != grp:
+                    grp = c_["group"]; out.append(f"\n\x1b[1;36m── {grp} ──\x1b[0m")
+                out.append(f"  {mark[c_['state']]} {c_['name']:<26} {c_['value']}" + (f"  \x1b[2m→ {c_['hint']}\x1b[0m" if c_["hint"] else ""))
+            return "\n".join(out) + "\n"
+        if name == "audit":
+            return "\n".join(_read(os.path.join(st.dir, "admin_audit.log")).splitlines()[-80:]) + "\n"
+        if name == "backup":
+            import zipfile
+            bdir = os.path.join(st.dir, "backups")
+            os.makedirs(bdir, exist_ok=True)
+            fn = os.path.join(bdir, f"siteleader-{dt.datetime.now():%Y%m%d-%H%M%S}.zip")
+            n = 0
+            with self.srv.lock, zipfile.ZipFile(fn, "w", zipfile.ZIP_DEFLATED) as z:
+                for root, ds, fs in os.walk(st.dir):
+                    ds[:] = [d for d in ds if d not in ("backups", "__pycache__")]
+                    for f in fs:
+                        full = os.path.join(root, f)
+                        if f.endswith((".log", ".tmp")) or os.path.abspath(full) == os.path.abspath(fn):
+                            continue
+                        z.write(full, os.path.relpath(full, st.dir)); n += 1
+            olds = sorted(f for f in os.listdir(bdir) if f.startswith("siteleader-") and f.endswith(".zip"))
+            for f in olds[:-15]:
+                try:
+                    os.remove(os.path.join(bdir, f))
+                except Exception:
+                    pass
+            return f"✔ Backup: {fn}\n  {n} αρχεία · {_fmt_bytes(os.path.getsize(fn))} (κρατιούνται τα 15 τελευταία)\n"
+        if name == "backups":
+            bdir = os.path.join(st.dir, "backups")
+            fs = sorted(os.listdir(bdir)) if os.path.isdir(bdir) else []
+            return ("\n".join(f"  {f}  {_fmt_bytes(os.path.getsize(os.path.join(bdir, f)))}" for f in fs)
+                    or "(κανένα backup ακόμα)") + "\n"
+        if name == "unlock":
+            n = len(self.srv.diary)
+            self.srv.diary.clear()
+            return f"🔓 Ελευθερώθηκαν {n} κλειδώματα ημερολογίου\n"
+        if name == "reload":
+            def fn():
+                st.load() if hasattr(st, "load") else None
+                self.srv.rev += 1
+                return len(st.data.get("projects", []))
+            n = self.srv.run(fn, True)
+            return f"✔ Φορτώθηκαν {n} έργα από τον δίσκο\n"
+        if name == "restart" and self.restart_cb:
+            threading.Timer(1.0, self.restart_cb).start()
+            return "↻ Ο server κάνει επανεκκίνηση σε 1″…\n"
+        return "Άγνωστη εντολή\n"
+
+    def is_local(self, tok):
+        return bool((self.tokens.get(tok or "") or {}).get("local"))
+
+    def run(self, j, who, ip, local=False):
+        cid = (j.get("id") or "").strip()
+        shell_cmd = (j.get("cmd") or "").strip() if not cid else ""
+        if cid:
+            c_ = next((x for x in self.commands() if x["id"] == cid), None)
+            if not c_:
+                return {"ok": False, "msg": "Η εντολή δεν υπάρχει σε αυτή τη συσκευή"}
+            self.audit(ip, "CMD", f"{cid}: {c_['cmd'] or c_['internal']}")
+            if c_["internal"]:
+                job = _DoneJob(c_["title"], c_["internal"], who)
+                try:
+                    job.out = self._internal(c_["internal"])
+                    job.rc = 0
+                except Exception as ex:
+                    job.out, job.rc = f"✖ {ex}\n", 1
+                self._keep(job)
+                return {"ok": True, "job": job.info()}
+            if c_["detach"]:
+                job = _DoneJob(c_["title"], c_["cmd"], who)
+                job.out, job.rc = self._detach(c_["cmd"], c_["title"]), 0
+                self._keep(job)
+                return {"ok": True, "job": job.info()}
+            title, cmd, timeout = c_["title"], c_["cmd"], c_["timeout"]
+        else:
+            if not shell_cmd:
+                return {"ok": False, "msg": "Κενή εντολή"}
+            if not self.shell and not local:
+                return {"ok": False, "msg": "Οι ελεύθερες εντολές είναι κλειστές σε αυτόν τον server (μόνο έτοιμες εντολές)"}
+            self.audit(ip, "SHELL", shell_cmd)
+            title, cmd = "$ " + shell_cmd[:60], shell_cmd
+            timeout = max(5, min(int(j.get("timeout") or 300), 3600))
+        try:
+            job = AdminJob(title, cmd, True, timeout, who, cwd=self.srv.store.dir)
+        except Exception as ex:
+            return {"ok": False, "msg": f"Δεν ξεκίνησε: {ex}"}
+        self._keep(job)
+        return {"ok": True, "job": job.info()}
+
+    def _keep(self, job):
+        with self.lock:
+            self.jobs[job.id] = job
+            done = sorted((x for x in self.jobs.values() if x.ended), key=lambda x: x.started)
+            for x in done[:-25]:
+                self.jobs.pop(x.id, None)
+
+    def poll(self, jid, off):
+        job = self.jobs.get(jid or "")
+        if not job:
+            return {"ok": False, "msg": "Η εντολή δεν βρέθηκε (ο server έκανε επανεκκίνηση;)"}
+        txt, end = job.read(off)
+        return {"ok": True, "text": txt, "off": end, "job": job.info()}
+
+    def kill(self, jid):
+        job = self.jobs.get(jid or "")
+        if job:
+            job.kill()
+        return {"ok": bool(job)}
+
+    def send(self, jid, text):
+        job = self.jobs.get(jid or "")
+        return {"ok": bool(job and not job.ended and job.send(text))}
+
+    def list_jobs(self):
+        return {"ok": True, "jobs": [j.info() for j in sorted(self.jobs.values(), key=lambda x: -x.started)]}
+
+
+class _DoneJob(AdminJob):
+    """Αποτέλεσμα εσωτερικής εντολής (χωρίς διεργασία)."""
+
+    def __init__(self, title, cmd, who):
+        self.id = new_id()
+        self.title, self.cmd, self.who = title, cmd, who
+        self.started = self.ended = time.time()
+        self.rc, self.out, self.base, self.killed = None, "", 0, False
+        self.lock = threading.Lock()
+        self.proc = None
+
+    def kill(self, why=""):
+        pass
+
+    def send(self, text):
+        return False
+
+
 class SiteServer:
     """HTTP API για κινητά και υπολογιστές.
     run(fn): εκτελεί fn() με ασφάλεια (κλείδωμα στην πλακέτα · στο κύριο νήμα στο PC)."""
@@ -2526,6 +3276,7 @@ class SiteServer:
         self.ops_done = []
         self.httpd = None
         self.started = time.time()
+        self.admin = ServerAdmin(self)
 
     def _run_locked(self, fn, write=False):
         with self.lock:
@@ -2631,6 +3382,7 @@ class SiteServer:
         d = self.store.data
         return {"app": APP_NAME, "version": APP_VERSION, "rev": self.rev, "host": socket.gethostname(),
                 "pin": bool(self.pin), "projects": len(d.get("projects", [])), "urls": urls,
+                "admin": self.admin.enabled,
                 "uptime": int(time.time() - self.started), "time": dt.datetime.now().isoformat(timespec="seconds")}
 
     # ── HTTP ──
@@ -2690,8 +3442,57 @@ class SiteServer:
             def do_HEAD(self):
                 self.do_GET()
 
+            def _ip(self):
+                return self.client_address[0]
+
+            def _adm(self, q):
+                return srv.admin.check(self.headers.get("X-Admin-Token") or q.get("token"))
+
+            def _admin_get(self, path, q):
+                if path in ("/admin", "/admin/"):
+                    return self._send(200, admin_web_page(), "text/html; charset=utf-8")
+                if not self._adm(q):
+                    return self._send(401, {"ok": False, "auth": True, "msg": "Χρειάζεται σύνδεση (κωδικός διαχείρισης)"})
+                if path == "/api/admin/health":
+                    return self._send(200, srv.admin.health())
+                if path == "/api/admin/commands":
+                    tok = self.headers.get("X-Admin-Token") or q.get("token")
+                    return self._send(200, {"ok": True, "commands": srv.admin.commands(),
+                                            "shell": srv.admin.shell or srv.admin.is_local(tok),
+                                            "os": "windows" if os.name == "nt" else "linux"})
+                if path == "/api/admin/job":
+                    return self._send(200, srv.admin.poll(q.get("id"), q.get("off", 0)))
+                if path == "/api/admin/jobs":
+                    return self._send(200, srv.admin.list_jobs())
+                return self._send(404, {"ok": False, "msg": "not found"})
+
+            def _admin_post(self, path, q):
+                j = self._json() or {}
+                who = self.headers.get("X-Device") or self._ip()
+                if path == "/api/admin/login":
+                    return self._send(200, srv.admin.login(j.get("key", ""), self._ip()))
+                if not self._adm(q):
+                    return self._send(401, {"ok": False, "auth": True, "msg": "Χρειάζεται σύνδεση (κωδικός διαχείρισης)"})
+                if path == "/api/admin/logout":
+                    srv.admin.logout(self.headers.get("X-Admin-Token"))
+                    return self._send(200, {"ok": True})
+                if path == "/api/admin/run":
+                    tok = self.headers.get("X-Admin-Token") or q.get("token")
+                    return self._send(200, srv.admin.run(j, who, self._ip(), srv.admin.is_local(tok)))
+                if path == "/api/admin/kill":
+                    return self._send(200, srv.admin.kill(j.get("id")))
+                if path == "/api/admin/input":
+                    return self._send(200, srv.admin.send(j.get("id"), j.get("text", "")))
+                return self._send(404, {"ok": False, "msg": "not found"})
+
             def do_GET(self):
                 path, q = self._q()
+                srv.admin.seen(self.headers.get("X-Device"), self._ip(), path)
+                if path.startswith("/admin") or path.startswith("/api/admin/"):
+                    try:
+                        return self._admin_get(path, q)
+                    except Exception as ex:
+                        return self._send(500, {"ok": False, "msg": f"σφάλμα: {ex}"})
                 if path == "/api/status":
                     return self._send(200, srv.status())
                 if path in ("/", "/index.html"):
@@ -2736,6 +3537,12 @@ class SiteServer:
 
             def do_POST(self):
                 path, q = self._q()
+                if path.startswith("/api/admin/"):
+                    try:
+                        return self._admin_post(path, q)
+                    except Exception as ex:
+                        return self._send(500, {"ok": False, "msg": f"σφάλμα: {ex}"})
+                srv.admin.seen(self.headers.get("X-Device"), self._ip(), path)
                 if not self._auth(q):
                     return self._send(401, {"ok": False, "msg": "Λάθος PIN"})
                 who = self.headers.get("X-Device") or self.client_address[0]
@@ -2804,6 +3611,126 @@ text-align:center}}input{{font-size:22px;padding:10px;border-radius:10px;border:
 button{{font-size:18px;margin-top:14px;padding:10px 24px;border:0;border-radius:10px;background:#27ae60;color:#fff}}</style>
 </head><body><form><h2>🏗 {APP_NAME}</h2><p>PIN</p><input name="pin" type="password" inputmode="numeric" autofocus>
 <br><button>Είσοδος</button></form></body></html>"""
+
+
+def admin_web_page():
+    """Κονσόλα απομακρυσμένου ελέγχου στον browser (κινητό / οποιοσδήποτε υπολογιστής): /admin"""
+    return """<!doctype html><html lang="el"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>""" + APP_NAME + """ · Έλεγχος server</title>
+<style>
+:root{--bg:#0f1720;--card:#16212d;--line:#24344a;--tx:#e6edf3;--mut:#8b9bb0;--ok:#2fbf71;--warn:#f0b429;--bad:#ef5350;--acc:#3d8bfd}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;gap:10px;align-items:center;padding:10px 14px;background:#0b121a;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header b{font-size:17px}header .sp{flex:1}.dot{width:12px;height:12px;border-radius:50%;background:var(--mut);display:inline-block}
+button{font:inherit;border:1px solid var(--line);background:#1d2b3a;color:var(--tx);border-radius:8px;padding:8px 12px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.p{background:var(--acc);border-color:var(--acc);color:#fff}button.r{background:#5a1f22;border-color:var(--bad)}
+input{font:inherit;background:#0b121a;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+main{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:12px;padding:12px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+h3{margin:4px 0 10px;font-size:15px;color:var(--mut);font-weight:600}
+.ck{display:grid;grid-template-columns:18px 1fr;gap:2px 8px;padding:6px 0;border-bottom:1px solid #1c2a39}
+.ck .n{font-weight:600}.ck .v{grid-column:2;color:var(--mut);font-size:13px;word-break:break-word}.ck .h{grid-column:2;color:var(--warn);font-size:12px}
+.grp{margin:10px 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--acc)}
+.cmds{display:flex;flex-wrap:wrap;gap:6px}.cmds button{font-size:13px;padding:7px 10px}
+pre#term{background:#05080c;color:#d7e1ea;border:1px solid var(--line);border-radius:10px;padding:10px;margin:0;height:58vh;overflow:auto;
+ font:13px/1.35 ui-monospace,Consolas,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+.row{display:flex;gap:6px;margin-top:8px}.row input{flex:1;font-family:ui-monospace,Consolas,monospace}
+#login{max-width:380px;margin:12vh auto}#login input{width:100%;margin:10px 0}
+.muted{color:var(--mut);font-size:13px}.tag{font-size:12px;padding:2px 7px;border-radius:10px;background:#24344a}
+#jobs{max-height:160px;overflow:auto}#jobs div{padding:4px 0;cursor:pointer;font-size:13px;border-bottom:1px solid #1c2a39}
+</style></head><body>
+<div id="login" class="card" style="display:none">
+ <h2 style="margin-top:0">🖥 Έλεγχος server</h2>
+ <div class="muted">Κωδικός διαχείρισης (όχι το PIN των κινητών).</div>
+ <input id="key" type="password" placeholder="κωδικός διαχείρισης" autocomplete="current-password">
+ <button class="p" style="width:100%" onclick="login()">Σύνδεση</button>
+ <div id="lmsg" class="muted" style="margin-top:10px;color:var(--bad)"></div>
+</div>
+<div id="app" style="display:none">
+<header><span class="dot" id="dot"></span><b id="host">server</b><span class="muted" id="plat"></span><span class="sp"></span>
+ <label class="muted"><input type="checkbox" id="auto" checked> αυτόματη ανανέωση</label>
+ <button onclick="health()">⟳</button><button onclick="logout()">Έξοδος</button></header>
+<main>
+ <section>
+  <div class="card"><h3>🩺 Κατάσταση <span id="htime" class="muted"></span></h3><div id="checks">…</div></div>
+  <div class="card" style="margin-top:12px"><h3>🕘 Εντολές</h3><div id="jobs" class="muted">—</div></div>
+ </section>
+ <section>
+  <div class="card"><h3>⚡ Εντολές</h3><div id="cmds"></div></div>
+  <div class="card" style="margin-top:12px">
+   <h3>🖥 Τερματικό <span id="jt" class="tag">—</span></h3>
+   <pre id="term">Διάλεξε μια εντολή ή γράψε δική σου.</pre>
+   <div class="row" id="shellrow"><input id="cmd" placeholder="$ εντολή (Enter = αποστολή · ↑↓ ιστορικό)" autocapitalize="off" autocomplete="off" spellcheck="false">
+     <input id="tmo" type="number" value="300" min="5" max="3600" title="όριο χρόνου σε ″" style="flex:0 0 80px">
+     <button class="p" onclick="runShell()">▶ Αποστολή</button></div>
+   <div class="row"><input id="inp" placeholder="απάντηση στην εντολή που τρέχει (π.χ. y)"><button onclick="sendInput()">↵ Είσοδος</button>
+     <button class="r" onclick="kill()">■ Διακοπή</button><button onclick="clearT()">Καθάρισμα</button><button onclick="copyT()">📋</button></div>
+  </div>
+ </section>
+</main></div>
+<script>
+let T=null,job=null,off=0,timer=null,hist=[],hi=-1,raw="";
+try{T=localStorage.getItem("sl_admin")}catch(e){}
+try{hist=JSON.parse(localStorage.getItem("sl_hist")||"[]")}catch(e){}
+const $=id=>document.getElementById(id);
+async function api(path,body){
+ const o={headers:{"X-Admin-Token":T||"","Content-Type":"application/json","X-Device":"web-admin"}};
+ if(body!==undefined){o.method="POST";o.body=JSON.stringify(body)}
+ const r=await fetch(path,o);const j=await r.json().catch(()=>({ok:false,msg:"HTTP "+r.status}));
+ if(r.status==401&&j.auth){show(false);throw new Error(j.msg)}return j}
+function show(ok){$("login").style.display=ok?"none":"block";$("app").style.display=ok?"block":"none"}
+async function login(){const j=await api("/api/admin/login",{key:$("key").value});
+ if(!j.ok){$("lmsg").textContent=j.msg;return}T=j.token;try{localStorage.setItem("sl_admin",T)}catch(e){}start()}
+async function logout(){try{await api("/api/admin/logout",{})}catch(e){}T=null;try{localStorage.removeItem("sl_admin")}catch(e){}show(false)}
+const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const COL={30:"#555",31:"#ff6b6b",32:"#51cf66",33:"#fcc419",34:"#4dabf7",35:"#da77f2",36:"#3bc9db",37:"#e9ecef",90:"#868e96",91:"#ff8787",92:"#69db7c",93:"#ffd43b",94:"#74c0fc",95:"#e599f7",96:"#66d9e8",97:"#fff"};
+function ansi(s){let o="",open=false,p=0;const re=/\\x1b\\[([0-9;]*)m/g;let m;
+ const clean=t=>esc(t.replace(/\\x1b\\[[0-9;?]*[A-Za-z]/g,"").replace(/\\r(?!\\n)/g,""));
+ while((m=re.exec(s))){o+=clean(s.slice(p,m.index));p=re.lastIndex;if(open){o+="</span>";open=false}
+  const st=[];for(const c of (m[1]||"0").split(";").map(Number)){if(COL[c])st.push("color:"+COL[c]);else if(c==1)st.push("font-weight:bold");else if(c==2)st.push("opacity:.65")}
+  if(st.length){o+='<span style="'+st.join(";")+'">';open=true}}
+ o+=clean(s.slice(p));if(open)o+="</span>";return o}
+async function health(){try{const h=await api("/api/admin/health");
+ $("host").textContent=h.host;$("plat").textContent=" · "+h.platform+" · v"+h.version;
+ $("dot").style.background={ok:"var(--ok)",warn:"var(--warn)",bad:"var(--bad)"}[h.state];
+ $("htime").textContent=h.time.slice(11);let g="",o="";
+ for(const c of h.checks){if(c.group!=g){g=c.group;o+='<div class="grp">'+esc(g)+'</div>'}
+  o+='<div class="ck"><span>'+({ok:"🟢",warn:"🟡",bad:"🔴"}[c.state])+'</span><span class="n">'+esc(c.name)+'</span><span class="v">'+esc(c.value)+'</span>'+(c.hint?'<span class="h">→ '+esc(c.hint)+'</span>':'')+'</div>'}
+ $("checks").innerHTML=o}catch(e){$("dot").style.background="var(--bad)";$("htime").textContent="χωρίς σύνδεση"}}
+async function cmds(){const j=await api("/api/admin/commands");let g="",o="";
+ for(const c of j.commands){if(c.group!=g){if(g)o+="</div>";g=c.group;o+='<div class="grp">'+esc(g)+'</div><div class="cmds">'}
+  o+='<button title="'+esc(c.tip||c.cmd||"")+'" onclick=\\'runId('+JSON.stringify(c.id)+','+JSON.stringify(c.confirm||"")+','+JSON.stringify(c.title)+')\\'>'+esc(c.title)+'</button>'}
+ $("cmds").innerHTML=o+"</div>";$("shellrow").style.display=j.shell?"flex":"none"}
+async function runId(id,conf,title){if(conf&&!confirm(conf))return;begin(await api("/api/admin/run",{id:id}))}
+async function runShell(){const c=$("cmd").value.trim();if(!c)return;hist=hist.filter(x=>x!=c);hist.push(c);hist=hist.slice(-50);hi=-1;
+ try{localStorage.setItem("sl_hist",JSON.stringify(hist))}catch(e){}
+ $("cmd").value="";begin(await api("/api/admin/run",{cmd:c,timeout:+$("tmo").value||300}))}
+function begin(j){if(!j.ok){append("\\n✖ "+j.msg+"\\n");return}job=j.job;off=0;raw="";
+ append("\\x1b[1;36m▶ "+job.title+"\\x1b[0m  \\x1b[2m"+(job.cmd||"")+"\\x1b[0m\\n");poll()}
+function append(t){raw+=t;if(raw.length>800000)raw=raw.slice(-600000);const el=$("term");const end=el.scrollTop+el.clientHeight>=el.scrollHeight-30;
+ el.innerHTML=ansi(raw);if(end)el.scrollTop=el.scrollHeight}
+async function poll(){clearTimeout(timer);if(!job)return;try{const j=await api("/api/admin/job?id="+job.id+"&off="+off);
+ if(!j.ok){append("\\n✖ "+j.msg+"\\n");jobs();return}
+ if(j.text)append(j.text);off=j.off;job=j.job;
+ $("jt").textContent=job.done?((job.killed?"■ διακόπηκε":job.rc==0?"✔ τέλος":"✖ κωδικός "+job.rc)+" · "+job.elapsed+"″"):"⏳ τρέχει "+job.elapsed+"″";
+ if(!job.done)timer=setTimeout(poll,600);else{append("\\n");jobs()}}catch(e){timer=setTimeout(poll,3000)}}
+async function jobs(){try{const j=await api("/api/admin/jobs");
+ $("jobs").innerHTML=j.jobs.map(x=>'<div onclick="openJob(\\''+x.id+'\\')">'+(x.done?(x.rc==0?"✔":"■"):"⏳")+" "+x.started+" · "+esc(x.title)+' <span class="muted">('+esc(x.who||"")+')</span></div>').join("")||"—"}catch(e){}}
+function openJob(id){job={id:id};off=0;raw="";$("term").innerHTML="";poll()}
+async function kill(){if(job)await api("/api/admin/kill",{id:job.id})}
+async function sendInput(){if(!job)return;const t=$("inp").value;$("inp").value="";await api("/api/admin/input",{id:job.id,text:t});poll()}
+function clearT(){raw="";$("term").innerHTML=""}
+function copyT(){navigator.clipboard&&navigator.clipboard.writeText($("term").innerText)}
+$("cmd").addEventListener("keydown",e=>{if(e.key=="Enter")runShell();
+ else if(e.key=="ArrowUp"&&hist.length){hi=hi<0?hist.length-1:Math.max(0,hi-1);$("cmd").value=hist[hi];e.preventDefault()}
+ else if(e.key=="ArrowDown"&&hi>=0){hi++;$("cmd").value=hi<hist.length?hist[hi]:"";if(hi>=hist.length)hi=-1;e.preventDefault()}});
+$("inp").addEventListener("keydown",e=>{if(e.key=="Enter")sendInput()});
+$("key").addEventListener("keydown",e=>{if(e.key=="Enter")login()});
+async function start(){show(true);try{await health();await cmds();jobs()}catch(e){}}
+setInterval(()=>{if(T&&$("auto").checked&&$("app").style.display!="none")health()},10000);
+if(T)start();else show(false);
+</script></body></html>"""
 
 
 def web_page(srv, pid=None):
@@ -2877,6 +3804,8 @@ CLI_HELP = f"""{APP_NAME} v{APP_VERSION} – {CREDIT} · {TEAM}
   --server [--data DIR] [--port N]  server χωρίς οθόνη (Raspberry Pi / Luckfox) – μόνο Python 3
   --status [--data DIR]             σύνοψη δεδομένων
   --set-pin [ΑΡΙΘΜΟΣ] [--data DIR]  PIN για κινητά/web (κενό = χωρίς PIN)
+  --set-admin [ΚΩΔΙΚΟΣ]             κωδικός απομακρυσμένου ελέγχου (http://…:8766/admin · κενό = κλειστό)
+  --admin-shell on|off              ελεύθερες εντολές στον απομακρυσμένο έλεγχο (προεπιλογή on)
   --version                         έκδοση
 """
 
@@ -2905,6 +3834,22 @@ def cli_main(argv):
         save_server_cfg(data_dir, cfg)
         print("✔ PIN: " + ("ορίστηκε" if cfg["pin"] else "χωρίς PIN"))
         return 0
+    if "--set-admin" in argv:
+        cfg = load_server_cfg(data_dir)
+        k = (opt("--set-admin") or "").strip()
+        if k and len(k) < ADMIN_MIN_KEY:
+            print(f"✖ Ο κωδικός θέλει τουλάχιστον {ADMIN_MIN_KEY} χαρακτήρες")
+            return 1
+        cfg["admin"] = admin_hash(k) if k else {}
+        save_server_cfg(data_dir, cfg)
+        print("✔ Απομακρυσμένος έλεγχος: " + ("ΑΝΟΙΧΤΟΣ → http://<διεύθυνση>:8766/admin" if k else "κλειστός"))
+        return 0
+    if "--admin-shell" in argv:
+        cfg = load_server_cfg(data_dir)
+        cfg["admin_shell"] = (opt("--admin-shell") or "on").lower() not in ("off", "0", "no", "false")
+        save_server_cfg(data_dir, cfg)
+        print("✔ Ελεύθερες εντολές: " + ("ναι" if cfg["admin_shell"] else "όχι (μόνο έτοιμες)"))
+        return 0
     store = Store(data_dir, create_default=False)
     if "--status" in argv:
         print(f"{APP_NAME} v{APP_VERSION} · δεδομένα: {store.file} · βάσεις έργων: {store.pdir}")
@@ -2916,15 +3861,18 @@ def cli_main(argv):
             print("  (κανένα έργο ακόμα – συνδέστε το SiteLeader του υπολογιστή ή το κινητό)")
         return 0
     port = int(opt("--port") or load_server_cfg(data_dir).get("port") or SERVER_PORT)
-    pin = load_server_cfg(data_dir).get("pin", "")
+    scfg = load_server_cfg(data_dir)
+    pin = scfg.get("pin", "")
     srv = SiteServer(store, port, pin)
+    srv.admin.rec = scfg.get("admin") or {}
+    srv.admin.shell = scfg.get("admin_shell", True) is not False
     print(f"▶ {APP_NAME} v{APP_VERSION} server · http://0.0.0.0:{port} · δεδομένα {data_dir} · "
-          f"PIN {'ναι' if pin else 'όχι'}", flush=True)
+          f"PIN {'ναι' if pin else 'όχι'} · έλεγχος /admin {'ναι' if srv.admin.enabled else 'όχι'}", flush=True)
     srv.serve()
     return 0
 
 
-SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--help-cli", "--version", "--headless"))
+SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--set-admin", "--admin-shell", "--help-cli", "--version", "--headless"))
 if SERVER_MODE and __name__ == "__main__":
     if "--headless" in sys.argv and "--server" not in sys.argv:
         sys.argv.append("--server")
@@ -7805,6 +8753,20 @@ class SettingsDialog(QDialog):
         self.ed_hpin = QLineEdit(cfg.get("host_pin", ""))
         self.ed_hpin.setPlaceholderText("προαιρετικό PIN για τα κινητά (π.χ. 1234)")
         fh.addRow("PIN κινητών:", self.ed_hpin)
+        self._adm = dict(cfg.get("host_admin") or {})
+        self.ed_adm = QLineEdit(); self.ed_adm.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_adm.setPlaceholderText("•••••• (ορισμένος – γράψε νέο για αλλαγή)" if self._adm.get("hash")
+                                       else f"κενό = κλειστός · τουλάχιστον {ADMIN_MIN_KEY} χαρακτήρες")
+        b_off = QPushButton("✖ Κλείσιμο"); b_off.setToolTip("Κλείνει τον απομακρυσμένο έλεγχο")
+        b_off.clicked.connect(lambda: (self._adm.clear(), self.ed_adm.clear(),
+                                       self.ed_adm.setPlaceholderText("κλειστός")))
+        h_ = QHBoxLayout(); h_.addWidget(self.ed_adm, 1); h_.addWidget(b_off)
+        fh.addRow("🖥 Κωδικός ελέγχου:", h_)
+        self.ck_shell = QCheckBox("Να επιτρέπονται και ελεύθερες εντολές (τερματικό) από απόσταση")
+        self.ck_shell.setChecked(cfg.get("host_admin_shell", True) is not False)
+        fh.addRow("", self.ck_shell)
+        fh.addRow(QLabel("<i>Απομακρυσμένος έλεγχος αυτού του PC: SiteLeader άλλου PC → «🖥 Έλεγχος server», "
+                         "ή browser/κινητό → http://…:θύρα/admin</i>"))
         fh.addRow(QLabel("<i>Τα Windows θα ρωτήσουν για το τείχος προστασίας → «Να επιτρέπεται».</i>"))
         v0.addWidget(self.box_host)
         for r in (self.r_off, self.r_cli, self.r_host):
@@ -7885,6 +8847,12 @@ class SettingsDialog(QDialog):
         if not os.path.isdir(d):
             QMessageBox.warning(self, "Φάκελος", "Ο φάκελος δεν υπάρχει.")
             return
+        k_ = self.ed_adm.text().strip()
+        if k_ and len(k_) < ADMIN_MIN_KEY:
+            QMessageBox.warning(self, "Κωδικός ελέγχου", f"Ο κωδικός ελέγχου θέλει τουλάχιστον {ADMIN_MIN_KEY} χαρακτήρες.")
+            return
+        if k_:
+            self._adm = admin_hash(k_)
         if self.r_cli.isChecked() and not self.ed_url.text().strip():
             QMessageBox.warning(self, "Server", "Γράψτε τη διεύθυνση του server ή πατήστε «🔍 Εύρεση αυτόματα».")
             return
@@ -7894,6 +8862,7 @@ class SettingsDialog(QDialog):
                         sync_mode="client" if self.r_cli.isChecked() else "host" if self.r_host.isChecked() else "off",
                         server_url=norm_url(self.ed_url.text()), server_pin=self.ed_pin.text().strip(),
                         host_port=self.sp_port.value(), host_pin=self.ed_hpin.text().strip(),
+                        host_admin=self._adm, host_admin_shell=self.ck_shell.isChecked(),
                         ts_auto=self.ck_ts.isChecked(), ts_auto_off=self.ck_ts_off.isChecked())
         self.accept()
 
@@ -12759,6 +13728,426 @@ def qr_pixmap(text, size=240):
         return None
 
 
+class _CmdLine(QLineEdit):
+    """Γραμμή εντολής με ιστορικό (↑ ↓)."""
+
+    def __init__(self, hist):
+        super().__init__()
+        self.hist, self.hi = hist, -1
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Up and self.hist:
+            self.hi = len(self.hist) - 1 if self.hi < 0 else max(0, self.hi - 1)
+            self.setText(self.hist[self.hi])
+            return
+        if e.key() == Qt.Key.Key_Down and self.hi >= 0:
+            self.hi += 1
+            if self.hi >= len(self.hist):
+                self.hi = -1
+                self.clear()
+            else:
+                self.setText(self.hist[self.hi])
+            return
+        super().keyPressEvent(e)
+
+
+class RemoteControlDialog(QDialog):
+    """🖥 Έλεγχος server: υγεία, έτοιμες εντολές, ελεύθερη εντολή με ζωντανή έξοδο τερματικού.
+    Δουλεύει και με τον server αυτού του PC (λειτουργία server) και με πλακέτα/άλλο PC (λειτουργία client)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.cfg = win, win.cfg
+        self.setWindowTitle("🖥 Έλεγχος server – υγεία · εντολές · τερματικό")
+        self.resize(1250, 820)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.token, self.base, self.job, self.off, self.raw = None, "", None, 0, ""
+        self.busy_poll = False
+        self.workers = []
+        self.hist = list(self.cfg.get("admin_hist", []))
+        lay = QVBoxLayout(self)
+
+        # ── σύνδεση ──
+        top = QHBoxLayout()
+        self.dot = QLabel("⚪"); self.dot.setStyleSheet("font-size:18px")
+        top.addWidget(self.dot)
+        self.cb = QComboBox(); self.cb.setEditable(True); self.cb.setMinimumWidth(330)
+        self.local_url = None
+        if getattr(win, "host", None):
+            self.local_url = f"http://127.0.0.1:{win.host.port}"
+            self.cb.addItem(f"🖥 Αυτός ο υπολογιστής (server) – {self.local_url}", self.local_url)
+        if self.cfg.get("server_url"):
+            for u in [norm_url(self.cfg["server_url"])] + [norm_url(x) for x in self.cfg.get("server_alt", [])]:
+                if self.cb.findData(u) < 0:
+                    self.cb.addItem(("🔗 Server: " if u == norm_url(self.cfg["server_url"]) else "🌍 ") + u, u)
+        for u in self.cfg.get("admin_urls", []):
+            if self.cb.findData(u) < 0:
+                self.cb.addItem(u, u)
+        if not self.cb.count():
+            self.cb.addItem("http://siteleader.local:8766", "http://siteleader.local:8766")
+        self.cb.currentIndexChanged.connect(self._target_changed)
+        top.addWidget(QLabel("Server:")); top.addWidget(self.cb, 1)
+        self.ed_key = QLineEdit(); self.ed_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_key.setPlaceholderText("κωδικός ελέγχου"); self.ed_key.setFixedWidth(170)
+        self.ed_key.returnPressed.connect(self.connect_)
+        top.addWidget(self.ed_key)
+        self.ck_rem = QCheckBox("θυμήσου"); top.addWidget(self.ck_rem)
+        self.b_con = QPushButton("🔌 Σύνδεση"); self.b_con.clicked.connect(self.connect_); top.addWidget(self.b_con)
+        b_web = QPushButton("🌐 Browser"); b_web.setToolTip("Η ίδια κονσόλα στον browser (και από κινητό): …/admin")
+        b_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._url() + "/admin")))
+        top.addWidget(b_web)
+        lay.addLayout(top)
+        self.lbl = QLabel(); self.lbl.setWordWrap(True); self.lbl.setStyleSheet("color:#888")
+        lay.addWidget(self.lbl)
+
+        # ── αριστερά: υγεία + ιστορικό · δεξιά: εντολές + τερματικό ──
+        from PyQt6.QtWidgets import QSplitter
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        left = QWidget(); lv = QVBoxLayout(left); lv.setContentsMargins(0, 0, 0, 0)
+        hh = QHBoxLayout()
+        self.lbl_h = QLabel("<b>🩺 Κατάσταση</b>"); hh.addWidget(self.lbl_h, 1)
+        self.ck_auto = QCheckBox("αυτόματα"); self.ck_auto.setChecked(True); hh.addWidget(self.ck_auto)
+        b = QPushButton("⟳"); b.setFixedWidth(36); b.clicked.connect(self.health); hh.addWidget(b)
+        lv.addLayout(hh)
+        self.tb_h = QTextBrowser(); lv.addWidget(self.tb_h, 3)
+        lv.addWidget(QLabel("<b>🕘 Εντολές που έτρεξαν</b> <i>(διπλό κλικ = έξοδος)</i>"))
+        self.lst = QListWidget(); self.lst.itemDoubleClicked.connect(lambda it: self.open_job(it.data(Qt.ItemDataRole.UserRole)))
+        lv.addWidget(self.lst, 1)
+        sp.addWidget(left)
+
+        right = QWidget(); rv = QVBoxLayout(right); rv.setContentsMargins(0, 0, 0, 0)
+        self.sc = QScrollArea(); self.sc.setWidgetResizable(True); self.sc.setMinimumHeight(170)
+        self.cmd_box = QWidget(); self.sc.setWidget(self.cmd_box)
+        rv.addWidget(self.sc, 3)
+        th = QHBoxLayout()
+        th.addWidget(QLabel("<b>🖥 Τερματικό</b>"))
+        self.lbl_job = QLabel("—"); th.addWidget(self.lbl_job, 1)
+        rv.addLayout(th)
+        self.term = QTextBrowser()
+        self.term.setStyleSheet("QTextBrowser{background:#05080c;color:#d7e1ea;border:1px solid #24344a;border-radius:6px;"
+                                "font-family:Consolas,'Cascadia Mono','DejaVu Sans Mono',monospace;font-size:10pt}")
+        self.term.setPlainText("Διάλεξε μια εντολή ή γράψε δική σου στη γραμμή από κάτω.")
+        rv.addWidget(self.term, 5)
+        r1 = QHBoxLayout()
+        self.ed_cmd = _CmdLine(self.hist)
+        self.ed_cmd.setPlaceholderText("$ εντολή στον server (Enter = αποστολή · ↑↓ ιστορικό)")
+        self.ed_cmd.setStyleSheet("font-family:Consolas,'DejaVu Sans Mono',monospace")
+        self.ed_cmd.returnPressed.connect(self.run_shell)
+        self.sp_to = QSpinBox(); self.sp_to.setRange(5, 3600); self.sp_to.setValue(300); self.sp_to.setSuffix("″")
+        self.sp_to.setToolTip("Όριο χρόνου – μετά η εντολή σταματά")
+        self.b_run = QPushButton("▶ Αποστολή"); self.b_run.clicked.connect(self.run_shell)
+        r1.addWidget(self.ed_cmd, 1); r1.addWidget(self.sp_to); r1.addWidget(self.b_run)
+        rv.addLayout(r1)
+        r2 = QHBoxLayout()
+        self.ed_in = QLineEdit(); self.ed_in.setPlaceholderText("απάντηση στην εντολή που τρέχει (π.χ. y)")
+        self.ed_in.returnPressed.connect(self.send_input)
+        r2.addWidget(self.ed_in, 1)
+        for t_, f_ in (("↵ Είσοδος", self.send_input), ("■ Διακοπή", self.kill), ("🧹 Καθάρισμα", self.clear_term),
+                       ("📋 Αντιγραφή", lambda: QApplication.clipboard().setText(self.term.toPlainText())),
+                       ("💾 Αποθήκευση", self.save_out)):
+            b = QPushButton(t_); b.clicked.connect(f_); r2.addWidget(b)
+        rv.addLayout(r2)
+        sp.addWidget(right)
+        sp.setSizes([380, 870])
+        lay.addWidget(sp, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+        self.t_poll = QTimer(self); self.t_poll.setSingleShot(True); self.t_poll.timeout.connect(self.poll)
+        self.t_h = QTimer(self); self.t_h.timeout.connect(lambda: self.ck_auto.isChecked() and self.token and self.health())
+        self.t_h.start(10000)
+        self._enable(False)
+        self._target_changed()
+        QTimer.singleShot(200, self._auto_connect)
+
+    # ── βοηθητικά ──
+    def _url(self):
+        d = self.cb.currentData()
+        txt = self.cb.currentText().strip()
+        if d and (txt == self.cb.itemText(self.cb.currentIndex())):
+            return norm_url(d)
+        return norm_url(txt.split(" – ")[-1].split(" ")[-1])
+
+    def _is_local(self):
+        return bool(self.local_url and self._url() == self.local_url and getattr(self.win, "host", None))
+
+    def _target_changed(self, *_):
+        loc = self._is_local()
+        keys = self.cfg.get("admin_keys", {})
+        self.ed_key.setVisible(not loc); self.ck_rem.setVisible(not loc)
+        self.ed_key.setText(keys.get(self._url(), "")); self.ck_rem.setChecked(self._url() in keys)
+        self.token = None
+        self._enable(False)
+        self.lbl.setText("Ο server αυτού του υπολογιστή: σύνδεση χωρίς κωδικό." if loc else
+                         "Κωδικός ελέγχου = αυτός που όρισες στον server (PC: Ρυθμίσεις → server · "
+                         "πλακέτα: <code>siteleader set-admin ΚΩΔΙΚΟΣ</code> ή ADMIN_KEY= στο siteleader-settings.txt).")
+
+    def _auto_connect(self):
+        if self._is_local() or self.ed_key.text():
+            self.connect_()
+
+    def _enable(self, on):
+        for w_ in (self.ed_cmd, self.b_run, self.sp_to, self.ed_in, self.sc):
+            w_.setEnabled(on)
+        self.dot.setText("⚪" if not on else self.dot.text())
+
+    def _bg(self, fn, cb):
+        w_ = run_bg(self, fn, cb)
+        self.workers.append(w_)
+        self.workers = self.workers[-30:]
+
+    def _call(self, path, body=None, url=None, token=None, timeout=30):
+        url = url or self.base
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url + path, data=data, method="POST" if body is not None else "GET",
+                                     headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}", "Content-Type": "application/json",
+                                              "X-Admin-Token": token or self.token or "",
+                                              "X-Device": f"PC {self.cfg.get('user') or getpass.getuser()}"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as ex:
+            try:
+                j = json.loads(ex.read().decode("utf-8"))
+            except Exception:
+                j = {"ok": False, "msg": f"HTTP {ex.code}"}
+            if ex.code == 404 and path.startswith("/api/admin"):
+                j = {"ok": False, "msg": "Ο server έχει παλιά έκδοση χωρίς απομακρυσμένο έλεγχο – ενημέρωσέ τον (v1.25+)."}
+            j["http"] = ex.code
+            return j
+
+    # ── σύνδεση ──
+    def connect_(self):
+        url = self._url()
+        self.base = url
+        self.dot.setText("🟡"); self.lbl.setText(f"Σύνδεση με {url} …")
+        self.b_con.setEnabled(False)
+        if self._is_local():
+            self.token = self.win.host.admin.local_token()
+            self.b_con.setEnabled(True)
+            self._connected({"ok": True, "host": socket.gethostname()})
+            return
+        key = self.ed_key.text()
+
+        def fn():
+            return self._call("/api/admin/login", {"key": key}, url=url, timeout=15)
+
+        def cb(r, e):
+            self.b_con.setEnabled(True)
+            if e or not r or not r.get("ok"):
+                self.dot.setText("🔴")
+                self.lbl.setText("✖ " + (str(r.get("msg")) if r else f"Ο server δεν απαντά ({e})"))
+                return
+            self.token = r["token"]
+            keys = dict(self.cfg.get("admin_keys", {}))
+            if self.ck_rem.isChecked():
+                keys[url] = key
+            else:
+                keys.pop(url, None)
+            urls = [u for u in self.cfg.get("admin_urls", []) if u != url] + [url]
+            self.cfg.update(admin_keys=keys, admin_urls=urls[-10:])
+            save_config(self.cfg)
+            self._connected(r)
+        self._bg(fn, cb)
+
+    def _connected(self, r):
+        self._enable(True)
+        self.lbl.setText(f"✔ Συνδεδεμένο: <b>{_h(r.get('host', ''))}</b> {_h(r.get('platform', ''))}")
+        self.health()
+        self.load_commands()
+        self.jobs()
+
+    def _lost(self, r):
+        if r and r.get("http") == 401:
+            self.token = None
+            self._enable(False)
+            self.dot.setText("🔴")
+            self.lbl.setText("🔒 Η σύνδεση έληξε (ή ο server έκανε επανεκκίνηση) – πάτα «🔌 Σύνδεση».")
+            return True
+        return False
+
+    # ── υγεία ──
+    def health(self):
+        if not self.token:
+            return
+
+        def cb(r, e):
+            if e or not r:
+                self.dot.setText("🔴"); self.lbl_h.setText("<b>🩺 Κατάσταση</b> – χωρίς απάντηση")
+                return
+            if self._lost(r) or not r.get("ok"):
+                return
+            self.dot.setText({"ok": "🟢", "warn": "🟡", "bad": "🔴"}.get(r.get("state"), "⚪"))
+            self.lbl_h.setText(f"<b>🩺 Κατάσταση</b> · {r.get('time', '')[11:]}")
+            col = {"ok": "#2fbf71", "warn": "#e0a800", "bad": "#ef5350"}
+            ic = {"ok": "●", "warn": "▲", "bad": "✖"}
+            out, g = [f"<div><b>{_h(r.get('host'))}</b> · v{_h(r.get('version'))}<br><small>{_h(r.get('platform'))}</small></div>"], None
+            for c_ in r.get("checks", []):
+                if c_["group"] != g:
+                    g = c_["group"]
+                    out.append(f"<h4 style='margin:10px 0 2px;color:#3d8bfd'>{_h(g)}</h4>")
+                out.append(f"<div style='margin:3px 0'><span style='color:{col[c_['state']]}'>{ic[c_['state']]}</span> "
+                           f"<b>{_h(c_['name'])}</b><br><span style='color:#888'>&nbsp;&nbsp;&nbsp;{_h(c_['value'])}</span>"
+                           + (f"<br><span style='color:#e0a800'>&nbsp;&nbsp;&nbsp;→ {_h(c_['hint'])}</span>" if c_.get("hint") else "")
+                           + "</div>")
+            y = self.tb_h.verticalScrollBar().value()
+            self.tb_h.setHtml("".join(out))
+            self.tb_h.verticalScrollBar().setValue(y)
+        self._bg(lambda: self._call("/api/admin/health", timeout=25), cb)
+
+    # ── έτοιμες εντολές ──
+    def load_commands(self):
+        def cb(r, e):
+            if e or not r or self._lost(r) or not r.get("ok"):
+                return
+            w_ = QWidget(); v_ = QVBoxLayout(w_); v_.setContentsMargins(4, 4, 4, 4)
+            groups = {}
+            for c_ in r["commands"]:
+                groups.setdefault(c_["group"], []).append(c_)
+            for g, cs in groups.items():
+                hd = QLabel(f"<b>{_h(g)}</b>"); hd.setStyleSheet("color:#3d8bfd;margin-top:6px")
+                v_.addWidget(hd)
+                box = QWidget(); gl = QGridLayout(box); gl.setSpacing(4); gl.setContentsMargins(0, 0, 0, 0)
+                for i, c_ in enumerate(cs):
+                    b = QPushButton(c_["title"])
+                    b.setToolTip((c_.get("tip") or "") + ("\n" if c_.get("tip") and c_.get("cmd") else "") + (c_.get("cmd") or ""))
+                    b.clicked.connect(lambda _=False, c_=c_: self.run_id(c_))
+                    gl.addWidget(b, i // 4, i % 4)
+                v_.addWidget(box)
+            v_.addStretch(1)
+            self.sc.setWidget(w_)
+            sh = bool(r.get("shell"))
+            self.ed_cmd.setEnabled(sh); self.b_run.setEnabled(sh); self.sp_to.setEnabled(sh)
+            if not sh:
+                self.ed_cmd.setPlaceholderText("Οι ελεύθερες εντολές είναι κλειστές σε αυτόν τον server (μόνο έτοιμες)")
+        self._bg(lambda: self._call("/api/admin/commands"), cb)
+
+    def run_id(self, c_):
+        if c_.get("confirm") and not ask(self, c_["title"], c_["confirm"]):
+            return
+        self._start({"id": c_["id"]})
+
+    def run_shell(self):
+        cmd = self.ed_cmd.text().strip()
+        if not cmd or not self.token:
+            return
+        if cmd in self.hist:
+            self.hist.remove(cmd)
+        self.hist.append(cmd)
+        del self.hist[:-60]
+        self.ed_cmd.hi = -1
+        self.cfg["admin_hist"] = list(self.hist)
+        save_config(self.cfg)
+        self.ed_cmd.clear()
+        self._start({"cmd": cmd, "timeout": self.sp_to.value()})
+
+    def _start(self, body):
+        def cb(r, e):
+            if e or not r:
+                self._append(f"\n✖ Ο server δεν απαντά ({e})\n")
+                return
+            if self._lost(r):
+                return
+            if not r.get("ok"):
+                self._append(f"\n\x1b[31m✖ {r.get('msg')}\x1b[0m\n")
+                return
+            self.job, self.off = r["job"], 0
+            self._append(f"\x1b[1;36m▶ {self.job['title']}\x1b[0m  \x1b[2m{self.job.get('cmd') or ''}\x1b[0m\n")
+            self.poll()
+        self._bg(lambda: self._call("/api/admin/run", body), cb)
+
+    # ── ζωντανή έξοδος ──
+    def poll(self):
+        if not self.job or not self.token or self.busy_poll:
+            return
+        self.busy_poll = True
+        jid, off = self.job["id"], self.off
+
+        def cb(r, e):
+            self.busy_poll = False
+            if not self.isVisible():
+                return
+            if e or not r:
+                self.t_poll.start(3000)      # π.χ. επανεκκίνηση server → ξαναδοκιμάζει
+                return
+            if self._lost(r):
+                return
+            if not r.get("ok"):
+                self._append(f"\n\x1b[33m{r.get('msg')}\x1b[0m\n")
+                self.jobs()
+                return
+            if not self.job or self.job["id"] != jid:
+                return
+            if r.get("text"):
+                self._append(r["text"])
+            self.off, self.job = r["off"], r["job"]
+            j = self.job
+            self.lbl_job.setText(f"<b>{_h(j['title'])}</b> · " + (
+                ("■ διακόπηκε" if j["killed"] else "✔ τέλος" if j["rc"] in (0, None) else f"✖ κωδικός {j['rc']}") + f" · {j['elapsed']}″"
+                if j["done"] else f"⏳ τρέχει {j['elapsed']}″"))
+            if j["done"]:
+                self._append("\n")
+                self.jobs()
+            else:
+                self.t_poll.start(600)
+        self._bg(lambda: self._call(f"/api/admin/job?id={jid}&off={off}"), cb)
+
+    def _append(self, txt):
+        self.raw += txt
+        if len(self.raw) > 700_000:
+            self.raw = self.raw[-500_000:]
+        sb = self.term.verticalScrollBar()
+        at_end = sb.value() >= sb.maximum() - 20
+        y = sb.value()
+        self.term.setHtml("<pre style='white-space:pre-wrap;margin:0'>" + ansi_html(self.raw) + "</pre>")
+        sb.setValue(sb.maximum() if at_end else y)
+
+    def clear_term(self):
+        self.raw = ""
+        self.term.clear()
+
+    def save_out(self):
+        fn, _ = QFileDialog.getSaveFileName(self, "Αποθήκευση εξόδου", f"siteleader-{dt.datetime.now():%Y%m%d-%H%M}.txt",
+                                            "Κείμενο (*.txt)")
+        if fn:
+            with open(fn, "w", encoding="utf-8") as f:
+                f.write(strip_ansi(self.raw))
+
+    def kill(self):
+        if self.job:
+            jid = self.job["id"]
+            self._bg(lambda: self._call("/api/admin/kill", {"id": jid}), lambda r, e: self.poll())
+
+    def send_input(self):
+        if not self.job:
+            return
+        t_, jid = self.ed_in.text(), self.job["id"]
+        self.ed_in.clear()
+        self._bg(lambda: self._call("/api/admin/input", {"id": jid, "text": t_}), lambda r, e: self.poll())
+
+    # ── ιστορικό ──
+    def jobs(self):
+        def cb(r, e):
+            if e or not r or not r.get("ok"):
+                return
+            self.lst.clear()
+            for j in r["jobs"]:
+                it = QListWidgetItem(("✔" if j["done"] and j["rc"] in (0, None) else "■" if j["done"] else "⏳")
+                                     + f" {j['started']} · {j['title']} ({j.get('who') or ''})")
+                it.setData(Qt.ItemDataRole.UserRole, j)
+                self.lst.addItem(it)
+        self._bg(lambda: self._call("/api/admin/jobs"), cb)
+
+    def open_job(self, j):
+        self.job, self.off = dict(j), 0
+        self.clear_term()
+        self.poll()
+
+    def done(self, r):
+        self.t_h.stop(); self.t_poll.stop()
+        super().done(r)
+
+
 class PhoneDialog(QDialog):
     """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής."""
 
@@ -14330,6 +15719,9 @@ class MainWindow(QMainWindow):
                 self.edit_widgets.append(bt)
         tb.addSeparator()
         self._act(tb, "📱 Κινητά", self.phone_dialog)
+        a_rc = self._act(tb, "🖥 Server", self.remote_control)
+        a_rc.setToolTip("Έλεγχος server: υγεία, έτοιμες εντολές, δική σου εντολή με έξοδο τερματικού\n"
+                        "(πλακέτα Raspberry Pi / Luckfox, άλλο PC, ή αυτό το PC όταν είναι server)")
         a = self._act(tb, "🔄 Συγχρονισμός", self.sync_all)
         a.setToolTip("Γίνεται και μόνο του (κάθε 20″, όταν γυρίζεις στο παράθυρο και σε κάθε αλλαγή):\n"
                      "αποθήκευση · server/κινητά · αλλαγές από άλλο PC · καιρός · ημερολόγιο → εργασίες · χρονοδιάγραμμα")
@@ -14351,6 +15743,7 @@ class MainWindow(QMainWindow):
         self._act(m, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
         m.addSeparator()
         self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
+        self._act(m, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)
@@ -17880,6 +19273,9 @@ class MainWindow(QMainWindow):
             port = int(self.cfg.get("host_port") or SERVER_PORT)
             self.host = SiteServer(self.store, port, self.cfg.get("host_pin", ""), run=self.bridge.run,
                                    on_change=self._host_changed)
+            self.host.admin.rec = self.cfg.get("host_admin") or {}
+            self.host.admin.shell = self.cfg.get("host_admin_shell", True) is not False
+            self.host.admin.restart_cb = lambda: self.bridge.sig.emit((self._restart_host, False, {}, threading.Event()))
             try:
                 self.host.serve(background=True)
                 self._sync_label(f"📡 Server: {', '.join(local_ips()[:1]) or 'localhost'}:{port}", "#27ae60")
@@ -18020,6 +19416,21 @@ class MainWindow(QMainWindow):
         self.redo_stack.clear()
         self._undo_ui()
         QTimer.singleShot(0, lambda: self._rebind(self.cur_pid))
+
+    def remote_control(self):
+        if self.cfg.get("sync_mode", "off") == "off" and not self.cfg.get("admin_urls"):
+            if not ask(self, "Έλεγχος server", "Δεν έχει ρυθμιστεί server (ούτε client ούτε server).\n\n"
+                                               "Να ανοίξει ο έλεγχος ούτως ή άλλως (γράφεις εσύ τη διεύθυνση);"):
+                return
+        d = RemoteControlDialog(self)
+        d.exec()
+
+    def _restart_host(self):
+        """Επανεκκίνηση του server αυτού του PC (από τον απομακρυσμένο έλεγχο)."""
+        try:
+            self._sync_teardown()
+        finally:
+            self._sync_setup()
 
     def phone_dialog(self):
         mode = self.cfg.get("sync_mode", "off")

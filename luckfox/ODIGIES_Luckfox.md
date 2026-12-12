@@ -121,6 +121,7 @@ Tailscale SSH: `ssh pico@siteleader` from any of your Tailscale devices. In the 
 | `siteleader clock [Europe/Athens]` | clock, time zone, NTP |
 | `siteleader mac` | MAC for an IP reservation in the router |
 | `siteleader set-pin 1234` | PIN for the web page |
+| `siteleader set-admin PASSWORD` | remote control (SiteLeader PC → 🖥 Server, or `http://IP:8766/admin`) |
 | `siteleader tailscale on/off` | Tailscale |
 
 ## Known issues of the Ubuntu image (fixed automatically)
@@ -269,6 +270,7 @@ sudo bash ~/siteleader-setup/siteleader-setup.sh
 | `siteleader clock [Europe/Athens]` | ρολόι, ζώνη ώρας, NTP |
 | `siteleader mac` | MAC για κράτηση IP στο router |
 | `siteleader set-pin 1234` | PIN για τη web σελίδα |
+| `siteleader set-admin ΚΩΔΙΚΟΣ` | απομακρυσμένος έλεγχος (SiteLeader PC → 🖥 Server, ή `http://IP:8766/admin`) |
 | `siteleader tailscale on/off` | Tailscale |
 
 ---

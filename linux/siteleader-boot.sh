@@ -101,6 +101,8 @@ if [ -f "$DATA/settings.applied" ] && ! cmp -s "$DATA/settings.applied" "$DATA/s
   P=$(get PIN); H=$(get HOSTNAME)
   run() { python3 "$APP" --data "$DATA" "$@" 2>&1 | sed 's/^/   /'; }
   [ -n "$P" ] && run --set-pin "$P"
+  AK=$(get ADMIN_KEY); [ -n "$AK" ] && run --set-admin "$AK"
+  AS=$(get ADMIN_SHELL); [ -n "$AS" ] && run --admin-shell "$AS"
   TZN=$(get TIMEZONE)
   if [ -n "$TZN" ] && [ -f "/usr/share/zoneinfo/$TZN" ] && [ "$TZN" != "$(timedatectl show -p Timezone --value 2>/dev/null)" ]; then
     timedatectl set-timezone "$TZN" 2>/dev/null || { ln -sf "/usr/share/zoneinfo/$TZN" /etc/localtime; echo "$TZN" > /etc/timezone; }

@@ -8,6 +8,13 @@
 # PIN for phones / the web page (empty = no PIN)
 PIN=
 
+# Remote control password (SiteLeader on the PC → 🖥 Server, or http://IP:8766/admin)
+# at least 6 characters · empty = no change (turn off: siteleader set-admin)
+ADMIN_KEY=
+
+# Free commands (terminal) in the remote control: on/off
+ADMIN_SHELL=on
+
 # Time zone, e.g. Europe/Athens (empty = the one chosen in the installer, default Europe/Athens)
 TIMEZONE=
 

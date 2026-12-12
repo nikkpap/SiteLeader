@@ -1048,6 +1048,21 @@ fun SettingsScreen(vm: MainViewModel) {
         }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val ctx = LocalContext.current
+                Text("🖥 Έλεγχος server", fontWeight = FontWeight.Bold)
+                Text("Υγεία, έτοιμες εντολές (επανεκκίνηση, ενημέρωση, backup…) και τερματικό, στον browser. " +
+                    "Θέλει τον «κωδικό ελέγχου» του server (όχι το PIN).", fontSize = 13.sp, color = Grey)
+                Button(onClick = {
+                    val base = (vm.activeBase ?: vm.prefs.server).trimEnd('/')
+                    try {
+                        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("$base/admin")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) { }
+                }) { Text("🖥 Άνοιγμα ελέγχου server") }
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("👷 Το όνομά σου", fontWeight = FontWeight.Bold)
                 OutlinedTextField(dev, { dev = it; vm.prefs.device = it }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("π.χ. Γιώργος – εργοδηγός") })

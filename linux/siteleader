@@ -40,6 +40,7 @@ case "${1:-status}" in
     sec "Projects"
     app --status 2>/dev/null | tail -n +2 | sed 's/^/  /' || wrn "data" "could not read status"
     [ -f $DATA/server.json ] && grep -q '"pin": *"[^"]' $DATA/server.json && okk "PIN" "set (siteleader set-pin to change)" || wrn "PIN" "no PIN → siteleader set-pin 1234"
+    [ -f $DATA/server.json ] && grep -q '"hash": *"[^"]' $DATA/server.json && okk "remote ctrl" "ON → http://$(hostname -I | awk '{print $1}'):8766/admin" || wrn "remote ctrl" "off → siteleader set-admin PASSWORD"
 
     sec "Network"
     IP=$(ip_); GW=$(ip route | awk '/^default/{print $3; exit}')
@@ -150,6 +151,8 @@ case "${1:-status}" in
             echo "NTP servers: $(grep -h '^NTP=' /etc/systemd/timesyncd.conf.d/*.conf 2>/dev/null | cut -d= -f2)"
             timedatectl timesync-status 2>/dev/null | grep -E 'Server|Poll|Offset' | sed 's/^ */  /' ;;
   set-pin)  cfgapp --set-pin "${2:-}" ;;
+  set-admin) cfgapp --set-admin "${2:-}" ;;
+  admin-shell) cfgapp --admin-shell "${2:-on}" ;;
   tailscale)
     case "${2:-}" in
       on)  cp -f /usr/local/share/siteleader/tailscale.sh "$UH/tailscale.sh" 2>/dev/null || { echo "✖ tailscale.sh template is missing"; exit 1; }
@@ -181,6 +184,8 @@ siteleader restart             restart the server
 siteleader update              check GitHub + update now
 siteleader autoupdate [on|off] automatic updates (every 6 hours)
 siteleader set-pin 1234        PIN for phones / web page (empty = none)
+siteleader set-admin KEY       remote control password (SiteLeader PC → 🖥 Server, or http://IP:8766/admin · empty = off)
+siteleader admin-shell on|off  allow free commands (terminal) in the remote control
 siteleader tailscale [on|off]  Tailscale (login / ON / OFF)
 siteleader uninstall
 EOF
