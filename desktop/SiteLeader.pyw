@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.38.3"
+APP_VERSION = "1.38.4"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4657,15 +4657,12 @@ class SiteServer:
                         u_ = srv.who_is(key_)        # 🔑 PIN του Admin · ή PIN του server χωρίς ακόμα χρήστες
                         if u_ and ((u_.get("role") == "admin" and u_.get("name") and not u_.get("legacy")
                                     and not u_.get("shared"))
-                                   or (u_.get("legacy") and srv.pin and not users_active(srv.store.data))):
+                                   or (srv.pin and key_ == srv.pin)):      # 🔑 το PIN του server (siteleader set-pin)
                             r_ = srv.admin.pin_login(self._ip(), u_.get("name") or "PIN server")
-                        elif users_active(srv.store.data) and u_ and (u_.get("shared") or u_.get("legacy")):
-                            r_["msg"] = ("✖ Αυτό είναι το κοινό PIN του server. Ο server έχει πλέον χρήστες → γράψε το "
-                                         "ΔΙΚΟ ΣΟΥ PIN (Admin) – αυτό που βάζεις στην είσοδο της εφαρμογής.")
                         elif u_:
                             r_["msg"] = f"✖ Αυτό το PIN ({role_label(u_.get('role'))}) δεν έχει δικαίωμα ελέγχου server – μόνο ο Admin."
                         elif r_.get("off"):
-                            r_["msg"] = "✖ Λάθος PIN. Γράψε το PIN του Admin (ή το PIN του server: siteleader set-pin)."
+                            r_["msg"] = "✖ Λάθος PIN. Γράψε το PIN του server (siteleader set-pin) ή το PIN του Admin."
                     return self._send(200, r_)
                 if not self._adm(q):
                     return self._send(401, {"ok": False, "auth": True, "msg": "Χρειάζεται σύνδεση (κωδικός διαχείρισης)"})
