@@ -317,15 +317,17 @@ fun Main(vm: MainViewModel) {
             checkFor = Pair(t, cb)
         } else act(null)
     }
+    // 👥 κάθε ενέργεια ελέγχεται με τον ρόλο (ο server ελέγχει ξανά)
+    fun diary(what: String, f: () -> Unit) { if (vm.can("diary")) f() else vm.denied(what) }
     val actions = Actions(
-        next = { u -> u.currentTask?.let { t -> withChecks(t) { c -> vm.next(u.id, c) } } },
-        start = { t -> vm.start(t) },
-        finish = { t -> withChecks(t) { c -> vm.finish(t, c) } },
+        next = { u -> diary("πρόοδο εργασιών") { u.currentTask?.let { t -> withChecks(t) { c -> vm.next(u.id, c) } } } },
+        start = { t -> diary("πρόοδο εργασιών") { vm.start(t) } },
+        finish = { t -> diary("πρόοδο εργασιών") { withChecks(t) { c -> vm.finish(t, c) } } },
         openUnit = { go(Scr.UnitS(it.id)) },
         openTask = { go(Scr.TaskS(it.id)) },
-        log = { go(Scr.LogS(it?.id)) },
-        pick = { go(Scr.Pick(it)) },
-        stop = { stopDlg = true },
+        log = { t -> diary("γραφή στο ημερολόγιο") { go(Scr.LogS(t?.id)) } },
+        pick = { s -> diary("πρόοδο εργασιών") { go(Scr.Pick(s)) } },
+        stop = { diary("ημέρες διακοπής") { stopDlg = true } },
     )
 
     Scaffold(
@@ -468,8 +470,17 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
             } + if (p.hsAlerts.size > 4) " …" else "", Color(0xFFFDEBD0))
         }
         guideText(p)?.let { g -> item(span = full) { GuideCard(g) } }
+        if (!vm.me.legacy) item(span = full) {
+            Text("${vm.me.label}" + (if (vm.me.name.isNotBlank()) " · ${vm.me.name}" else "") +
+                (if (vm.me.shared) " (κοινό PIN)" else ""), fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary)
+        }
         item(span = full) { Header(p) }
-        item(span = full) {
+        if (!vm.can("diary")) item(span = full) {
+            GuideCard(if (vm.can("hs")) "🦺 Ο ρόλος σου είναι H&S: βλέπεις την πρόοδο και τις λήξεις H&S. " +
+                "Το ημερολόγιο το γράφουν οι Site Engineers." else "👁 Μόνο προβολή: βλέπεις την πρόοδο του έργου.")
+        }
+        if (vm.can("diary")) item(span = full) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BigButton("▶ Ξεκινάει κάτι", Blue, Modifier.weight(1f)) { a.pick(true) }
@@ -1135,6 +1146,29 @@ fun SettingsScreen(vm: MainViewModel) {
         }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                var note by remember { mutableStateOf("") }
+                var sending by remember { mutableStateOf(false) }
+                Text("🐞 Κάτι δεν δουλεύει;", fontWeight = FontWeight.Bold)
+                Text("Γράψε τι έγινε και πάτα αποστολή: φτάνει στον server μαζί με τα στοιχεία της εφαρμογής, " +
+                    "για να διορθωθεί γρήγορα.", fontSize = 13.sp, color = Grey)
+                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Τι έγινε; (προαιρετικό)") })
+                Button(enabled = !sending, onClick = {
+                    sending = true
+                    vm.sendReport(note) { ok -> sending = false; if (ok) note = "" }
+                }) { Text(if (sending) "… αποστολή" else "🐞 Αποστολή αναφοράς") }
+            }
+        }
+        if (!vm.me.legacy) Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("👥 Ο ρόλος μου: ${vm.me.label}" + if (vm.me.name.isNotBlank()) " · ${vm.me.name}" else "",
+                    fontWeight = FontWeight.Bold)
+                listOf("diary" to "Γράφω ημερολόγιο", "diary_all" to "Διορθώνω εγγραφές άλλων",
+                    "plan" to "Δομή · εργασίες", "hs" to "H&S", "reports" to "Αναφορές", "users" to "Χρήστες & προσκλήσεις")
+                    .forEach { (c, t) -> Text((if (vm.can(c)) "✔ " else "— ") + t, fontSize = 13.sp) }
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val ctx = LocalContext.current
                 Text("📨 Πρόσκληση συνεργάτη", fontWeight = FontWeight.Bold)
                 Text("Στείλε με Viber / WhatsApp / email: εφαρμογή + αυτόματη σύνδεση (WiFi, αλλιώς Tailscale).",
@@ -1147,7 +1181,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 }) { Text("📨 Αποστολή πρόσκλησης") }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
+        if (vm.me.legacy || vm.can("server")) Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val ctx = LocalContext.current
                 Text("🖥 Έλεγχος server", fontWeight = FontWeight.Bold)

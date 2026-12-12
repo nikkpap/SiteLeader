@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.27.0"
+APP_VERSION = "1.28.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1755,6 +1755,9 @@ def _sig(obj):
 def _iter_entities(data):
     for x in data.get("library", []):
         yield f"lib:{x.get('name')}", x, x
+    for x in data.get("users", []):
+        if x.get("id"):
+            yield f"user:{x['id']}", x, x
     for p in data.get("projects", []):
         yield f"project:{p['id']}", p, _proj_head(p)
         for u in p.get("units", []):
@@ -1827,12 +1830,15 @@ def merge(a, b):
                 best[k] = newer(best[k], e)
         return [copy.deepcopy(best[k]) for k in order if alive(k, best[k])]
 
-    out = {k: copy.deepcopy(v) for k, v in a.items() if k not in ("library", "projects", "_deleted")}
+    out = {k: copy.deepcopy(v) for k, v in a.items() if k not in ("library", "projects", "_deleted", "users")}
     for k, v in b.items():
-        if k not in out and k not in ("library", "projects", "_deleted", "last_project", "first_run"):
+        if k not in out and k not in ("library", "projects", "_deleted", "last_project", "first_run", "users"):
             out[k] = copy.deepcopy(v)
     out["_deleted"] = dl
     out["library"] = mlist(a.get("library", []), b.get("library", []), lambda x: f"lib:{x.get('name')}")
+    if a.get("users") or b.get("users"):
+        out["users"] = mlist([u for u in a.get("users", []) if u.get("id")], [u for u in b.get("users", []) if u.get("id")],
+                             lambda x: f"user:{x['id']}")
     pa = {p["id"]: p for p in a.get("projects", [])}
     pb = {p["id"]: p for p in b.get("projects", [])}
     projects = []
@@ -2001,6 +2007,207 @@ def op_next(p, uid, date=None, force=False, who=""):
             return True, f"✔ {cur['name']}  →  ▶ {nxt['name']}"
         return True, f"✔ {cur['name']} – το θεμέλιο ολοκληρώθηκε 🎉"
     return op_start(p, cur, date, force, who)
+
+
+# ════════════════════════════════════════════════════════════════════
+#  👥 ΧΡΗΣΤΕΣ & ΡΟΛΟΙ (χωρίς γραφικά – τα ελέγχει ο server)
+#  data["users"] = [{"id","name","role","pin","phone","email","active","_u"}]
+#  Χωρίς χρήστες → όπως πριν (όλοι όλα, με το κοινό PIN αν υπάρχει).
+# ════════════════════════════════════════════════════════════════════
+CAPS = {
+    "diary": "Γράφει ημερολόγιο",
+    "diary_all": "Διορθώνει/σβήνει εγγραφές άλλων",
+    "plan": "Δομή · εργασίες · χρονοδιάγραμμα",
+    "hs": "H&S (λίστες, λήξεις, αρχεία)",
+    "reports": "Ημερήσιο φύλλο / αναφορές",
+    "users": "Χρήστες & προσκλήσεις",
+    "server": "Server · Tailscale · ρυθμίσεις",
+}
+ROLES = {
+    "admin": ("👑 Admin", set(CAPS)),
+    "site_manager": ("🏗 Site Manager", {"diary", "diary_all", "plan", "hs", "reports", "users"}),
+    "site_engineer": ("👷 Site Engineer", {"diary", "reports"}),
+    "hs_engineer": ("🦺 H&S Engineer", {"hs", "reports"}),
+    "viewer": ("👁 Θεατής", set()),
+}
+ROLE_ORDER = ["admin", "site_manager", "site_engineer", "hs_engineer", "viewer"]
+OWNER = {"name": "", "role": "admin", "owner": True}      # το PC χωρίς χρήστες / ως server = ιδιοκτήτης
+
+# ενέργειες κινητού → δικαίωμα που χρειάζονται
+OP_CAPS = {"log_add": "diary", "log_edit": "diary", "log_del": "diary", "start": "diary", "finish": "diary",
+           "set": "diary", "reopen": "diary", "unstart": "diary", "progress": "diary", "check": "diary",
+           "next": "diary", "stop_add": "diary", "stop_del": "diary"}
+
+
+def role_label(role):
+    return ROLES.get(role, ROLES["viewer"])[0]
+
+
+def role_caps(role):
+    return set(ROLES.get(role, ROLES["viewer"])[1])
+
+
+def user_can(user, cap):
+    return bool(user) and cap in role_caps(user.get("role"))
+
+
+def users_active(data):
+    return [u for u in data.get("users", []) if u.get("active", True) and u.get("name")]
+
+
+def user_by_pin(data, pin):
+    pin = (pin or "").strip()
+    if not pin:
+        return None
+    return next((u for u in users_active(data) if str(u.get("pin") or "") == pin), None)
+
+
+def new_pin(data, n=6):
+    used = {str(u.get("pin")) for u in data.get("users", [])}
+    while True:
+        p = "".join(_secrets.choice("0123456789") for _ in range(n))
+        if p not in used and p[0] != "0":
+            return p
+
+
+def me_info(user):
+    if not user:
+        return {"name": "", "role": "viewer", "label": role_label("viewer"), "caps": []}
+    return {"name": user.get("name", ""), "role": user.get("role", "viewer"), "label": role_label(user.get("role")),
+            "caps": sorted(role_caps(user.get("role"))), "owner": bool(user.get("owner")),
+            "legacy": bool(user.get("legacy")), "shared": bool(user.get("shared"))}
+
+
+def _first_by(e):
+    return (e.get("by") or "").split(",")[0].strip()
+
+
+def op_allowed(data, op, user):
+    """→ (ok, μήνυμα) – έλεγχος δικαιώματος για ενέργεια από κινητό."""
+    typ = op.get("type")
+    cap = OP_CAPS.get(typ, "plan")
+    if not user_can(user, cap):
+        return False, f"⛔ Ο ρόλος σου ({role_label(user.get('role') if user else 'viewer')}) δεν επιτρέπει αυτή την ενέργεια"
+    if typ in ("log_edit", "log_del") and not user_can(user, "diary_all"):
+        eid = op.get("entry_id") or op.get("id")
+        for p in data.get("projects", []):
+            for e in p.get("log", []):
+                if e.get("id") == eid and _first_by(e) and _first_by(e) != user.get("name"):
+                    if typ == "log_del":
+                        return False, f"⛔ Η εγγραφή είναι του/της {_first_by(e)} – μόνο ο Site Manager τη σβήνει"
+                    # συμπλήρωση εγγραφής άλλου: επιτρέπεται (π.χ. δεύτερο συνεργείο στην ίδια εργασία)
+    return True, ""
+
+
+_PROJ_PLAN_KEYS_KEEP = ("log", "hs", "weather", "stop_days", "daily", "_u")
+
+
+def restrict_merge(old, new, user):
+    """Ο server δέχεται από το PC ενός χρήστη ΜΟΝΟ ό,τι επιτρέπει ο ρόλος του – τα υπόλοιπα γυρίζουν όπως ήταν."""
+    if not user or user.get("owner") or user.get("role") == "admin":
+        return new, []
+    caps = role_caps(user.get("role"))
+    name = user.get("name", "")
+    undone = []
+    # χρήστες
+    if "users" not in caps:
+        if new.get("users") != old.get("users"):
+            undone.append("χρήστες")
+        new["users"] = copy.deepcopy(old.get("users", []))
+    else:   # Site Manager: δεν φτιάχνει / αλλάζει Admin
+        oa = {u["id"]: u for u in old.get("users", []) if u.get("role") == "admin"}
+        nu = []
+        for u in new.get("users", []):
+            if u.get("role") == "admin" and (u["id"] not in oa or u != oa[u["id"]]):
+                if u["id"] in oa:
+                    nu.append(copy.deepcopy(oa[u["id"]]))
+                undone.append("Admin χρήστης")
+                continue
+            nu.append(u)
+        for i, u in oa.items():
+            if not any(x["id"] == i for x in nu):
+                nu.append(copy.deepcopy(u)); undone.append("διαγραφή Admin")
+        new["users"] = nu
+    op_ = {p["id"]: p for p in old.get("projects", [])}
+    for p in list(new.get("projects", [])):
+        o = op_.get(p["id"])
+        if not o:
+            if "plan" not in caps:
+                new["projects"].remove(p); undone.append("νέο έργο")
+            continue
+        if "plan" not in caps:
+            head_changed = any(p.get(k) != o.get(k) for k in set(p) | set(o)
+                               if k not in _PROJ_PLAN_KEYS_KEEP + ("units", "tasks"))
+            if head_changed or p.get("units") != o.get("units"):
+                undone.append("δομή/ρυθμίσεις έργου")
+            for k in set(p) | set(o):
+                if k in _PROJ_PLAN_KEYS_KEEP or k == "tasks":
+                    continue
+                if k in o:
+                    p[k] = copy.deepcopy(o[k])
+                else:
+                    p.pop(k, None)
+            ot = {t["id"]: t for t in o.get("tasks", [])}
+            nt = []
+            for t in p.get("tasks", []):
+                if t["id"] not in ot:
+                    undone.append("νέα εργασία"); continue
+                if "diary" in caps:     # πρόοδος από το ημερολόγιο επιτρέπεται, όχι αλλαγή ορισμού εργασίας
+                    keep = dict(ot[t["id"]])
+                    for k in ("progress", "start", "end", "checklist", "photos", "_u"):
+                        if k in t:
+                            keep[k] = t[k]
+                    if any(t.get(k) != keep.get(k) for k in set(t) | set(keep)):
+                        undone.append("ορισμός εργασίας")
+                    t = keep
+                else:
+                    t = copy.deepcopy(ot[t["id"]])
+                nt.append(t)
+            for i, t in ot.items():
+                if not any(x["id"] == i for x in nt):
+                    nt.append(copy.deepcopy(t)); undone.append("διαγραφή εργασίας")
+            p["tasks"] = nt
+        if "hs" not in caps and p.get("hs") != o.get("hs"):
+            if "hs" in o:
+                p["hs"] = copy.deepcopy(o["hs"])
+            else:
+                p.pop("hs", None)
+            undone.append("H&S")
+        # ημερολόγιο
+        olog = {e["id"]: e for e in o.get("log", [])}
+        if "diary" not in caps:
+            if p.get("log") != o.get("log"):
+                undone.append("ημερολόγιο")
+            p["log"] = copy.deepcopy(o.get("log", []))
+        elif "diary_all" not in caps:
+            nl = []
+            for e in p.get("log", []):
+                oe = olog.get(e["id"])
+                if oe and oe != e and _first_by(oe) and _first_by(oe) != name:
+                    nl.append(copy.deepcopy(oe)); undone.append("εγγραφή άλλου")
+                else:
+                    if not oe and not e.get("by"):
+                        e["by"] = name
+                    nl.append(e)
+            for i, e in olog.items():
+                if not any(x["id"] == i for x in nl) and _first_by(e) and _first_by(e) != name:
+                    nl.append(copy.deepcopy(e)); undone.append("διαγραφή εγγραφής άλλου")
+            p["log"] = nl
+    # διαγραμμένα έργα
+    if "plan" not in caps:
+        for o in old.get("projects", []):
+            if not any(p["id"] == o["id"] for p in new.get("projects", [])):
+                new["projects"].append(copy.deepcopy(o)); undone.append("διαγραφή έργου")
+    return new, sorted(set(undone))
+
+
+def strip_secrets(data, user):
+    """Τα PIN των άλλων χρηστών δεν φεύγουν προς όποιον δεν διαχειρίζεται χρήστες."""
+    if user_can(user, "users"):
+        return data
+    d = dict(data)
+    d["users"] = [dict(u, pin="") for u in data.get("users", [])]
+    return d
 
 
 def apply_op(data, op, who=""):
@@ -3219,6 +3426,7 @@ class ServerAdmin:
               tip="Τρέχει μέχρι να πατήσεις ■ Διακοπή")
             c("updlog", g, "Ιστορικό ενημερώσεων", "tail -n 60 /var/lib/siteleader/update.log", timeout=15)
         c("audit", g, "Ιστορικό απομακρυσμένων εντολών", internal="audit")
+        c("reports", g, "📱 Αναφορές κινητών (🐞)", internal="reports", tip="Ό,τι έστειλαν τα κινητά με «🐞 Αποστολή αναφοράς»")
         if L:
             c("df", g, "Δίσκοι", "df -h", timeout=15)
             c("free", g, "Μνήμη", "free -h", timeout=15)
@@ -3310,6 +3518,16 @@ class ServerAdmin:
                 if c_["group"] != grp:
                     grp = c_["group"]; out.append(f"\n\x1b[1;36m── {grp} ──\x1b[0m")
                 out.append(f"  {mark[c_['state']]} {c_['name']:<26} {c_['value']}" + (f"  \x1b[2m→ {c_['hint']}\x1b[0m" if c_["hint"] else ""))
+            return "\n".join(out) + "\n"
+        if name == "reports":
+            d = os.path.join(st.dir, "reports")
+            fs = sorted(os.listdir(d), reverse=True) if os.path.isdir(d) else []
+            if not fs:
+                return "(καμία αναφορά ακόμα – στο κινητό: Ρυθμίσεις → 🐞 Αποστολή αναφοράς)\n"
+            out = ["\x1b[1;36mΑναφορές (νεότερη πρώτη):\x1b[0m"] + [f"  {f}" for f in fs[:15]]
+            for f in fs[:3]:
+                out.append(f"\n\x1b[1;33m══ {f} ══\x1b[0m")
+                out.append("\n".join(_read(os.path.join(d, f)).splitlines()[-250:]))
             return "\n".join(out) + "\n"
         if name == "audit":
             return "\n".join(_read(os.path.join(st.dir, "admin_audit.log")).splitlines()[-80:]) + "\n"
@@ -3491,6 +3709,27 @@ class SiteServer:
         with self.lock:
             return fn()
 
+    def who_is(self, given, cookie=""):
+        """Ποιος καλεί: χρήστης (από το PIN του) · κοινό PIN · ή None (λάθος PIN)."""
+        users = users_active(self.store.data)
+        given = (given or "").strip()
+        if not given and cookie:
+            import re
+            m = re.search(r"slpin=([^;\s]+)", cookie)
+            given = urllib.parse.unquote(m.group(1)) if m else ""
+        if not users:                                 # χωρίς χρήστες: όπως πριν
+            if self.pin and given != self.pin:
+                return None
+            return dict(OWNER, owner=False, legacy=True)
+        u = user_by_pin(self.store.data, given)
+        if u:
+            return u
+        if self.pin and given == self.pin:           # κοινό PIN (παλιά κινητά)
+            return {"name": "", "role": self.store.data.get("shared_role", "site_engineer"), "shared": True}
+        if not self.pin and not given:
+            return {"name": "", "role": self.store.data.get("shared_role", "site_engineer"), "shared": True}
+        return None
+
     # ── δεδομένα ──
     def changed(self):
         self.rev += 1
@@ -3498,9 +3737,12 @@ class SiteServer:
         if self.on_change:
             self.on_change()
 
-    def do_sync(self, client):
+    def do_sync(self, client, user=None):
         def fn():
             merged = merge(self.store.data, client)
+            merged, undone = restrict_merge(copy.deepcopy(self.store.data), merged, user)
+            if undone:
+                print(f"🔒 {(user or {}).get('name')}: δεν επιτρέπεται → {', '.join(undone)}", flush=True)
             before = json.dumps(self.store.data, sort_keys=True, default=str)
             self.store.data = merged
             migrate_library(merged.get("library", []))
@@ -3512,10 +3754,28 @@ class SiteServer:
                 self.store.save(stamp_changes=False)
                 if self.on_change:
                     self.on_change()
-            return {"ok": True, "rev": self.rev, "data": self.store.data}
+            return {"ok": True, "rev": self.rev, "data": strip_secrets(self.store.data, user), "me": me_info(user),
+                    "undone": undone}
         return self.run(fn, True)
 
-    def do_ops(self, ops, who):
+    def save_report(self, body, who, user):
+        """🐞 Αναφορά σφάλματος από κινητό → reports/ στον φάκελο δεδομένων."""
+        d = os.path.join(self.store.dir, "reports")
+        os.makedirs(d, exist_ok=True)
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (who or "phone"))[:30]
+        fn = os.path.join(d, f"{dt.datetime.now():%Y%m%d-%H%M%S}-{safe}.txt")
+        txt = body[:2_000_000].decode("utf-8", "replace")
+        with open(fn, "w", encoding="utf-8") as f:
+            f.write(f"# {who} · {me_info(user)['label']} · {dt.datetime.now().isoformat(timespec='seconds')}\n{txt}")
+        fs = sorted(os.listdir(d))
+        for x in fs[:-60]:
+            try:
+                os.remove(os.path.join(d, x))
+            except Exception:
+                pass
+        return {"ok": True, "file": os.path.basename(fn)}
+
+    def do_ops(self, ops, who, user=None):
         def fn():
             res = []
             changed = False
@@ -3525,7 +3785,14 @@ class SiteServer:
                     res.append({"id": oid, "ok": True, "msg": "ήδη εφαρμόστηκε"})
                     continue
                 try:
-                    ok, msg = apply_op(self.store.data, op, who)
+                    ok, msg = op_allowed(self.store.data, op, user) if user is not None else (True, "")
+                    if ok:
+                        ok, msg = apply_op(self.store.data, op, who)
+                    else:
+                        res.append({"id": oid, "ok": False, "msg": msg, "denied": True})
+                        if oid:
+                            self.ops_done.append(oid)       # να μη το ξαναστέλνει για πάντα
+                        continue
                 except Exception as ex:
                     ok, msg = False, f"σφάλμα: {ex}"
                 res.append({"id": oid, "ok": ok, "msg": msg})
@@ -3590,7 +3857,8 @@ class SiteServer:
         urls += [{"url": u, "kind": "tailscale"} for u in tailscale_urls(self.port)]
         d = self.store.data
         return {"app": APP_NAME, "version": APP_VERSION, "rev": self.rev, "host": socket.gethostname(),
-                "pin": bool(self.pin), "projects": len(d.get("projects", [])), "urls": urls,
+                "pin": bool(self.pin) or bool(users_active(d)), "projects": len(d.get("projects", [])), "urls": urls,
+                "users": bool(users_active(d)),
                 "admin": self.admin.enabled,
                 "uptime": int(time.time() - self.started), "time": dt.datetime.now().isoformat(timespec="seconds")}
 
@@ -3627,13 +3895,13 @@ class SiteServer:
                 return u.path, {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
 
             def _auth(self, q):
-                if not srv.pin:
-                    return True
-                given = self.headers.get("X-PIN") or q.get("pin") or ""
-                ck = self.headers.get("Cookie") or ""
-                if f"slpin={srv.pin}" in ck:
-                    return True
-                return given == srv.pin
+                self.user = srv.who_is(self.headers.get("X-PIN") or q.get("pin") or "", self.headers.get("Cookie") or "")
+                return self.user is not None
+
+            def _who(self):
+                """Όνομα για το «ποιος το έγραψε»: ο χρήστης, αλλιώς η συσκευή."""
+                u = getattr(self, "user", None) or {}
+                return u.get("name") or self.headers.get("X-Device") or self.client_address[0]
 
             def _body(self):
                 n = int(self.headers.get("Content-Length") or 0)
@@ -3713,12 +3981,15 @@ class SiteServer:
                 if not self._auth(q):
                     return self._send(401, {"ok": False, "msg": "Λάθος PIN"})
                 if path == "/api/data":
-                    return self._send(200, srv.run(lambda: {"ok": True, "rev": srv.rev, "data": srv.store.data}))
+                    return self._send(200, srv.run(lambda: {"ok": True, "rev": srv.rev, "me": me_info(self.user),
+                                                            "data": strip_secrets(srv.store.data, self.user)}))
+                if path == "/api/me":
+                    return self._send(200, {"ok": True, "me": me_info(self.user)})
                 if path == "/api/view":
                     who = self.headers.get("X-Device") or self.client_address[0]
 
                     def mk():
-                        v = dict(build_view(srv.store.data, q.get("project")), rev=srv.rev)
+                        v = dict(build_view(srv.store.data, q.get("project")), rev=srv.rev, me=me_info(self.user))
                         if v.get("project"):
                             v["project"]["lock"] = srv.lock_info(v["project"]["id"], who)
                         return v
@@ -3760,14 +4031,21 @@ class SiteServer:
                         j = self._json()
                         if not j or "data" not in j:
                             return self._send(400, {"ok": False, "msg": "χωρίς δεδομένα"})
-                        return self._send(200, srv.do_sync(j["data"]))
+                        return self._send(200, srv.do_sync(j["data"], self.user))
                     if path == "/api/ops":
                         j = self._json() or {}
-                        return self._send(200, srv.do_ops(j.get("ops", []), who))
+                        return self._send(200, srv.do_ops(j.get("ops", []), self._who(), self.user))
                     if path == "/api/lock":
                         j = self._json() or {}
+                        if j.get("action", "acquire") != "release" and not user_can(self.user, "diary"):
+                            return self._send(200, {"ok": False, "lock": None, "role": True,
+                                                    "msg": f"⛔ Ο ρόλος σου ({role_label(self.user.get('role'))}) δεν γράφει ημερολόγιο"})
                         return self._send(200, srv.diary_lock(j.get("project", ""), j.get("action", "acquire"), who,
-                                                              j.get("name", "")))
+                                                              j.get("name", "") or (self.user or {}).get("name", "")))
+                    if path == "/api/report":
+                        return self._send(200, srv.save_report(self._body(), self._who(), self.user))
+                    if not (user_can(self.user, "diary") or user_can(self.user, "hs") or user_can(self.user, "plan")):
+                        return self._send(403, {"ok": False, "msg": "⛔ Ο ρόλος σου είναι μόνο για προβολή"})
                     if path == "/api/photo":
                         body = self._body()
                         if not body:
@@ -14791,12 +15069,193 @@ def _rc_call(base, path, body=None, token="", timeout=30):
             return {"ok": False, "msg": f"HTTP {ex.code}"}
 
 
+class UsersDialog(QDialog):
+    """👥 Χρήστες & ρόλοι: ποιος κάνει τι · PIN ανά άτομο · πρόσκληση με ένα κλικ."""
+    COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός"]
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("👥 Χρήστες & ρόλοι")
+        self.resize(980, 640)
+        self.me = win.me_user()
+        self.is_admin = self.me.get("role") == "admin"
+        self.users = copy.deepcopy(win.store.data.get("users", []))
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel(
+            "<h2>👥 Χρήστες & ρόλοι</h2>Κάθε άτομο έχει <b>δικό του PIN</b> → η εφαρμογή ξέρει ποιος είναι, τι επιτρέπεται "
+            "να κάνει και γράφει το όνομά του σε κάθε εγγραφή. Το PIN μπαίνει μόνο του στην <b>📨 πρόσκληση</b>."))
+        # πίνακας δικαιωμάτων
+        mx = "<table cellspacing=0 cellpadding=3 style='border-collapse:collapse'><tr><th></th>" + "".join(
+            f"<th style='padding:0 8px'>{_h(role_label(r))}</th>" for r in ROLE_ORDER) + "</tr>"
+        for c, txt in CAPS.items():
+            mx += f"<tr><td>{_h(txt)}</td>" + "".join(
+                f"<td align=center>{'✔' if c in role_caps(r) else '—'}</td>" for r in ROLE_ORDER) + "</tr>"
+        mx += "<tr><td>Βλέπει όλο το έργο</td>" + "<td align=center>✔</td>" * len(ROLE_ORDER) + "</tr></table>"
+        tb = QTextBrowser(); tb.setHtml(mx); tb.setMaximumHeight(200)
+        lay.addWidget(tb)
+
+        self.tbl = QTableWidget(0, len(self.COLS))
+        self.tbl.setHorizontalHeaderLabels(self.COLS)
+        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl.verticalHeader().setVisible(False)
+        lay.addWidget(self.tbl, 1)
+        h = QHBoxLayout()
+        for t_, f_ in (("➕ Νέος χρήστης", self.add), ("🔄 Νέο PIN", self.regen), ("🗑 Διαγραφή", self.delete),
+                       ("📨 Πρόσκληση…", self.invite)):
+            b = QPushButton(t_); b.clicked.connect(f_); h.addWidget(b)
+        h.addStretch(1)
+        h.addWidget(QLabel("Κοινό PIN / χωρίς PIN ως:"))
+        self.cb_shared = QComboBox()
+        for r in ("site_engineer", "viewer", "hs_engineer", "site_manager"):
+            self.cb_shared.addItem(role_label(r), r)
+        self.cb_shared.setCurrentIndex(max(0, self.cb_shared.findData(win.store.data.get("shared_role", "site_engineer"))))
+        self.cb_shared.setToolTip("Όποιος μπαίνει με το παλιό κοινό PIN του server (ή χωρίς PIN) παίρνει αυτόν τον ρόλο")
+        h.addWidget(self.cb_shared)
+        lay.addLayout(h)
+        self.note = WrapLabel("")
+        lay.addWidget(self.note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        if not self.users and win.cfg.get("sync_mode") == "client":
+            # πρώτος χρήστης: εσύ, ως Admin – το PIN μπαίνει μόνο του στις ρυθμίσεις σου
+            self.users.append({"id": new_id(), "name": win.cfg.get("user") or getpass.getuser(), "role": "admin",
+                               "pin": new_pin(win.store.data), "active": True, "_me": True})
+            self.note.setText("ℹ Πρώτος χρήστης είσαι <b>εσύ (Admin)</b>. Με την αποθήκευση το PIN σου μπαίνει μόνο του "
+                              "στις ρυθμίσεις σύνδεσης αυτού του PC.")
+        self._fill()
+
+    def _roles_for(self, cur):
+        rs = list(ROLE_ORDER)
+        if not self.is_admin:
+            rs = [r for r in rs if r != "admin"] if cur != "admin" else ["admin"]
+        return rs
+
+    def _fill(self):
+        self.tbl.setRowCount(0)
+        for u in self.users:
+            r = self.tbl.rowCount(); self.tbl.insertRow(r)
+            locked = u.get("role") == "admin" and not self.is_admin
+            it = QTableWidgetItem(u.get("name", "")); self.tbl.setItem(r, 0, it)
+            cb = QComboBox()
+            for rr in self._roles_for(u.get("role")):
+                cb.addItem(role_label(rr), rr)
+            cb.setCurrentIndex(max(0, cb.findData(u.get("role", "site_engineer"))))
+            cb.setEnabled(not locked)
+            self.tbl.setCellWidget(r, 1, cb)
+            pin = QTableWidgetItem(str(u.get("pin", "")))
+            pin.setFlags(pin.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            f_ = pin.font(); f_.setFamily("Consolas"); f_.setBold(True); pin.setFont(f_)
+            self.tbl.setItem(r, 2, pin)
+            self.tbl.setItem(r, 3, QTableWidgetItem(u.get("phone", "")))
+            self.tbl.setItem(r, 4, QTableWidgetItem(u.get("email", "")))
+            ck = QCheckBox(); ck.setChecked(u.get("active", True)); ck.setEnabled(not locked)
+            w_ = QWidget(); hl = QHBoxLayout(w_); hl.setContentsMargins(8, 0, 0, 0); hl.addWidget(ck)
+            self.tbl.setCellWidget(r, 5, w_)
+            if locked:
+                for c in (0, 3, 4):
+                    self.tbl.item(r, c).setFlags(self.tbl.item(r, c).flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.tbl.resizeColumnsToContents()
+        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+
+    def _collect(self):
+        for r, u in enumerate(self.users):
+            u["name"] = self.tbl.item(r, 0).text().strip()
+            u["role"] = self.tbl.cellWidget(r, 1).currentData()
+            u["phone"] = self.tbl.item(r, 3).text().strip()
+            u["email"] = self.tbl.item(r, 4).text().strip()
+            u["active"] = self.tbl.cellWidget(r, 5).findChild(QCheckBox).isChecked()
+
+    def _row(self):
+        r = self.tbl.currentRow()
+        return r if 0 <= r < len(self.users) else None
+
+    def add(self):
+        self._collect()
+        self.users.append({"id": new_id(), "name": "", "role": "site_engineer",
+                           "pin": new_pin({"users": self.users}), "active": True})
+        self._fill()
+        self.tbl.setCurrentCell(len(self.users) - 1, 0)
+        self.tbl.editItem(self.tbl.item(len(self.users) - 1, 0))
+
+    def regen(self):
+        r = self._row()
+        if r is None:
+            return
+        self._collect()
+        u = self.users[r]
+        if u.get("role") == "admin" and not self.is_admin:
+            return
+        if ask(self, "Νέο PIN", f"Νέο PIN για «{u.get('name')}»; Το παλιό σταματά να δουλεύει (θα χρειαστεί νέα πρόσκληση)."):
+            u["pin"] = new_pin({"users": self.users})
+            self._fill()
+
+    def delete(self):
+        r = self._row()
+        if r is None:
+            return
+        self._collect()
+        u = self.users[r]
+        if u.get("role") == "admin" and not self.is_admin:
+            QMessageBox.information(self, "Χρήστες", "Μόνο Admin διαγράφει Admin.")
+            return
+        if ask(self, "Διαγραφή", f"Διαγραφή του χρήστη «{u.get('name')}»; (οι εγγραφές του μένουν)"):
+            self.users.pop(r)
+            self._fill()
+
+    def _check(self):
+        self._collect()
+        names = [u["name"] for u in self.users]
+        if any(not n for n in names):
+            return "Κάθε χρήστης θέλει όνομα."
+        if len(set(n.lower() for n in names)) != len(names):
+            return "Δύο χρήστες έχουν το ίδιο όνομα."
+        if self.users and not any(u["role"] == "admin" and u.get("active", True) for u in self.users) \
+                and self.win.cfg.get("sync_mode") == "client":
+            return "Χρειάζεται τουλάχιστον ένας ενεργός Admin."
+        return ""
+
+    def save(self):
+        err = self._check()
+        if err:
+            QMessageBox.warning(self, "Χρήστες", err)
+            return
+        mine = next((u for u in self.users if u.pop("_me", False)), None)
+        self.win.store.data["users"] = self.users
+        self.win.store.data["shared_role"] = self.cb_shared.currentData()
+        if mine and self.win.cfg.get("sync_mode") == "client":
+            self.win.cfg["server_pin"] = mine["pin"]
+            c_ = load_config(); c_["server_pin"] = mine["pin"]; save_config(c_)
+        self.win._save()
+        self.win.refresh_role()
+        self.win.sync_soon()
+        self.accept()
+
+    def invite(self):
+        r = self._row()
+        if r is None:
+            QMessageBox.information(self, "Πρόσκληση", "Διάλεξε πρώτα έναν χρήστη.")
+            return
+        err = self._check()
+        if err:
+            QMessageBox.warning(self, "Χρήστες", err)
+            return
+        u = dict(self.users[r])
+        u.pop("_me", None)
+        # αποθήκευση πρώτα, ώστε ο server να γνωρίζει το PIN
+        self.save()
+        QTimer.singleShot(100, lambda: self.win.phone_dialog(user=u))
+
+
 class PhoneDialog(QDialog):
     """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής + 📨 πρόσκληση (Viber / WhatsApp / email)."""
 
-    def __init__(self, parent, urls, pin, host=""):
+    def __init__(self, parent, urls, pin, host="", user=None):
         super().__init__(parent)
-        self.setWindowTitle("📱 Σύνδεση κινητού · 📨 Πρόσκληση")
+        self.user = user
+        self.setWindowTitle("📱 Σύνδεση κινητού · 📨 Πρόσκληση" + (f" – {user.get('name')}" if user else ""))
         self.setMinimumWidth(760)
         self.cfg = getattr(parent, "cfg", {})
         lay = QVBoxLayout(self)
@@ -14866,7 +15325,12 @@ class PhoneDialog(QDialog):
         lay.addWidget(b)
 
     def _upd(self):
-        self.txt.setPlainText(invite_text(self.link, self.apk, self.ed_ts.text().strip(), self.pname))
+        t_ = invite_text(self.link, self.apk, self.ed_ts.text().strip(), self.pname)
+        if self.user:
+            t_ = t_.replace("🏗 Πρόσκληση στο SiteLeader", f"🏗 Πρόσκληση στο SiteLeader για {self.user.get('name')} "
+                                                         f"({role_label(self.user.get('role'))})", 1)
+            t_ += f"\n\n🔑 Το PIN σου: {self.user.get('pin')} (μπαίνει μόνο του – κράτα το για σένα)"
+        self.txt.setPlainText(t_)
 
     def _ts_dialog(self):
         TailscaleDialog(self.parent()).exec()
@@ -16480,6 +16944,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
         self._act(m, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control)
         self._act(m, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec())
+        self._act(m, "👥 Χρήστες & ρόλοι…", self.users_dialog)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)
@@ -16851,6 +17316,13 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.lbl_saved)
         self.lbl_mode = QLabel()
         self.statusBar().addPermanentWidget(self.lbl_mode)
+        self.btn_role = QPushButton()
+        self.btn_role.setFlat(True)
+        self.btn_role.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_role.clicked.connect(self.users_dialog)
+        self.statusBar().addPermanentWidget(self.btn_role)
+        self.role_me = self.cfg.get("role_me") or None
+        QTimer.singleShot(0, self.refresh_role)
         self._autosave = QTimer(self)
         self._autosave.timeout.connect(self._autosave_tick)
         self._autosave.start(15000)
@@ -20133,13 +20605,29 @@ class MainWindow(QMainWindow):
         if upd:
             self.cfg.update(upd)
             c_ = load_config(); c_.update(upd); save_config(c_)
+        me_ = j.get("me")
+        if me_ is not None and me_ != self.role_me:
+            self.role_me = me_
+            c_ = load_config(); c_["role_me"] = me_; save_config(c_); self.cfg["role_me"] = me_
+            QTimer.singleShot(0, self.refresh_role)
         self._sync_apply(j.get("data") or {})
+        if j.get("undone"):
+            self.statusBar().showMessage("🔒 Ο server δεν δέχτηκε (ρόλος " + role_label(self.me_user().get("role"))
+                                         + "): " + ", ".join(j["undone"]), 12000)
         via = " · 🌍 Tailscale" if self._active_url and is_ts_url(self._active_url) else ""
         self._sync_label(f"🟢 Συγχρονισμένο {dt.datetime.now():%H:%M}{via}", "#27ae60")
 
     def _sync_apply(self, remote):
         local = self.store.data
         merged = merge(local, remote)
+        u_ = self.me_user()
+        if remote and not u_.get("owner"):        # ό,τι δεν επιτρέπει ο ρόλος → όπως είναι στον server
+            merged, _undone = restrict_merge(copy.deepcopy(remote), merged, u_)
+        ru = {x.get("id"): x for x in (remote or {}).get("users", [])}
+        for x in merged.get("users", []):        # PIN: ό,τι ξέρει ο server (τα κρυμμένα PIN δεν σβήνουν τα αληθινά)
+            r_ = ru.get(x.get("id"))
+            if r_ is not None and r_.get("pin") and r_.get("pin") != x.get("pin"):
+                x["pin"] = r_["pin"]
         real = [p for p in merged["projects"] if not (p.get("_placeholder") and not p["tasks"])]
         if real and len(real) < len(merged["projects"]):
             merged["projects"] = real
@@ -20168,6 +20656,53 @@ class MainWindow(QMainWindow):
         self._undo_ui()
         QTimer.singleShot(0, lambda: self._rebind(self.cur_pid))
 
+    # ── 👥 ρόλοι ──
+    def me_user(self):
+        """Ποιος είναι ο χρήστης αυτού του PC: ως server / χωρίς server = ιδιοκτήτης (Admin)."""
+        if self.cfg.get("sync_mode") != "client":
+            return dict(OWNER)
+        rm = self.role_me
+        if not rm or rm.get("owner") or (rm.get("role") == "admin" and not rm.get("name")):
+            return dict(OWNER) if not rm or not rm.get("name") else dict(rm)
+        return dict(rm)
+
+    def can(self, cap):
+        u = self.me_user()
+        return bool(u.get("owner")) or user_can(u, cap)
+
+    def need(self, cap):
+        if self.can(cap):
+            return True
+        u = self.me_user()
+        QMessageBox.information(self, "⛔ Δεν επιτρέπεται",
+                                f"Ο ρόλος σου ({role_label(u.get('role'))}) δεν επιτρέπει:\n\n«{CAPS.get(cap, cap)}»\n\n"
+                                "Ζήτα από τον Site Manager / Admin αν το χρειάζεσαι.")
+        return False
+
+    def refresh_role(self):
+        if not hasattr(self, "btn_role"):
+            return
+        u = self.me_user()
+        if self.cfg.get("sync_mode") != "client":
+            n = len(users_active(self.store.data))
+            self.btn_role.setText(f"👑 Admin (αυτό το PC)" + (f" · 👥 {n}" if n else ""))
+            self.btn_role.setToolTip("Χρήστες & ρόλοι")
+        elif u.get("owner"):
+            self.btn_role.setText("👥 Χρήστες")
+            self.btn_role.setToolTip("Ο server δεν έχει ακόμα χρήστες – πάτα για να φτιάξεις (εσύ θα είσαι Admin)")
+        else:
+            self.btn_role.setText(f"{role_label(u.get('role'))}" + (f" · {u.get('name')}" if u.get("name") else ""))
+            self.btn_role.setToolTip("Τι επιτρέπει ο ρόλος σου:\n" + "\n".join(
+                f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
+
+    def users_dialog(self):
+        if not self.can("users"):
+            u = self.me_user()
+            QMessageBox.information(self, "👥 Ο ρόλος σου", f"{role_label(u.get('role'))} · {u.get('name') or ''}\n\n" + "\n".join(
+                f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
+            return
+        UsersDialog(self).exec()
+
     def remote_control(self):
         if self.cfg.get("sync_mode", "off") == "off" and not self.cfg.get("admin_urls"):
             if not ask(self, "Έλεγχος server", "Δεν έχει ρυθμιστεί server (ούτε client ούτε server).\n\n"
@@ -20183,7 +20718,11 @@ class MainWindow(QMainWindow):
         finally:
             self._sync_setup()
 
-    def phone_dialog(self):
+    def phone_dialog(self, user=None):
+        if not user and users_active(self.store.data) and self.can("users"):
+            # με χρήστες: η πρόσκληση είναι προσωπική (PIN του ατόμου)
+            if ask(self, "📨 Πρόσκληση", "Υπάρχουν χρήστες με δικό τους PIN.\n\nΆνοιγμα «👥 Χρήστες» για πρόσκληση σε συγκεκριμένο άτομο;"):
+                return self.users_dialog()
         mode = self.cfg.get("sync_mode", "off")
         if mode == "client" and self.cfg.get("server_url"):
             urls, pin = [norm_url(self.cfg["server_url"])] + list(self.cfg.get("server_alt", [])), self.cfg.get("server_pin", "")
@@ -20197,7 +20736,11 @@ class MainWindow(QMainWindow):
                 self.settings()
             return
         host = socket.gethostname() if mode == "host" else self.cfg.get("server_host", "")
-        PhoneDialog(self, urls, pin, host).exec()
+        if user:
+            pin = str(user.get("pin") or "")
+        elif users_active(self.store.data) and not self.can("users"):
+            pin = ""                              # χωρίς δικαίωμα: πρόσκληση χωρίς PIN (θα πάρει PIN από τον Site Manager)
+        PhoneDialog(self, urls, pin, host, user=user).exec()
 
     def closeEvent(self, ev):
         try:
@@ -21800,6 +22343,50 @@ _I18N_ROWS = [
     ('Δεν ξεκίνησε ο server στη θύρα {0}:\n{1}', '', 'The server did not start on port {0}:\n{1}'),
     ('Για να συνδεθούν κινητά χρειάζεται server:\n\n• μια πλακέτα Raspberry Pi / Luckfox (ανοιχτή 24/7), ή\n• αυτός ο υπολογιστής (όσο είναι ανοιχτός).\n\nΆνοιγμα ρυθμίσεων τώρα;', '', 'Phones need a server to connect:\n\n• a Raspberry Pi / Luckfox board (on 24/7), or\n• this computer (while it is on).\n\nOpen settings now?'),
 ]
+
+
+# ── 👥 Δικαιώματα στο PC: κάθε ενέργεια ελέγχεται με τον ρόλο του χρήστη (ο server ελέγχει ξανά στον συγχρονισμό)
+_GATES = {
+    "plan": ["units_add", "multi_add", "unit_rename", "unit_clone", "unit_delete", "add_task", "edit_task", "copy_task",
+             "order_tasks", "move_task", "delete_task", "new_project", "new_project_blank", "edit_project",
+             "duplicate_project", "delete_project", "structure_edit", "import_msp", "import_excel", "import_json",
+             "template_apply", "template_new", "template_edit", "template_copy", "template_delete", "lib_add", "lib_edit",
+             "lib_delete", "lib_move", "lib_reset", "db_import"],
+    "diary": ["start_today", "finish_today", "reset_task", "log_add", "log_copy", "log_add_selected", "log_edit",
+              "log_delete", "stop_add", "stop_remove", "quick_stop", "do_next", "subs_dialog", "import_sitediary"],
+    "reports": ["daily_sheet"],
+    "server": ["remote_control"],
+}
+_HS_GATES = ["add", "edit", "copy_item", "delete", "attach", "_expiry", "_flag", "_notes", "templates"]
+
+
+def _gate(cls, name, cap, win_of):
+    fn = getattr(cls, name, None)
+    if fn is None or getattr(fn, "_gated", False):
+        return
+
+    def wrapper(self, *a, **k):
+        w = win_of(self)
+        if w is not None and hasattr(w, "need") and not w.need(cap):
+            return None
+        return fn(self, *a, **k)
+    wrapper._gated = True
+    wrapper.__name__ = name
+    wrapper.__doc__ = fn.__doc__
+    setattr(cls, name, wrapper)
+
+
+def _install_gates():
+    for cap, names in _GATES.items():
+        for n in names:
+            _gate(MainWindow, n, cap, lambda self: self)
+    for n in _HS_GATES:
+        _gate(HsPanel, n, "hs", lambda self: getattr(self, "win", None))
+    _gate(TailscaleDialog, "join_server", "server", lambda self: getattr(self, "win", None))
+    _gate(TailscaleDialog, "new_share", "users", lambda self: getattr(self, "win", None))
+
+
+_install_gates()
 
 
 def main():

@@ -50,7 +50,13 @@ data class ProjectV(
     val allTasks: List<Pair<UnitV, TaskV>> get() = units.flatMap { u -> u.tasks.map { u to it } }
 }
 
-data class ViewV(val today: String, val projects: List<Pair<String, String>>, val project: ProjectV?)
+data class ViewV(val today: String, val projects: List<Pair<String, String>>, val project: ProjectV?, val me: MeV = MeV())
+
+/** 👥 Ποιος είμαι στον server (ρόλος + δικαιώματα). legacy = ο server δεν έχει χρήστες → όλα επιτρέπονται. */
+data class MeV(val name: String = "", val role: String = "", val label: String = "", val caps: Set<String> = emptySet(),
+               val legacy: Boolean = true, val shared: Boolean = false) {
+    fun can(cap: String) = legacy || cap in caps
+}
 
 private fun JSONArray?.strings(): List<String> =
     if (this == null) emptyList() else (0 until length()).map { optString(it) }
@@ -64,7 +70,10 @@ fun parseView(js: JSONObject): ViewV {
         val o = projs.getJSONObject(it); o.optString("id") to o.optString("name")
     }
     val p = js.optJSONObject("project")
-    return ViewV(js.optString("today"), list, p?.let { parseProject(it) })
+    val m = js.optJSONObject("me")
+    val me = if (m == null) MeV() else MeV(m.optString("name"), m.optString("role"), m.optString("label"),
+        m.optJSONArray("caps").strings().toSet(), m.optBoolean("legacy", false), m.optBoolean("shared", false))
+    return ViewV(js.optString("today"), list, p?.let { parseProject(it) }, me)
 }
 
 fun parseProject(p: JSONObject): ProjectV {

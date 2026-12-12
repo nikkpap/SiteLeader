@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import gr.nikkpap.siteleader.data.Api
+import gr.nikkpap.siteleader.data.AppLog
+import gr.nikkpap.siteleader.data.MeV
 import gr.nikkpap.siteleader.data.CrewLine
 import gr.nikkpap.siteleader.data.LockV
 import gr.nikkpap.siteleader.data.Net
@@ -48,6 +50,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var pinError by mutableStateOf(false); private set
     /** Τι πήγε στραβά στον τελευταίο συγχρονισμό (null = όλα καλά). */
     var lastError by mutableStateOf<String?>(null); private set
+    /** 👥 ο ρόλος μου στον server */
+    val me: MeV get() = view?.me ?: MeV()
+    fun can(cap: String) = me.can(cap)
+    fun denied(what: String = "αυτό") {
+        message = UiMsg("⛔ Ο ρόλος σου (${me.label}) δεν επιτρέπει $what. Ζήτα από τον Site Manager.")
+    }
     var pending by mutableStateOf(0); private set
     var loading by mutableStateOf(false); private set
     var message by mutableStateOf<UiMsg?>(null)
@@ -179,14 +187,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             online = true
             pinError = false
             lastError = null
+            AppLog.pendingCrash()?.let { c ->
+                launch(Dispatchers.IO) { if (postReport("💥 Αυτόματη αναφορά κατάρρευσης\n\n$c")) AppLog.clearCrash() }
+            }
         } catch (e: HttpError) {
             online = false
             pinError = e.code == 401
+            AppLog.add("refresh HTTP ${e.code}: ${e.message}")
             lastError = if (e.code == 401) null else "Ο server απάντησε σφάλμα ${e.code}: ${e.message}. " +
                 "Αναβάθμισε το SiteLeader στον υπολογιστή/server στην τελευταία έκδοση."
         } catch (e: Exception) {
             online = false
             lastError = "Δεν βρέθηκε ο server (${e.message ?: e.javaClass.simpleName})."
+            AppLog.add("refresh: $lastError")
         }
         loading = false
     }
@@ -201,7 +214,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (prefs.queue().isEmpty()) { pending = 0; return@withLock }
         val r = withContext(Dispatchers.IO) { Outbox.flush(prefs, api()) }
         if (r.pinError) pinError = true
-        if (r.errors.isNotEmpty()) message = UiMsg("⚠ " + r.errors.joinToString("\n"))
+        if (r.errors.isNotEmpty()) { message = UiMsg("⚠ " + r.errors.joinToString("\n")); AppLog.add("ops: " + r.errors.joinToString(" | ")) }
         pending = prefs.queue().size
     }
 
@@ -265,6 +278,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             diaryHeld = false
             val pid = project?.id ?: prefs.projectId
             viewModelScope.launch(Dispatchers.IO) { runCatching { api().lock(pid, "release", lockName()) } }
+        }
+    }
+
+    /** 🐞 Αναφορά προς τον server: συσκευή, έκδοση, ρυθμίσεις σύνδεσης, ημερολόγιο εφαρμογής, κατάρρευση. */
+    fun reportText(note: String): String = buildString {
+        appendLine("📝 ${note.ifBlank { "(χωρίς σχόλιο)" }}")
+        appendLine("App: SiteLeader Android ${gr.nikkpap.siteleader.BuildConfig.VERSION_NAME} (${gr.nikkpap.siteleader.BuildConfig.VERSION_CODE})")
+        appendLine("Συσκευή: ${AppLog.device()} · όνομα: ${deviceName()}")
+        appendLine("Server: ${prefs.server} · ενεργή: ${activeBase ?: "-"} · μέσω Tailscale: $viaTs")
+        appendLine("Εναλλακτικές: ${prefs.alts.joinToString()} · όνομα server: ${prefs.serverHost}")
+        appendLine("Tailscale αυτόματα: ${prefs.tsAuto} · εγκατεστημένο: ${Net.tsInstalled(getApplication())} · VPN: ${Net.vpnActive(getApplication())}")
+        appendLine("Ρόλος: ${me.label} ${me.name} · online: $online · ουρά: ${prefs.queue().size} · σφάλμα: ${lastError ?: "-"}")
+        appendLine("Έργο: ${project?.name ?: "-"} (${prefs.projectId})")
+        AppLog.pendingCrash()?.let { appendLine("\n── 💥 Κατάρρευση ──\n$it") }
+        appendLine("\n── Ημερολόγιο εφαρμογής ──")
+        append(AppLog.text())
+    }
+
+    private fun postReport(txt: String): Boolean = runCatching {
+        api().post("/api/report", txt.toByteArray(Charsets.UTF_8), "text/plain; charset=utf-8", 20000).optBoolean("ok")
+    }.getOrDefault(false)
+
+    fun sendReport(note: String, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { postReport(reportText(note)) }
+            if (ok) AppLog.clearCrash()
+            message = UiMsg(if (ok) "🐞 Η αναφορά στάλθηκε στον server – ευχαριστώ!" else
+                "✖ Δεν στάλθηκε (χωρίς σύνδεση). Δοκίμασε όταν συνδεθείς.")
+            done(ok)
         }
     }
 
@@ -433,8 +475,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val all = (listOf(prefs.server) + prefs.alts).map { Api.normUrl(it) }.filter { it.isNotBlank() }.distinct()
         val lan = all.firstOrNull { !Net.isTs(it) } ?: prefs.server
         val ts = all.filter { Net.isTs(it) }
-        val link = Invite.link(lan, prefs.pin, ts, prefs.serverHost, project?.name ?: "")
-        return Invite.text(link, project?.name ?: "")
+        // με χρήστες: το δικό μου PIN δεν μοιράζεται – ο νέος παίρνει δικό του από τον Site Manager
+        val pin = if (me.legacy) prefs.pin else ""
+        val link = Invite.link(lan, pin, ts, prefs.serverHost, project?.name ?: "")
+        val t = Invite.text(link, project?.name ?: "")
+        return if (me.legacy) t else t + "\n\n🔑 Ζήτα το προσωπικό σου PIN από τον Site Manager (μπαίνει στην εφαρμογή στο «PIN»)."
     }
 
     suspend fun discover(progress: (Int, Int) -> Unit): List<String> = Discovery.find(progress)
