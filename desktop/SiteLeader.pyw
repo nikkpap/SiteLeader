@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.41.2"
+APP_VERSION = "1.41.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -6502,7 +6502,8 @@ def build_full_pdf(path, store, p, opts):
         sub += f"  ·  Θέση/ζώνη: {c.unit_name.get(unit_id, '')}"
     story += k.header(p, "ΑΝΑΦΟΡΑ ΠΡΟΟΔΟΥ ΕΡΓΑΣΙΩΝ", sub, store)
     story.append(Spacer(1, 4 * mm))
-    story.append(k.info_table([("Τοποθεσία", p.get("location")), ("Κύριος έργου", p.get("client")),
+    story.append(k.info_table(([("Κωδικός εργοταξίου", p.get("site_code"))] if p.get("site_code") else []) +
+                              [("Τοποθεσία", p.get("location")), ("Κύριος έργου", p.get("client")),
                                ("Ανάδοχος", p.get("contractor")), ("Υπεύθυνος", p.get("manager")),
                                ("Μέτρηση ημερών", DAY_MODES[c.mode] +
                                 (f" – {len(c.stops)} ημέρες διακοπής εξαιρούνται" if c.stops else ""))] +
@@ -7297,7 +7298,8 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
 
         def kv(a, b):
             return [P(a, s_lbl), P(b, s_norm)]
-        info = Table([kv(L["project"], p.get("name")) + kv(L["sheet"], str(day["sheet_no"])),
+        info = Table([kv(L["project"], p.get("name") + (f"  [{p['site_code']}]" if p.get("site_code") else ""))
+                      + kv(L["sheet"], str(day["sheet_no"])),
                       kv(L["loc"], p.get("location")) + kv(L["date"], f"{d:%d/%m/%Y}"),
                       kv(L["client"], p.get("client")) + kv(L["contract"], p.get("contract_no")),
                       kv(L["contractor"], p.get("contractor")) + kv(L["hours"], day.get("hours")),
@@ -9395,8 +9397,11 @@ class ProjectDialog(QDialog):
         h.addWidget(self.ed_lon); h.addWidget(self.lbl_coord, 1)
         form.addRow("Συντεταγμένες:", h)
         self.ed = {}
-        for key, lbl in [("client", "Κύριος έργου:"), ("contractor", "Ανάδοχος:"), ("manager", "Υπεύθυνος:")]:
+        for key, lbl in [("site_code", "🏷 Κωδικός εργοταξίου:"), ("client", "Κύριος έργου:"), ("contractor", "Ανάδοχος:"),
+                         ("manager", "Υπεύθυνος:")]:
             e = QLineEdit(p.get(key, ""))
+            if key == "site_code":
+                e.setPlaceholderText("π.χ. AMY-BESS-02 (εμφανίζεται σε αναφορές, ημερήσια φύλλα, εξαγωγές)")
             self.ed[key] = e
             form.addRow(lbl, e)
         self.cb_mode = QComboBox(); self.cb_mode.addItems(DAY_MODES)
@@ -20994,7 +20999,7 @@ class MainWindow(QMainWindow):
                 select_task = prev
         self.calc = c = Calc(p)
         tasks = self.filtered()
-        bits = [x for x in (p.get("location"), p.get("client")) if x]
+        bits = [x for x in (("🏷 " + p["site_code"]) if p.get("site_code") else "", p.get("location"), p.get("client")) if x]
         si = sched_info(p, c) if p["tasks"] else None
         self.lbl_info.setText(("  ·  ".join(bits) + "  ·  " if bits else "") + DAY_MODES[c.mode] +
                               f"  ·  {hours_text(p)}" +
