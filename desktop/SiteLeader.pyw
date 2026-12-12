@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.39.2"
+APP_VERSION = "1.39.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -13163,8 +13163,12 @@ class SubsDialog(QDialog):
 
     KINDS = {"sub": "🏢", "machine": "🚜", "person": "👷"}
 
-    def __init__(self, win, p):
+    SUB_HS = (("hs_tech", "Τεχνικός ασφαλείας:"), ("hs_tech_phone", "Τηλ. τεχνικού ασφαλείας:"),
+              ("hs_tech_email", "Email τεχνικού ασφαλείας:"), ("contact", "Νόμιμος εκπρόσωπος / τηλ.:"))
+
+    def __init__(self, win, p, select=None):
         super().__init__(win)
+        self._select0 = select          # (είδος, όνομα υπεργολάβου, όνομα) → ανοίγει εκεί
         self.setWindowTitle("🏢 Υπεργολάβοι · προσωπικό · μηχανήματα")
         self.setSizeGripEnabled(True)
         ag = (QApplication.primaryScreen() or self.screen()).availableGeometry()
@@ -13207,6 +13211,17 @@ class SubsDialog(QDialog):
         f.addRow("Τηλέφωνο:", self.s_phone)
         self.s_info = WrapLabel("")
         f.addRow("", self.s_info)
+        hs_ = QLabel("<b>🦺 Υγεία & Ασφάλεια</b>"); hs_.setStyleSheet("margin-top:8px")
+        f.addRow(hs_)
+        self.s_hs = {}
+        for k, lbl in self.SUB_HS:
+            e_ = QLineEdit(); self.s_hs[k] = e_; f.addRow(lbl, e_)
+        self.s_rep = QComboBox(); self.s_rep.setEditable(True)
+        f.addRow("Υπεύθυνος ασφαλείας:", self.s_rep)
+        self.s_notes = QLineEdit(); f.addRow("Σημειώσεις:", self.s_notes)
+        self.s_off = QCheckBox("Ανενεργός (έφυγε)")
+        self.s_off.setToolTip("Έφυγε από το έργο – χωρίς ειδοποιήσεις H&S")
+        f.addRow("", self.s_off)
         f.addRow("", WrapLabel("<small>Μόνο προσωπικό; Βάλε απλώς ειδικότητες (και, αν θες, ονόματα με «👷 ➕ Άτομο»). "
                                "Με μηχανήματα: «🚜 ➕ Μηχάνημα».</small>"))
         # ── φόρμα μηχανήματος
@@ -13214,6 +13229,8 @@ class SubsDialog(QDialog):
         self.p_ = p
         self.types = machine_types(p)
         self.m_type = QComboBox(); self.m_type.setEditable(True); self.m_type.setMaxVisibleItems(20)
+        self.m_type.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.m_type.setMinimumContentsLength(12)
         self.m_type.lineEdit().setPlaceholderText("διάλεξε ή γράψε νέο τύπο…")
         self.m_type.setToolTip("Διάλεξε τύπο → μπαίνει η μέση κατανάλωση (ενδεικτικά).\n"
                                "Διόρθωσε τα L/h ή γράψε νέο τύπο – η λίστα τα θυμάται.")
@@ -13228,7 +13245,7 @@ class SubsDialog(QDialog):
         self.m_lph.setSuffix(" L/h"); self.m_lph.setSpecialValueText("—")
         self.m_lph.setToolTip("Κατανάλωση καυσίμου σε λίτρα ανά ώρα λειτουργίας\n(π.χ. JCB 3CX ≈ 7–9 L/h · εκσκαφέας 20t ≈ 15–20 L/h)")
         self.m_notes = QLineEdit()
-        self.m_off = QCheckBox("Ανενεργό (έφυγε από το έργο)")
+        self.m_off = QCheckBox("Ανενεργό (έφυγε)")
         g.addRow("Τύπος:", self.m_type)
         g.addRow("🚜 Μηχάνημα *:", self.m_name)
         g.addRow("Αρ. κυκλοφορίας / σειράς:", self.m_plate)
@@ -13241,7 +13258,7 @@ class SubsDialog(QDialog):
         self.p_name = QLineEdit(); self.p_name.setPlaceholderText("Ονοματεπώνυμο")
         self.p_role = QComboBox(); self.p_role.setEditable(True)
         self.p_phone = QLineEdit()
-        self.p_off = QCheckBox("Ανενεργό (έφυγε από το έργο)")
+        self.p_off = QCheckBox("Ανενεργό (έφυγε)")
         h_.addRow("👷 Όνομα *:", self.p_name)
         h_.addRow("Ειδικότητα:", self.p_role)
         h_.addRow("Τηλέφωνο:", self.p_phone)
@@ -13250,20 +13267,38 @@ class SubsDialog(QDialog):
         ev.addWidget(WrapLabel("<p style='color:gray'>Διάλεξε κάτι από αριστερά ή πάτα «➕ Υπεργολάβος».</p>")); ev.addStretch(1)
         for w_ in (empty, fs, fm, fp):
             self.stack.addWidget(w_)
-        sp.addWidget(self.stack)
+        sca = QScrollArea(); sca.setWidgetResizable(True); sca.setFrameShape(QFrame.Shape.NoFrame)
+        sca.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sca.setWidget(self.stack)
+        sp.addWidget(sca)
         sp.setStretchFactor(0, 5); sp.setStretchFactor(1, 4)
-        sp.setSizes([int(self.width() * 0.55), int(self.width() * 0.45)])
+        sp.setSizes([int(self.width() * 0.48), int(self.width() * 0.52)])
+        for f_ in (f, g, h_):
+            f_.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.stack.setMinimumWidth(0)
+        for w_ in self.stack.findChildren(QLineEdit) + self.stack.findChildren(QComboBox):
+            w_.setMinimumWidth(80)
         lay.addWidget(sp, 1)
         for w_ in (self.s_name, self.s_trades, self.s_phone, self.m_name, self.m_plate, self.m_op, self.m_notes,
-                   self.p_name, self.p_phone):
+                   self.p_name, self.p_phone, self.s_notes, *self.s_hs.values()):
             w_.textEdited.connect(self._edit)
+        self.s_rep.editTextChanged.connect(self._edit)
+        self.s_off.toggled.connect(self._edit)
         self.p_role.editTextChanged.connect(self._edit)
         self.m_lph.valueChanged.connect(self._edit)
         self.m_type.editTextChanged.connect(self._edit)
         self.m_off.toggled.connect(self._edit); self.p_off.toggled.connect(self._edit)
         bb = ok_cancel(self); bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self._fill()
+        self._fill(self._find(select) if select else None)
+
+    def _find(self, sel):
+        kind, sub, name = sel
+        s_ = next((x for x in self.subs if ds_fold(x.get("name")) == ds_fold(sub)), None)
+        if s_ is None or kind == "sub":
+            return s_
+        lst = s_["machines" if kind == "machine" else "people"]
+        return next((x for x in lst if ds_fold(x.get("name")) == ds_fold(name)), s_)
 
     # ── δέντρο
     def _label(self, kind, x):
@@ -13323,6 +13358,11 @@ class SubsDialog(QDialog):
                 self.s_name.setText(x.get("name", "")); self.s_trades.setText(", ".join(x["trades"]))
                 self.s_phone.setText(x.get("phone", ""))
                 self.s_info.setText(f"🚜 {len(x['machines'])} μηχανήματα · 👷 {len(x['people'])} άτομα")
+                for k, e_ in self.s_hs.items():
+                    e_.setText(x.get(k, ""))
+                self.s_rep.clear(); self.s_rep.addItems([""] + [y["name"] for y in x["people"] if y.get("name")])
+                self.s_rep.setCurrentText(x.get("safety_rep", ""))
+                self.s_notes.setText(x.get("notes", "")); self.s_off.setChecked(bool(x.get("inactive")))
             elif kind == "machine":
                 self.stack.setCurrentIndex(2)
                 self.m_type.setCurrentText(x.get("type", ""))
@@ -13350,6 +13390,11 @@ class SubsDialog(QDialog):
             x["name"] = " ".join(self.s_name.text().split())
             x["trades"] = [" ".join(t_.split()) for t_ in self.s_trades.text().split(",") if t_.strip()]
             x["phone"] = self.s_phone.text().strip()
+            for k, e_ in self.s_hs.items():
+                x[k] = e_.text().strip()
+            x["safety_rep"] = self.s_rep.currentText().strip()
+            x["notes"] = self.s_notes.text().strip()
+            x["inactive"] = self.s_off.isChecked()
         elif kind == "machine":
             x.update(type=" ".join(self.m_type.currentText().split("  ·  ≈")[0].split()),
                      name=" ".join(self.m_name.text().split()), plate=self.m_plate.text().strip(),
@@ -18845,6 +18890,20 @@ class HsPanel(QWidget):
                 hs["items"].append({"id": new_id(), "kind": "sub", "name": s["name"], "contact": s.get("phone", ""),
                                     "docs": {}})
                 have.add(ds_fold(s["name"])); added = True
+        # 🏢 στοιχεία υπεργολάβου: το μητρώο είναι η πηγή (ό,τι υπήρχε μόνο στο H&S περνά πρώτα στο μητρώο)
+        hsub = {ds_fold(x["name"]): x for x in hs["items"] if x["kind"] == "sub"}
+        for s in self.win.project.get("subs", []):
+            x = hsub.get(ds_fold(s.get("name"))) if isinstance(s, dict) else None
+            if x is None:
+                continue
+            for k in ("hs_tech", "hs_tech_phone", "hs_tech_email", "safety_rep", "contact", "notes", "inactive"):
+                if k not in s and x.get(k):
+                    s[k] = x[k]; added = True
+                v_ = s.get(k, False if k == "inactive" else "")
+                if k == "contact" and not v_:
+                    v_ = s.get("phone", "")
+                if x.get(k, False if k == "inactive" else "") != v_:
+                    x[k] = v_; added = True
         # 🚜 / 👷 μηχανήματα και άτομα του μητρώου → φάκελος H&S κάτω από τον υπεργολάβο τους
         idx = {(x["kind"], ds_fold(x.get("sub")), ds_fold(x["name"])): x for x in hs["items"] if x["kind"] != "sub"}
         for s in self.win.project.get("subs", []):
@@ -19006,6 +19065,7 @@ class HsPanel(QWidget):
         if self.win._ro():
             return
         keep = (self.cur() or {}).get("id")
+        self._sync_subs()
         d = SubsDialog(self.win, self.win.project)          # και ο H&S Engineer (χωρίς δικαίωμα ημερολογίου)
         if d.exec():
             self.win.project["subs"] = d.result()
@@ -19060,6 +19120,17 @@ class HsPanel(QWidget):
     def edit(self):
         x = self.cur()
         if x is None or self.win._ro():
+            return
+        reg = {ds_fold(s.get("name")) for s in self.win.project.get("subs", []) if isinstance(s, dict)}
+        sub_ = x["name"] if x["kind"] == "sub" else x.get("sub", "")
+        if ds_fold(sub_) in reg:                 # 🏢 τα στοιχεία είναι στο μητρώο υπεργολάβων
+            d = SubsDialog(self.win, self.win.project, (x["kind"], sub_, x["name"]))
+            if d.exec():
+                self.win.project["subs"] = d.result()
+                self._sync_subs()
+                self.win._save()
+                self.win.refresh_crew()
+            self.refresh(x["id"])
             return
         old = x["name"]
         d = HsItemDialog(self, self.hs, x["kind"], x)
@@ -21409,6 +21480,10 @@ class MainWindow(QMainWindow):
     def subs_dialog(self):
         if self._ro():
             return
+        try:
+            self.tab_hs._sync_subs()          # ό,τι υπάρχει μόνο στο H&S περνά πρώτα στο μητρώο
+        except Exception:
+            pass
         d = SubsDialog(self, self.project)
         if d.exec():
             self.project["subs"] = d.result()
