@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.40.1"
+APP_VERSION = "1.40.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -13770,6 +13770,39 @@ class QcResultDialog(QDialog):
         return st
 
 
+def gantt_zoom_buttons(w, minus, plus, today=None):
+    """🔍 − / + (και 🎯) πάνω δεξιά στο Gantt – πάντα ορατά, όσο κι αν στενέψει το παράθυρο."""
+    bs = []
+    for txt, fn, tip in (("−", minus, "Σμίκρυνση (Ctrl + ροδέλα / Ctrl −)"), ("+", plus, "Μεγέθυνση (Ctrl + ροδέλα / Ctrl +)")) + \
+            ((("🎯", today, "Σήμερα"),) if today else ()):
+        b = QToolButton(w); b.setText(txt); b.setToolTip(tip); b.clicked.connect(fn)
+        b.setAutoRaise(False); b.setFixedSize(30, 26)
+        b.setStyleSheet(f"QToolButton{{background:{T['surface']};color:{T['text']};border:1px solid {T['border']};"
+                        "border-radius:6px;font-size:15px;font-weight:bold}"
+                        f"QToolButton:hover{{background:{T['primary']};color:white}}")
+        b.raise_()
+        bs.append(b)
+    return bs
+
+
+def zoom_keys(w, minus, plus):
+    """Ctrl + / Ctrl − (και Ctrl =) όταν το Gantt ή κάτι δίπλα του έχει το focus."""
+    from PyQt6.QtGui import QShortcut
+    host = w.parentWidget() or w
+    for ks, fn in (("Ctrl++", plus), ("Ctrl+=", plus), ("Ctrl+-", minus)):
+        sc = QShortcut(QKeySequence(ks), host, activated=fn)
+        sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+
+def place_zoom_buttons(w, bs, top=4):
+    x = w.width() - 6
+    for b in reversed(bs):
+        x -= b.width()
+        b.move(x, top)
+        b.raise_()
+        x -= 4
+
+
 class GanttPane(QWidget):
     """📊 Gantt δίπλα στον πίνακα εργασιών, γραμμή-γραμμή: πρόγραμμα (γκρι), πραγματικό (χρώμα κατάστασης),
     πρόβλεψη (διακεκομμένο), σήμερα (κόκκινη γραμμή). Σύρσιμο μπάρας = νέα έναρξη · άκρη = νέα διάρκεια."""
@@ -13791,6 +13824,17 @@ class GanttPane(QWidget):
         self.tree.itemCollapsed.connect(lambda *_: QTimer.singleShot(0, self.update))
         self.tree.itemSelectionChanged.connect(self.update)
         self.span = (dt.date.today(), dt.date.today())
+        self._zb = gantt_zoom_buttons(self, lambda: self.zoom_step(-1), lambda: self.zoom_step(1), self.go_today)
+        QTimer.singleShot(0, lambda: zoom_keys(self, lambda: self.zoom_step(-1), lambda: self.zoom_step(1)))
+
+    def zoom_step(self, k, at_x=None):
+        at_x = self.width() / 2 if at_x is None else at_x
+        d = self._date_at(at_x)
+        f = 1.25 if k > 0 else 1 / 1.25
+        self.dw = max(2, min(80, int(round(self.dw * f)) if self.dw * f >= 3 else self.dw + k))
+        cfg = load_config(); cfg["gantt_dw"] = self.dw; save_config(cfg)
+        self.relayout()
+        self.hs.setValue(int((d - self.span[0]).days * self.dw - at_x))
 
     # ── δεδομένα
     def _range(self):
@@ -13821,6 +13865,7 @@ class GanttPane(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.hs.setGeometry(0, self.height() - 14, self.width(), 14)
+        place_zoom_buttons(self, self._zb, 2)
         self.relayout()
 
     def _x(self, d):
@@ -14075,11 +14120,7 @@ class GanttPane(QWidget):
     def wheelEvent(self, e):
         dy = e.angleDelta().y()
         if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            d = self._date_at(e.position().x())
-            self.dw = max(4, min(60, self.dw + (2 if dy > 0 else -2)))
-            cfg = load_config(); cfg["gantt_dw"] = self.dw; save_config(cfg)
-            self.relayout()
-            self.hs.setValue(int((d - self.span[0]).days * self.dw - e.position().x()))
+            self.zoom_step(1 if dy > 0 else -1, e.position().x())
         elif e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             self.hs.setValue(self.hs.value() - dy)
         else:
@@ -14304,6 +14345,13 @@ class GanttView(QWidget):
         self.hbar.valueChanged.connect(self.update)
         self.setMouseTracking(True)
         self.setMinimumWidth(200)
+        try:
+            self.ppd = float(load_config().get("sched_ppd", 22.0))
+        except Exception:
+            pass
+        self._zb = gantt_zoom_buttons(self, lambda: self.zoom(self.ppd / 1.25), lambda: self.zoom(self.ppd * 1.25),
+                                      lambda: self.goto(dt.date.today()))
+        QTimer.singleShot(0, lambda: zoom_keys(self, lambda: self.zoom(self.ppd / 1.25), lambda: self.zoom(self.ppd * 1.25)))
 
     # ── γεωμετρία
     def set_range(self, d0, d1):
@@ -14320,6 +14368,7 @@ class GanttView(QWidget):
     def resizeEvent(self, e):
         h = self.hbar.sizeHint().height()
         self.hbar.setGeometry(0, self.height() - h, self.width(), h)
+        place_zoom_buttons(self, self._zb, 2)
         self._bars()
         super().resizeEvent(e)
 
@@ -14331,7 +14380,11 @@ class GanttView(QWidget):
 
     def zoom(self, ppd, keep=None):
         keep = keep or self.date_at(self.width() / 2)
-        self.ppd = max(1.5, min(60.0, ppd))
+        self.ppd = max(1.5, min(80.0, ppd))
+        try:
+            cfg = load_config(); cfg["sched_ppd"] = round(self.ppd, 2); save_config(cfg)
+        except Exception:
+            pass
         self._bars()
         self.hbar.setValue(int((keep - self.d0).days * self.ppd - self.width() / 2))
 
@@ -14591,7 +14644,9 @@ class MspViewer(QWidget):
         self.cb_zoom.addItems(["Ημέρες", "Εβδομάδες", "Μήνες", "Όλο το έργο"])
         self.cb_zoom.setToolTip("Κλίμακα (ή Ctrl + ροδέλα πάνω στο Gantt)")
         self.cb_zoom.currentIndexChanged.connect(self._zoom)
+        btn("🔍−", lambda: self.gantt.zoom(self.gantt.ppd / 1.25), "Σμίκρυνση (Ctrl −)")
         bar.addWidget(self.cb_zoom)
+        btn("🔍+", lambda: self.gantt.zoom(self.gantt.ppd * 1.25), "Μεγέθυνση (Ctrl +)")
         btn("🎯 Σήμερα", lambda: self.gantt.goto(dt.date.today()))
         self.ck_crit = QCheckBox("Κρίσιμη")
         self.ck_crit.setToolTip("Κόκκινες οι εργασίες της κρίσιμης διαδρομής")
