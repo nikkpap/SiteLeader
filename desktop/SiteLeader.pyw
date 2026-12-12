@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.26.0"
+APP_VERSION = "1.27.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2601,6 +2601,75 @@ def pick_server(cands, allow_ts=True, log=None):
     return u, st
 
 
+TS_API = "https://api.tailscale.com/api/v2"
+
+
+def ts_api(token, method, path, body=None, timeout=20):
+    """Tailscale API (κλειδί tskey-api-… από login.tailscale.com → Settings → Keys)."""
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(TS_API + path, data=data, method=method,
+                                 headers={"Authorization": f"Bearer {token.strip()}", "Content-Type": "application/json",
+                                          "User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as ex:
+        try:
+            msg = json.loads(ex.read().decode("utf-8")).get("message", "")
+        except Exception:
+            msg = ""
+        if ex.code in (401, 403):
+            raise RuntimeError("Το κλειδί API δεν δέχεται (λάθος ή έληξε) – φτιάξε νέο: login.tailscale.com → Settings → Keys"
+                               + (f"\n({msg})" if msg else ""))
+        raise RuntimeError(f"Tailscale API {ex.code}: {msg or ex.reason}")
+
+
+def ts_devices(token):
+    return ts_api(token, "GET", "/tailnet/-/devices").get("devices", [])
+
+
+def ts_authkey(token, hours=1, reusable=False):
+    """Κλειδί σύνδεσης συσκευής (προ-εγκεκριμένο, μίας χρήσης) – για να μπει server/PC στο Tailscale χωρίς browser."""
+    r = ts_api(token, "POST", "/tailnet/-/keys", {
+        "capabilities": {"devices": {"create": {"reusable": reusable, "ephemeral": False, "preauthorized": True}}},
+        "expirySeconds": int(hours * 3600), "description": "SiteLeader"})
+    return r.get("key", "")
+
+
+def ts_share_create(token, dev_id, multi=True):
+    """🔗 Link κοινής χρήσης του server: όποιος το ανοίξει (με δικό του λογαριασμό Tailscale) βλέπει ΜΟΝΟ τον server."""
+    r = ts_api(token, "POST", f"/device/{dev_id}/device-invites", [{"multiUse": bool(multi), "allowExitNode": False}])
+    inv = (r if isinstance(r, list) else r.get("invites", [r]))[0]
+    return inv
+
+
+def ts_share_list(token, dev_id):
+    r = ts_api(token, "GET", f"/device/{dev_id}/device-invites")
+    return r if isinstance(r, list) else r.get("invites", [])
+
+
+def ts_share_delete(token, inv_id):
+    ts_api(token, "DELETE", f"/device-invites/{inv_id}")
+
+
+def ts_pick_server(devs, server_urls=(), host=""):
+    """Ποια συσκευή του Tailscale είναι ο server: από τις IP 100.x που ξέρουμε, αλλιώς από το όνομα."""
+    ips = set()
+    for u in server_urls:
+        h = urllib.parse.urlparse(norm_url(u)).hostname or ""
+        if h:
+            ips.add(h)
+    for d in devs:
+        if ips & set(d.get("addresses") or []) or (d.get("name") or "").rstrip(".") in ips:
+            return d
+    host = (host or "").lower()
+    for d in devs:
+        if host and host in ((d.get("hostname") or "").lower(), (d.get("name") or "").split(".")[0].lower()):
+            return d
+    return None
+
+
 _TS_URLS = {"t": 0.0, "port": None, "urls": []}
 
 
@@ -3291,6 +3360,8 @@ class ServerAdmin:
 
     def run(self, j, who, ip, local=False):
         cid = (j.get("id") or "").strip()
+        if cid == "tsjoin":
+            return self._tsjoin(j, who, ip)
         shell_cmd = (j.get("cmd") or "").strip() if not cid else ""
         if cid:
             c_ = next((x for x in self.commands() if x["id"] == cid), None)
@@ -3324,6 +3395,31 @@ class ServerAdmin:
             job = AdminJob(title, cmd, True, timeout, who, cwd=self.srv.store.dir)
         except Exception as ex:
             return {"ok": False, "msg": f"Δεν ξεκίνησε: {ex}"}
+        self._keep(job)
+        return {"ok": True, "job": job.info()}
+
+    def _tsjoin(self, j, who, ip):
+        """🌍 Ο server μπαίνει στο Tailscale με auth key (χωρίς browser) – το κλειδί το φτιάχνει το PC μέσω API."""
+        import re
+        key = (j.get("authkey") or "").strip()
+        if not re.fullmatch(r"tskey-[A-Za-z0-9_-]+", key):
+            return {"ok": False, "msg": "Μη έγκυρο κλειδί Tailscale"}
+        self.audit(ip, "CMD", "tsjoin: tskey-…" + key[-4:])
+        host = re.sub(r"[^a-z0-9-]", "-", (j.get("hostname") or socket.gethostname()).lower())[:40]
+        if self.is_board():
+            cmd = f"/usr/local/bin/siteleader tailscale key {key}"
+        else:
+            ts = ts_cli()
+            if not ts:
+                return {"ok": False, "msg": "Το Tailscale δεν είναι εγκατεστημένο σε αυτόν τον server (tailscale.com/download)"}
+            cmd = f'"{ts}" up --authkey={key} --hostname={host} --reset' if os.name == "nt" else \
+                f"{ts} up --authkey={key} --hostname={host} --reset"
+        try:
+            job = AdminJob("🌍 Tailscale: σύνδεση server", cmd, True, 1800, who, cwd=self.srv.store.dir)
+            job.cmd = cmd.replace(key, "tskey-…" + key[-4:])         # το κλειδί δεν φαίνεται πουθενά
+        except Exception as ex:
+            return {"ok": False, "msg": f"Δεν ξεκίνησε: {ex}"}
+        _TS_URLS["t"] = 0
         self._keep(job)
         return {"ok": True, "job": job.info()}
 
@@ -8854,6 +8950,9 @@ class SettingsDialog(QDialog):
         self.ck_ts_off.setChecked(bool(cfg.get("ts_auto_off", True)))
         fc.addRow("", self.ck_ts)
         fc.addRow("", self.ck_ts_off)
+        b_ts = QPushButton("🌍 Tailscale: λογαριασμός · server στο Tailscale · links κοινής χρήσης…")
+        b_ts.clicked.connect(lambda: TailscaleDialog(self.parent()).exec())
+        fc.addRow("", b_ts)
         if not ts_cli():
             lb = QLabel("<a href='https://tailscale.com/download'>⬇ Εγκατάσταση Tailscale</a> (δεν βρέθηκε σε αυτόν τον υπολογιστή)")
             lb.setOpenExternalLinks(True)
@@ -8878,6 +8977,9 @@ class SettingsDialog(QDialog):
         self.ck_shell = QCheckBox("Να επιτρέπονται και ελεύθερες εντολές (τερματικό) από απόσταση")
         self.ck_shell.setChecked(cfg.get("host_admin_shell", True) is not False)
         fh.addRow("", self.ck_shell)
+        b_ts2 = QPushButton("🌍 Tailscale: λογαριασμός · αυτό το PC στο Tailscale · links κοινής χρήσης…")
+        b_ts2.clicked.connect(lambda: TailscaleDialog(self.parent()).exec())
+        fh.addRow("", b_ts2)
         fh.addRow(QLabel("<i>Απομακρυσμένος έλεγχος αυτού του PC: SiteLeader άλλου PC → «🖥 Έλεγχος server», "
                          "ή browser/κινητό → http://…:θύρα/admin</i>"))
         fh.addRow(QLabel("<i>Τα Windows θα ρωτήσουν για το τείχος προστασίας → «Να επιτρέπεται».</i>"))
@@ -13876,6 +13978,9 @@ class RemoteControlDialog(QDialog):
         top.addWidget(self.ed_key)
         self.ck_rem = QCheckBox("θυμήσου"); top.addWidget(self.ck_rem)
         self.b_con = QPushButton("🔌 Σύνδεση"); self.b_con.clicked.connect(self.connect_); top.addWidget(self.b_con)
+        b_tsd = QPushButton("🌍 Tailscale"); b_tsd.setToolTip("Λογαριασμός Tailscale · server στο Tailscale · links κοινής χρήσης")
+        b_tsd.clicked.connect(lambda: TailscaleDialog(win).exec())
+        top.addWidget(b_tsd)
         b_web = QPushButton("🌐 Browser"); b_web.setToolTip("Η ίδια κονσόλα στον browser (και από κινητό): …/admin")
         b_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._url() + "/admin")))
         top.addWidget(b_web)
@@ -14278,6 +14383,414 @@ def invite_text(link, apk, ts_share="", name=""):
     return "\n".join(t)
 
 
+class TailscaleDialog(QDialog):
+    """🌍 Tailscale με ένα κλειδί: σύνδεση λογαριασμού → server (και PC) στο Tailscale χωρίς browser → links κοινής χρήσης."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.cfg = win, win.cfg
+        self.setWindowTitle("🌍 Tailscale – σύνδεση & κοινή χρήση")
+        self.resize(900, 760)
+        self.devs, self.dev, self.workers = [], None, []
+        self.job, self.jtok, self.jbase, self.joff = None, None, "", 0
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel(
+            "<h2>🌍 Tailscale – μία φορά, μετά όλα αυτόματα</h2>"
+            "Βάζεις <b>μία φορά</b> ένα κλειδί του λογαριασμού σου Tailscale. Από εκεί και πέρα η εφαρμογή: "
+            "βάζει τον server (πλακέτα ή PC) στο Tailscale <b>χωρίς browser</b>, φτιάχνει <b>links πρόσβασης</b> για "
+            "συνεργάτες (βλέπουν <u>μόνο</u> τον server, τίποτα άλλο δικό σου) και τα βάζει μόνη της στις προσκλήσεις."))
+
+        # ── 1. λογαριασμός ──
+        g1 = self._sec(lay, "1️⃣ Λογαριασμός Tailscale")
+        r = QHBoxLayout()
+        self.ed_tok = QLineEdit(self.cfg.get("ts_api", ""))
+        self.ed_tok.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_tok.setPlaceholderText("κλειδί API: tskey-api-…")
+        r.addWidget(self.ed_tok, 1)
+        b = QPushButton("🔑 Φτιάξε κλειδί ↗")
+        b.setToolTip("login.tailscale.com → Settings → Keys → «Generate access token…» → Copy")
+        b.clicked.connect(self._key_help)
+        r.addWidget(b)
+        self.b_login = QPushButton("✔ Σύνδεση"); self.b_login.clicked.connect(self.login)
+        r.addWidget(self.b_login)
+        g1.addLayout(r)
+        self.lbl1 = WrapLabel("<i>Δεν έχει συνδεθεί.</i>")
+        g1.addWidget(self.lbl1)
+
+        # ── 2. server ──
+        g2 = self._sec(lay, "2️⃣ Server στο Tailscale")
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Server:"))
+        self.cb = QComboBox(); self.cb.setMinimumWidth(380)
+        self.cb.currentIndexChanged.connect(self._dev_changed)
+        r.addWidget(self.cb, 1)
+        self.b_srv = QPushButton("➕ Βάλε τον server στο Tailscale")
+        self.b_srv.setToolTip("Φτιάχνει κλειδί σύνδεσης μίας χρήσης και το στέλνει στον server (μέσω «🖥 Έλεγχος server»)")
+        self.b_srv.clicked.connect(self.join_server)
+        r.addWidget(self.b_srv)
+        g2.addLayout(r)
+        r = QHBoxLayout()
+        self.lbl_pc = QLabel()
+        r.addWidget(self.lbl_pc, 1)
+        self.b_pc = QPushButton("➕ Αυτό το PC στο Tailscale")
+        self.b_pc.clicked.connect(self.join_pc)
+        r.addWidget(self.b_pc)
+        g2.addLayout(r)
+        self.out = QPlainTextEdit(); self.out.setReadOnly(True); self.out.setMaximumHeight(130)
+        self.out.setStyleSheet("background:#05080c;color:#d7e1ea;font-family:Consolas,'DejaVu Sans Mono',monospace")
+        self.out.hide()
+        g2.addWidget(self.out)
+
+        # ── 3. κοινή χρήση ──
+        g3 = self._sec(lay, "3️⃣ Κοινή χρήση με συνεργάτες")
+        r = QHBoxLayout()
+        self.b_new = QPushButton("🔗 Νέο link πρόσβασης"); self.b_new.clicked.connect(self.new_share)
+        r.addWidget(self.b_new)
+        self.ck_multi = QCheckBox("για πολλά άτομα (ένα link για όλο το συνεργείο)")
+        self.ck_multi.setChecked(bool(self.cfg.get("ts_multi", True)))
+        r.addWidget(self.ck_multi)
+        r.addStretch(1)
+        g3.addLayout(r)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Δημιουργήθηκε", "Τύπος", "Κατάσταση", "Link"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setMinimumHeight(150)
+        g3.addWidget(self.tree, 1)
+        r = QHBoxLayout()
+        for t_, f_ in (("📋 Αντιγραφή link", self.copy_share), ("🗑 Ανάκληση", self.del_share),
+                       ("⟳ Ανανέωση", self.load_shares), ("📨 Στείλε πρόσκληση…", self.send_invite)):
+            b = QPushButton(t_); b.clicked.connect(f_); r.addWidget(b)
+        g3.addLayout(r)
+        g3.addWidget(WrapLabel("<i>Ο συνεργάτης: εγκαθιστά Tailscale (Play Store), κάνει λογαριασμό (π.χ. Google), ανοίγει το link "
+                               "→ «Accept». Μετά η εφαρμογή SiteLeader ανοίγει/κλείνει μόνη της το Tailscale όταν χρειάζεται.</i>"))
+
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.t_job = QTimer(self); self.t_job.setSingleShot(True); self.t_job.timeout.connect(self._poll_job)
+        self._refresh_pc()
+        self._enable(False)
+        if self.ed_tok.text().strip():
+            QTimer.singleShot(150, self.login)
+
+    # ── βοηθητικά ──
+    def _sec(self, lay, title):
+        fr = QFrame(); fr.setFrameShape(QFrame.Shape.StyledPanel)
+        v = QVBoxLayout(fr)
+        v.addWidget(QLabel(f"<h3 style='margin:0'>{title}</h3>"))
+        lay.addWidget(fr, 1 if title.startswith("3") else 0)
+        return v
+
+    def _bg(self, fn, cb):
+        w_ = run_bg(self, fn, cb)
+        self.workers = (self.workers + [w_])[-20:]
+
+    def _enable(self, on):
+        for w_ in (self.cb, self.b_srv, self.b_new, self.ck_multi, self.tree, self.b_pc):
+            w_.setEnabled(on)
+
+    def _tok(self):
+        return self.ed_tok.text().strip()
+
+    def _key_help(self):
+        QMessageBox.information(self, "🔑 Κλειδί Tailscale", (
+            "1. Ανοίγει η σελίδα του Tailscale (κάνε σύνδεση αν χρειάζεται)\n"
+            "2. Settings → Keys → «Generate access token…»\n"
+            "3. Διάρκεια: 90 ημέρες → Generate → Copy\n"
+            "4. Επικόλλησέ το εδώ και πάτα «✔ Σύνδεση».\n\n"
+            "Το κλειδί μένει μόνο σε αυτόν τον υπολογιστή. Όταν λήξει, φτιάχνεις νέο με τον ίδιο τρόπο."))
+        QDesktopServices.openUrl(QUrl("https://login.tailscale.com/admin/settings/keys"))
+
+    def _server_urls(self):
+        if self.cfg.get("sync_mode") == "host" and getattr(self.win, "host", None):
+            return tailscale_urls(self.win.host.port)
+        return [norm_url(self.cfg.get("server_url", ""))] + [norm_url(x) for x in self.cfg.get("server_alt", [])]
+
+    def _server_host(self):
+        if self.cfg.get("sync_mode") == "host":
+            return socket.gethostname()
+        return self.cfg.get("server_host", "") or "siteleader"
+
+    def _refresh_pc(self):
+        def fn():
+            return ts_cli(), ts_state()
+
+        def cb(r, e):
+            cli, st = r if r else (None, "")
+            if self.cfg.get("sync_mode") == "host":
+                self.lbl_pc.setText("Αυτό το PC είναι ο server.")
+                self.b_pc.hide()
+                return
+            if not cli:
+                self.lbl_pc.setText("🖥 Αυτό το PC: <b>Tailscale δεν είναι εγκατεστημένο</b>")
+                self.b_pc.setText("⬇ Εγκατάσταση Tailscale ↗")
+            elif st == "Running":
+                self.lbl_pc.setText("🖥 Αυτό το PC: 🟢 συνδεδεμένο στο Tailscale")
+                self.b_pc.setText("✔ Συνδεδεμένο"); self.b_pc.setEnabled(False)
+            else:
+                self.lbl_pc.setText(f"🖥 Αυτό το PC: 🟡 όχι συνδεδεμένο ({st or 'εκτός'})")
+                self.b_pc.setText("➕ Αυτό το PC στο Tailscale")
+        self._bg(fn, cb)
+
+    # ── 1 ──
+    def login(self):
+        tok = self._tok()
+        if not tok:
+            self._key_help(); return
+        self.b_login.setEnabled(False); self.lbl1.setText("… σύνδεση με Tailscale")
+
+        def cb(r, e):
+            self.b_login.setEnabled(True)
+            if e:
+                self.lbl1.setText(f"<span style='color:#c0392b'>✖ {_h(str(e))}</span>")
+                self._enable(False)
+                return
+            self.devs = r or []
+            if tok != self.cfg.get("ts_api"):
+                self.cfg["ts_api"] = tok
+                c_ = load_config(); c_["ts_api"] = tok; save_config(c_)
+            on = sum(1 for d in self.devs if d.get("connectedToControl", True))
+            self.lbl1.setText(f"✔ Συνδέθηκε · <b>{len(self.devs)}</b> συσκευές στο δίκτυό σου")
+            self._enable(True)
+            self._fill_devs()
+        self._bg(lambda: ts_devices(tok), cb)
+
+    def _fill_devs(self):
+        self.cb.blockSignals(True)
+        self.cb.clear()
+        for d in self.devs:
+            nm = (d.get("name") or d.get("hostname") or "?").split(".")[0]
+            ip4 = next((a for a in d.get("addresses") or [] if a.count(".") == 3), "")
+            self.cb.addItem(f"{nm}  ·  {ip4}  ·  {d.get('os', '')}", d)
+        self.cb.addItem("— ο server δεν είναι ακόμα στο Tailscale —", None)
+        pick = None
+        sid = self.cfg.get("ts_dev")
+        if sid:
+            pick = next((d for d in self.devs if d.get("id") == sid or d.get("nodeId") == sid), None)
+        pick = pick or ts_pick_server(self.devs, self._server_urls(), self._server_host())
+        self.cb.setCurrentIndex(self.devs.index(pick) if pick in self.devs else self.cb.count() - 1)
+        self.cb.blockSignals(False)
+        self._dev_changed()
+
+    def _dev_changed(self, *_):
+        self.dev = self.cb.currentData()
+        has = self.dev is not None
+        self.b_new.setEnabled(has); self.tree.setEnabled(has)
+        self.b_srv.setText("↻ Ξανασύνδεση server" if has else "➕ Βάλε τον server στο Tailscale")
+        if has:
+            did = self.dev.get("nodeId") or self.dev.get("id")
+            if did != self.cfg.get("ts_dev"):
+                self.cfg["ts_dev"] = did
+                c_ = load_config(); c_["ts_dev"] = did; save_config(c_)
+            self.load_shares()
+        else:
+            self.tree.clear()
+
+    # ── 2 ──
+    def _log(self, t):
+        self.out.show()
+        self.out.appendPlainText(strip_ansi(t).rstrip("\n"))
+
+    def join_pc(self):
+        if not ts_cli():
+            QDesktopServices.openUrl(QUrl("https://tailscale.com/download"))
+            QMessageBox.information(self, "Tailscale", "Εγκατέστησε το Tailscale και ξαναπάτα εδώ – η σύνδεση γίνεται μόνη της.")
+            return
+        tok = self._tok()
+        self.b_pc.setEnabled(False)
+        self._log("🌍 Σύνδεση αυτού του PC στο Tailscale…")
+
+        def fn():
+            k = ts_authkey(tok)
+            r = _ts_run(["up", f"--authkey={k}", "--reset"], 90)
+            return (r.returncode if r else -1), ((r.stdout or "") + (r.stderr or "")) if r else "tailscale δεν απάντησε"
+
+        def cb(r, e):
+            self.b_pc.setEnabled(True)
+            if e:
+                self._log(f"✖ {e}"); return
+            rc, txt = r
+            self._log(txt or ("✔ OK" if rc == 0 else f"✖ κωδικός {rc}"))
+            if rc != 0 and os.name == "nt":
+                self._log("ℹ Αν ζητά δικαιώματα: άνοιξε το Tailscale από το εικονίδιο δίπλα στο ρολόι → Log in.")
+            _TS_URLS["t"] = 0
+            self._refresh_pc()
+            QTimer.singleShot(2500, self.login)
+        self._bg(fn, cb)
+
+    def join_server(self):
+        tok = self._tok()
+        host_mode = self.cfg.get("sync_mode") == "host" and getattr(self.win, "host", None)
+        if host_mode:
+            return self._join_local_server(tok)
+        if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
+            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (Ρυθμίσεις → server).")
+            return
+        base = getattr(self.win, "_active_url", None) or norm_url(self.cfg["server_url"])
+        key = self.cfg.get("admin_keys", {}).get(base) or self.cfg.get("admin_keys", {}).get(norm_url(self.cfg["server_url"]))
+        if not key:
+            key, ok = QInputDialog.getText(self, "🖥 Κωδικός ελέγχου server",
+                                           "Για να σταλεί το κλειδί στον server χρειάζεται ο «κωδικός ελέγχου» του\n"
+                                           "(πλακέτα: siteleader set-admin ΚΩΔΙΚΟΣ):", QLineEdit.EchoMode.Password)
+            if not ok or not key:
+                return
+        self.b_srv.setEnabled(False)
+        self._log(f"🌍 Σύνδεση του server ({base}) στο Tailscale…")
+        hostname = self._server_host()
+
+        def fn():
+            r = _rc_call(base, "/api/admin/login", {"key": key})
+            if not r.get("ok"):
+                raise RuntimeError(r.get("msg") or "σύνδεση στον server απέτυχε")
+            t_ = r["token"]
+            k = ts_authkey(tok)
+            j = _rc_call(base, "/api/admin/run", {"id": "tsjoin", "authkey": k, "hostname": hostname}, t_)
+            if not j.get("ok"):
+                raise RuntimeError(j.get("msg") or "ο server δεν δέχτηκε")
+            return t_, j["job"]
+
+        def cb(r, e):
+            if e:
+                self.b_srv.setEnabled(True)
+                self._log(f"✖ {e}")
+                return
+            self.jtok, self.job, self.jbase, self.joff = r[0], r[1], base, 0
+            self._poll_job()
+        self._bg(fn, cb)
+
+    def _join_local_server(self, tok):
+        if not ts_cli():
+            QDesktopServices.openUrl(QUrl("https://tailscale.com/download"))
+            QMessageBox.information(self, "Tailscale", "Εγκατέστησε το Tailscale σε αυτό το PC και ξαναπάτα εδώ.")
+            return
+        self.b_srv.setEnabled(False)
+        self._log("🌍 Σύνδεση αυτού του PC (server) στο Tailscale…")
+        host = _re.sub(r"[^a-z0-9-]", "-", socket.gethostname().lower())[:40]
+
+        def fn():
+            k = ts_authkey(tok)
+            r = _ts_run(["up", f"--authkey={k}", f"--hostname={host}", "--reset"], 90)
+            return (r.returncode if r else -1), ((r.stdout or "") + (r.stderr or "")) if r else "tailscale δεν απάντησε"
+
+        def cb(r, e):
+            self.b_srv.setEnabled(True)
+            if e:
+                self._log(f"✖ {e}"); return
+            self._log(r[1] or ("✔ Ο server μπήκε στο Tailscale" if r[0] == 0 else f"✖ κωδικός {r[0]}"))
+            _TS_URLS["t"] = 0
+            QTimer.singleShot(2500, self.login)
+        self._bg(fn, cb)
+
+    def _poll_job(self):
+        if not self.job:
+            return
+        jid, off = self.job["id"], self.joff
+
+        def cb(r, e):
+            if not self.isVisible():
+                return
+            if e or not r or not r.get("ok"):
+                self.t_job.start(3000); return
+            if r.get("text"):
+                self._log(r["text"])
+            self.joff, self.job = r["off"], r["job"]
+            if self.job["done"]:
+                self.b_srv.setEnabled(True)
+                self._log("✔ Έτοιμο – ο server είναι στο Tailscale." if self.job["rc"] == 0 else f"✖ κωδικός {self.job['rc']}")
+                self.job = None
+                QTimer.singleShot(3000, self.login)
+            else:
+                self.t_job.start(1000)
+        self._bg(lambda: _rc_call(self.jbase, f"/api/admin/job?id={jid}&off={off}", None, self.jtok), cb)
+
+    # ── 3 ──
+    def load_shares(self):
+        if not self.dev:
+            return
+        tok, did = self._tok(), self.dev.get("nodeId") or self.dev.get("id")
+
+        def cb(r, e):
+            self.tree.clear()
+            if e:
+                it = QTreeWidgetItem(["", "", f"✖ {e}", ""]); self.tree.addTopLevelItem(it); return
+            for inv in sorted(r or [], key=lambda x: x.get("created", ""), reverse=True):
+                acc = inv.get("acceptedBy") or {}
+                st = ("✔ " + (acc.get("loginName") or "αποδεκτό")) if inv.get("accepted") else "⏳ δεν έχει ανοιχτεί"
+                it = QTreeWidgetItem([(inv.get("created") or "")[:16].replace("T", " "),
+                                      "πολλά άτομα" if inv.get("multiUse") else "1 άτομο", st, inv.get("inviteUrl", "")])
+                it.setData(0, Qt.ItemDataRole.UserRole, inv)
+                self.tree.addTopLevelItem(it)
+            for c in range(3):
+                self.tree.resizeColumnToContents(c)
+        self._bg(lambda: ts_share_list(tok, did), cb)
+
+    def new_share(self):
+        if not self.dev:
+            return
+        tok, did, multi = self._tok(), self.dev.get("nodeId") or self.dev.get("id"), self.ck_multi.isChecked()
+        self.cfg["ts_multi"] = multi
+        self.b_new.setEnabled(False)
+
+        def cb(r, e):
+            self.b_new.setEnabled(True)
+            if e:
+                QMessageBox.warning(self, "Tailscale", str(e)); return
+            link = (r or {}).get("inviteUrl", "")
+            if link:
+                QApplication.clipboard().setText(link)
+                c_ = load_config(); c_.update(ts_share=link, ts_multi=multi); save_config(c_)
+                self.cfg.update(ts_share=link, ts_multi=multi)
+                QMessageBox.information(self, "🔗 Link πρόσβασης", "Έτοιμο και αντιγράφηκε:\n\n" + link +
+                                        "\n\nΜπαίνει μόνο του στις προσκλήσεις (📱 Κινητά → 📨).")
+            self.load_shares()
+        self._bg(lambda: ts_share_create(tok, did, multi), cb)
+
+    def _sel(self):
+        it = self.tree.currentItem()
+        return it.data(0, Qt.ItemDataRole.UserRole) if it else None
+
+    def copy_share(self):
+        inv = self._sel()
+        if inv and inv.get("inviteUrl"):
+            QApplication.clipboard().setText(inv["inviteUrl"])
+
+    def del_share(self):
+        inv = self._sel()
+        if not inv or not ask(self, "Ανάκληση", "Να ακυρωθεί αυτό το link; (όσοι το έχουν ήδη αποδεχτεί, κρατούν την πρόσβαση –\n"
+                                               "για αφαίρεση: login.tailscale.com → Machines → server → Sharing)"):
+            return
+        tok = self._tok()
+
+        def cb(r, e):
+            if e:
+                QMessageBox.warning(self, "Tailscale", str(e))
+            if inv.get("inviteUrl") == self.cfg.get("ts_share"):
+                c_ = load_config(); c_["ts_share"] = ""; save_config(c_); self.cfg["ts_share"] = ""
+            self.load_shares()
+        self._bg(lambda: ts_share_delete(tok, inv["id"]), cb)
+
+    def send_invite(self):
+        self.accept()
+        QTimer.singleShot(100, self.win.phone_dialog)
+
+
+def _rc_call(base, path, body=None, token="", timeout=30):
+    """Κλήση στον απομακρυσμένο έλεγχο ενός server (/api/admin/…)."""
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(norm_url(base) + path, data=data, method="POST" if body is not None else "GET",
+                                 headers={"Content-Type": "application/json", "X-Admin-Token": token or "",
+                                          "User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as ex:
+        try:
+            return json.loads(ex.read().decode("utf-8"))
+        except Exception:
+            if ex.code == 404:
+                return {"ok": False, "msg": "Ο server έχει παλιά έκδοση – ενημέρωσέ τον"}
+            return {"ok": False, "msg": f"HTTP {ex.code}"}
+
+
 class PhoneDialog(QDialog):
     """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής + 📨 πρόσκληση (Viber / WhatsApp / email)."""
 
@@ -14331,8 +14844,9 @@ class PhoneDialog(QDialog):
         self.ed_ts.setPlaceholderText("προαιρετικό: link πρόσβασης Tailscale (https://login.tailscale.com/…)")
         self.ed_ts.textChanged.connect(self._upd)
         hb = QHBoxLayout(); hb.addWidget(self.ed_ts, 1)
-        b_where = QPushButton("❓ Πού το βρίσκω;")
-        b_where.clicked.connect(self._ts_help)
+        b_where = QPushButton("🌍 Tailscale…" if self.cfg.get("ts_api") else "🌍 Αυτόματα με Tailscale…")
+        b_where.setToolTip("Βάλε μία φορά το κλειδί του Tailscale σου → τα links πρόσβασης φτιάχνονται μόνα τους")
+        b_where.clicked.connect(self._ts_dialog)
         hb.addWidget(b_where)
         f_.addRow("🌍 Tailscale:", hb)
         bl.addLayout(f_)
@@ -14346,12 +14860,35 @@ class PhoneDialog(QDialog):
         bl.addLayout(hr)
         lay.addWidget(box)
         self._upd()
+        QTimer.singleShot(200, self._auto_share)
         b = QPushButton("Κλείσιμο")
         b.clicked.connect(self.accept)
         lay.addWidget(b)
 
     def _upd(self):
         self.txt.setPlainText(invite_text(self.link, self.apk, self.ed_ts.text().strip(), self.pname))
+
+    def _ts_dialog(self):
+        TailscaleDialog(self.parent()).exec()
+        self.ed_ts.setText(self.cfg.get("ts_share", "") or self.ed_ts.text())
+        self._auto_share()
+
+    def _auto_share(self):
+        """Με κλειδί Tailscale: αν δεν υπάρχει link πρόσβασης, το φτιάχνει μόνο του."""
+        tok, did = self.cfg.get("ts_api", ""), self.cfg.get("ts_dev", "")
+        if not tok or not did or self.ed_ts.text().strip():
+            return
+        self.ed_ts.setPlaceholderText("🌍 φτιάχνω link πρόσβασης Tailscale…")
+
+        def cb(r, e):
+            link = (r or {}).get("inviteUrl", "") if not e else ""
+            if link:
+                self.cfg["ts_share"] = link
+                c_ = load_config(); c_["ts_share"] = link; save_config(c_)
+                self.ed_ts.setText(link)
+            else:
+                self.ed_ts.setPlaceholderText(f"✖ Tailscale: {e}" if e else "προαιρετικό: link πρόσβασης Tailscale")
+        self._w_share = run_bg(self, lambda: ts_share_create(tok, did, self.cfg.get("ts_multi", True)), cb)
 
     def _save_ts(self):
         v = self.ed_ts.text().strip()
@@ -15942,6 +16479,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
         self._act(m, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control)
+        self._act(m, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec())
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)

@@ -58,6 +58,7 @@ wget -qO get.sh https://raw.githubusercontent.com/nikkpap/SiteLeader/main/get.sh
 | `siteleader qr` | QR για το κινητό |
 | `siteleader set-pin 1234` | PIN για κινητά / web (κενό = χωρίς) |
 | `siteleader set-admin ΚΩΔΙΚΟΣ` | κωδικός **απομακρυσμένου ελέγχου** (SiteLeader PC → 🖥 Server, ή `http://IP:8766/admin`) · κενό = κλειστό |
+| `siteleader tailscale key tskey-auth-…` | Tailscale με κλειδί (χωρίς browser) – το κάνει μόνο του το PC: 🌍 Tailscale → «Βάλε τον server στο Tailscale» |
 | `siteleader admin-shell on/off` | ελεύθερες εντολές (τερματικό) στον απομακρυσμένο έλεγχο |
 | `siteleader backup` | αντίγραφο δεδομένων + φωτογραφιών |
 | `siteleader update` | ενημέρωση τώρα από το GitHub (αυτόματα κάθε 6 ώρες) |

@@ -157,6 +157,11 @@ case "${1:-status}" in
     case "${2:-}" in
       on)  cp -f /usr/local/share/siteleader/tailscale.sh "$UH/tailscale.sh" 2>/dev/null || { echo "✖ tailscale.sh template is missing"; exit 1; }
            sudo chown "$(stat -c %U "$UH")": "$UH/tailscale.sh"; echo "✔ Tailscale ON ($UH/tailscale.sh exists)"; sudo bash "$UH/tailscale.sh" ;;
+      key) K="${3:-}"; echo "$K" | grep -qE '^tskey-[A-Za-z0-9_-]+$' || { echo "✖ usage: siteleader tailscale key tskey-auth-…"; exit 1; }
+           [ -f "$UH/tailscale.sh" ] || cp -f /usr/local/share/siteleader/tailscale.sh "$UH/tailscale.sh" 2>/dev/null || { echo "✖ tailscale.sh template is missing"; exit 1; }
+           sed -i -E "s|^AUTHKEY=\"[^\"]*\"|AUTHKEY=\"$K\"|" "$UH/tailscale.sh"
+           sudo chown "$(stat -c %U "$UH")": "$UH/tailscale.sh"; echo "✔ Tailscale ON with auth key (no browser needed)"
+           sudo SITELEADER_TS_AUTHKEY="$K" bash "$UH/tailscale.sh" ;;
       off) [ -f "$UH/tailscale.sh" ] && mv -f "$UH/tailscale.sh" "$UH/tailscale.sh.off"
            sudo tailscale down 2>/dev/null; sudo systemctl disable --now tailscaled 2>/dev/null
            echo "✔ Tailscale OFF — local only (file renamed to tailscale.sh.off)" ;;
@@ -187,6 +192,7 @@ siteleader set-pin 1234        PIN for phones / web page (empty = none)
 siteleader set-admin KEY       remote control password (SiteLeader PC → 🖥 Server, or http://IP:8766/admin · empty = off)
 siteleader admin-shell on|off  allow free commands (terminal) in the remote control
 siteleader tailscale [on|off]  Tailscale (login / ON / OFF)
+siteleader tailscale key KEY   Tailscale ON + login with an auth key (no browser · done by SiteLeader PC → 🌍 Tailscale)
 siteleader uninstall
 EOF
   ;;
