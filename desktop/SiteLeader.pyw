@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.35.1"
+APP_VERSION = "1.35.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -15534,6 +15534,7 @@ class TailscaleDialog(QDialog):
         QMessageBox.information(self, "🔑 Κλειδί Tailscale", (
             "1. Ανοίγει η σελίδα του Tailscale (κάνε σύνδεση αν χρειάζεται)\n"
             "2. Settings → Keys → «Generate access token…»\n"
+            "   (ΠΡΟΣΟΧΗ: «Access token» → αρχίζει από tskey-api-…  –  όχι «Auth key» tskey-auth-…)\n"
             "3. Διάρκεια: 90 ημέρες → Generate → Copy\n"
             "4. Επικόλλησέ το εδώ και πάτα «✔ Σύνδεση».\n\n"
             "Το κλειδί μένει μόνο σε αυτόν τον υπολογιστή. Όταν λήξει, φτιάχνεις νέο με τον ίδιο τρόπο."))
@@ -15575,6 +15576,20 @@ class TailscaleDialog(QDialog):
         tok = self._tok()
         if not tok:
             self._key_help(); return
+        if tok.startswith("tskey-auth-"):
+            # κλειδί ΣΥΣΚΕΥΗΣ (όχι API): συνδέει server/PC στο Tailscale, αλλά δεν φτιάχνει links κοινής χρήσης
+            self.lbl1.setText("ℹ Αυτό είναι κλειδί <b>συσκευής</b> (tskey-<b>auth</b>-…): με αυτό μπαίνει ο server / το PC στο "
+                              "Tailscale χωρίς browser (κουμπιά από κάτω). Για <b>λίστα συσκευών και links κοινής χρήσης</b> "
+                              "χρειάζεται κλειδί <b>API</b> (tskey-<b>api</b>-…): «🔑 Φτιάξε κλειδί» → <i>Generate access token</i>.")
+            self.devs = []
+            self.cb.clear(); self.cb.addItem("— κλειδί συσκευής: χωρίς λίστα —", None)
+            for w_ in (self.b_srv, self.b_pc):
+                w_.setEnabled(True)
+            self.b_srv.setText("➕ Βάλε τον server στο Tailscale")
+            if tok != self.cfg.get("ts_api"):
+                self.cfg["ts_api"] = tok
+                c_ = load_config(); c_["ts_api"] = tok; save_config(c_)
+            return
         self.b_login.setEnabled(False); self.lbl1.setText("… σύνδεση με Tailscale")
 
         def cb(r, e):
@@ -15639,7 +15654,7 @@ class TailscaleDialog(QDialog):
         self._log("🌍 Σύνδεση αυτού του PC στο Tailscale…")
 
         def fn():
-            k = ts_authkey(tok)
+            k = tok if tok.startswith("tskey-auth-") else ts_authkey(tok)
             r = _ts_run(["up", f"--authkey={k}", "--reset"], 90)
             return (r.returncode if r else -1), ((r.stdout or "") + (r.stderr or "")) if r else "tailscale δεν απάντησε"
 
@@ -15681,7 +15696,7 @@ class TailscaleDialog(QDialog):
             if not r.get("ok"):
                 raise RuntimeError(r.get("msg") or "σύνδεση στον server απέτυχε")
             t_ = r["token"]
-            k = ts_authkey(tok)
+            k = tok if tok.startswith("tskey-auth-") else ts_authkey(tok)
             j = _rc_call(base, "/api/admin/run", {"id": "tsjoin", "authkey": k, "hostname": hostname}, t_)
             if not j.get("ok"):
                 raise RuntimeError(j.get("msg") or "ο server δεν δέχτηκε")
@@ -15706,7 +15721,7 @@ class TailscaleDialog(QDialog):
         host = _re.sub(r"[^a-z0-9-]", "-", socket.gethostname().lower())[:40]
 
         def fn():
-            k = ts_authkey(tok)
+            k = tok if tok.startswith("tskey-auth-") else ts_authkey(tok)
             r = _ts_run(["up", f"--authkey={k}", f"--hostname={host}", "--reset"], 90)
             return (r.returncode if r else -1), ((r.stdout or "") + (r.stderr or "")) if r else "tailscale δεν απάντησε"
 
