@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.37.1"
+APP_VERSION = "1.37.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -9947,14 +9947,18 @@ class SettingsDialog(QDialog):
         v0 = QVBoxLayout(g0)
         from PyQt6.QtWidgets import QRadioButton, QButtonGroup
         self.r_off = QRadioButton("📴 Χωρίς server – μόνο αυτός ο υπολογιστής")
-        self.r_cli = QRadioButton("🍓 Server σε πλακέτα / Linux (Raspberry Pi · Luckfox · Linux PC) ή σε άλλο PC "
-                                  "→ αυτός ο υπολογιστής = διαχείριση & καταγραφή  (προτείνεται)")
-        self.r_host = QRadioButton("🖥 Server σε ΑΥΤΟ το Windows PC → μένει στο tray, πρέπει να είναι πάντα ανοιχτό "
-                                   "(τα κινητά συνδέονται μόνο όσο είναι ανοιχτό)")
+        self.r_cli = QRadioButton("🍓 Server σε πλακέτα / Linux (Raspberry Pi · Luckfox · Linux PC) – προτείνεται")
+        self.r_cli.setToolTip("Αυτός ο υπολογιστής γίνεται διαχείριση & καταγραφή.\nΗ πλακέτα μένει πάντα ανοιχτή.")
+        self.r_host = QRadioButton("🖥 Server σε αυτό το Windows PC (tray – πρέπει να μένει ανοιχτό)")
+        self.r_host.setToolTip("Τα κινητά συνδέονται μόνο όσο αυτό το PC είναι ανοιχτό.")
         grp = QButtonGroup(self)
         for r in (self.r_off, self.r_cli, self.r_host):
             grp.addButton(r)
             v0.addWidget(r)
+            if r is self.r_cli:
+                h_c = WrapLabel("<small style='color:gray'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;→ αυτός ο υπολογιστής = "
+                                "διαχείριση &amp; καταγραφή · η πλακέτα μένει πάντα ανοιχτή</small>")
+                v0.addWidget(h_c)
         mode = cfg.get("sync_mode", "off")
         {"off": self.r_off, "client": self.r_cli, "host": self.r_host}.get(mode, self.r_off).setChecked(True)
         self.box_cli = QWidget()
@@ -10023,7 +10027,7 @@ class SettingsDialog(QDialog):
             r.toggled.connect(self._vis)
         lay.addWidget(g0)
         # ── φάκελος
-        g = QGroupBox("📁 Φάκελος δεδομένων (και κοινόχρηστος: OneDrive / δίκτυο)")
+        g = QGroupBox("📁 Φάκελος δεδομένων")
         f = QFormLayout(g)
         self.ed_dir = QLineEdit(cfg["data_dir"])
         b = QPushButton("…"); b.setFixedWidth(32); b.clicked.connect(self._browse)
@@ -11186,8 +11190,16 @@ class UiState(QObject):
         try:
             o.restoreGeometry(self._ba(g))
             scr = o.screen().availableGeometry() if o.screen() else None
-            if scr is not None and not scr.intersects(o.frameGeometry()):
-                o.move(scr.center() - o.rect().center())
+            if scr is not None:                       # ποτέ μεγαλύτερο από την οθόνη / έξω από αυτή
+                fw, fh_ = o.frameGeometry().width() - o.width(), o.frameGeometry().height() - o.height()
+                w_, h_ = min(o.width(), scr.width() - fw - 8), min(o.height(), scr.height() - fh_ - 8)
+                if (w_, h_) != (o.width(), o.height()):
+                    o.resize(max(w_, 200), max(h_, 150))
+                fg = o.frameGeometry()
+                x = min(max(fg.x(), scr.left()), scr.right() - fg.width() + 1)
+                y = min(max(fg.y(), scr.top()), scr.bottom() - fg.height() + 1)
+                if (x, y) != (fg.x(), fg.y()):
+                    o.move(x, y)
         except Exception:
             pass
 
@@ -11278,10 +11290,19 @@ class UiFix(QObject):
             d.move(max(scr.x(), x), max(scr.y(), y))
 
 
+_HFW = []
+
+
 def WrapLabel(html=""):
     lb = QLabel(html)
     lb.setWordWrap(True)
     lb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    try:                                         # ύψος = ακριβώς όσο χρειάζεται (χωρίς κενά / κομμένο κείμενο)
+        if not _HFW:
+            _HFW.append(_HfwFix(QApplication.instance()))
+        lb.installEventFilter(_HFW[0])
+    except Exception:
+        pass
     return lb
 
 
@@ -15550,6 +15571,17 @@ def invite_text(link, apk, ts_share="", name=""):
     return "\n".join(t)
 
 
+class _HfwFix(QObject):
+    """Ετικέτα με αναδίπλωση: ύψος = ακριβώς όσο χρειάζεται για το τρέχον πλάτος (σωστό μέσα σε κύλιση)."""
+
+    def eventFilter(self, o, e):
+        if e.type() == e.Type.Resize and isinstance(o, QLabel):
+            h = o.heightForWidth(o.width())
+            if h > 0 and o.height() != h:
+                o.setFixedHeight(h)
+        return False
+
+
 class _LogSig(QObject):
     sig = pyqtSignal(str)
 
@@ -15561,15 +15593,22 @@ class TailscaleDialog(QDialog):
         super().__init__(win)
         self.win, self.cfg = win, win.cfg
         self.setWindowTitle("🌍 Tailscale – σύνδεση & κοινή χρήση")
-        self.resize(900, 760)
+        self.setSizeGripEnabled(True)
         self.devs, self.dev, self.workers = [], None, []
         self.job, self.jtok, self.jbase, self.joff = None, None, "", 0
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setFrameShape(QFrame.Shape.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget(); sc.setWidget(body)
+        outer.addWidget(sc, 1)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(10)
         lay.addWidget(WrapLabel(
-            "<h2>🌍 Tailscale – μία φορά, μετά όλα αυτόματα</h2>"
-            "Βάζεις <b>μία φορά</b> ένα κλειδί του λογαριασμού σου Tailscale. Από εκεί και πέρα η εφαρμογή: "
-            "βάζει τον server (πλακέτα ή PC) στο Tailscale <b>χωρίς browser</b>, φτιάχνει <b>links πρόσβασης</b> για "
-            "συνεργάτες (βλέπουν <u>μόνο</u> τον server, τίποτα άλλο δικό σου) και τα βάζει μόνη της στις προσκλήσεις."))
+            "<h3 style='margin:0'>🌍 Tailscale – πρόσβαση στον server από παντού</h3>"
+            "Στο ίδιο δίκτυο με τον server <b>δεν χρειάζεται</b>. Για εκτός δικτύου πάτα το πράσινο κουμπί "
+            "<b>μία φορά</b> – μετά η εφαρμογή ανοίγει/κλείνει μόνη της το Tailscale όταν χρειάζεται."))
 
         # ── 1. λογαριασμός ──
         self._ls = _LogSig(self)
@@ -15580,7 +15619,8 @@ class TailscaleDialog(QDialog):
         self.b_auto = QPushButton("⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε τον server (πλακέτα / Linux) στο Tailscale" if mode_ == "client"
                                   else "⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε αυτό το PC (server) στο Tailscale" if mode_ == "host"
                                   else "⚡ ΟΛΑ ΑΥΤΟΜΑΤΑ – βάλε αυτό το PC στο Tailscale")
-        self.b_auto.setMinimumHeight(46)
+        self.b_auto.setMinimumHeight(44)
+        self.b_auto.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.b_auto.setStyleSheet("font-size:15px;font-weight:bold;background:#1e8449;color:white;border-radius:8px")
         self.b_auto.setToolTip("Εγκαθιστά το Tailscale αν λείπει και συνδέει PC + server.\n"
                                "Με κλειδί: χωρίς browser · χωρίς κλειδί: ανοίγει μόνος του ο browser για σύνδεση.")
@@ -15608,16 +15648,17 @@ class TailscaleDialog(QDialog):
         g2 = self._sec(lay, "2️⃣ Server στο Tailscale")
         r = QHBoxLayout()
         r.addWidget(QLabel("Server:"))
-        self.cb = QComboBox(); self.cb.setMinimumWidth(380)
+        self.cb = QComboBox(); self.cb.setMinimumWidth(160)
+        self.cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cb.currentIndexChanged.connect(self._dev_changed)
         r.addWidget(self.cb, 1)
         self.b_srv = QPushButton("➕ Βάλε τον server στο Tailscale")
-        self.b_srv.setToolTip("Φτιάχνει κλειδί σύνδεσης μίας χρήσης και το στέλνει στον server (μέσω «🖥 Έλεγχος server»)")
+        self.b_srv.setToolTip("Βάζει τον server στο Tailscale (μέσω «🖥 Έλεγχος server»)")
         self.b_srv.clicked.connect(self.join_server)
         r.addWidget(self.b_srv)
         g2.addLayout(r)
         r = QHBoxLayout()
-        self.lbl_pc = QLabel()
+        self.lbl_pc = WrapLabel("")
         r.addWidget(self.lbl_pc, 1)
         self.b_pc = QPushButton("➕ Αυτό το PC στο Tailscale")
         if self.cfg.get("sync_mode") == "client":
@@ -15645,18 +15686,35 @@ class TailscaleDialog(QDialog):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Δημιουργήθηκε", "Τύπος", "Κατάσταση", "Link"])
         self.tree.setRootIsDecorated(False)
-        self.tree.setMinimumHeight(150)
-        g3.addWidget(self.tree, 1)
-        r = QHBoxLayout()
+        self.tree.setMinimumHeight(110)
+        self.tree.setMaximumHeight(220)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        hh = self.tree.header()
+        for c_ in range(3):
+            hh.setSectionResizeMode(c_, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setStretchLastSection(True)
+        g3.addWidget(self.tree)
+        r = QGridLayout(); r.setHorizontalSpacing(8); r.setVerticalSpacing(6)
+        self._share_btns = []
         for t_, f_ in (("📋 Αντιγραφή link", self.copy_share), ("🗑 Ανάκληση", self.del_share),
                        ("⟳ Ανανέωση", self.load_shares), ("📨 Στείλε πρόσκληση…", self.send_invite)):
-            b = QPushButton(t_); b.clicked.connect(f_); r.addWidget(b)
+            b = QPushButton(t_); b.clicked.connect(f_); self._share_btns.append(b)
+        self._share_grid = r
+        self._grid_cols = 0
+        self._place_share_btns(4)
         g3.addLayout(r)
         g3.addWidget(WrapLabel("<i>Ο συνεργάτης: εγκαθιστά Tailscale (Play Store), κάνει λογαριασμό (π.χ. Google), ανοίγει το link "
                                "→ «Accept». Μετά η εφαρμογή SiteLeader ανοίγει/κλείνει μόνη της το Tailscale όταν χρειάζεται.</i>"))
 
+        self._hfw = _HfwFix(self)                    # χωρίς κενά/κομμένα: οι ετικέτες παίρνουν ακριβώς όσο ύψος χρειάζονται
+        for lb_ in body.findChildren(QLabel):
+            if lb_.wordWrap():
+                lb_.installEventFilter(self._hfw)
+        lay.addStretch(1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        outer.addWidget(bb)                       # το «Κλείσιμο» πάντα ορατό (έξω από την κύλιση)
+        ag = (QApplication.primaryScreen() or self.screen()).availableGeometry()
+        self.resize(min(940, int(ag.width() * 0.9)), min(820, int(ag.height() * 0.88)))
         self.t_job = QTimer(self); self.t_job.setSingleShot(True); self.t_job.timeout.connect(self._poll_job)
         self._refresh_pc()
         self._enable(False)
@@ -15664,11 +15722,25 @@ class TailscaleDialog(QDialog):
             QTimer.singleShot(150, self.login)
 
     # ── βοηθητικά ──
+    def _place_share_btns(self, cols):
+        if cols == self._grid_cols:
+            return
+        self._grid_cols = cols
+        for b in self._share_btns:
+            self._share_grid.removeWidget(b)
+        for i, b in enumerate(self._share_btns):
+            self._share_grid.addWidget(b, i // cols, i % cols)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "_share_btns"):                # 📱 στενό παράθυρο → κουμπιά σε 2 σειρές
+            self._place_share_btns(4 if self.width() >= 760 else 2)
+
     def _sec(self, lay, title):
         fr = QFrame(); fr.setFrameShape(QFrame.Shape.StyledPanel)
         v = QVBoxLayout(fr)
-        v.addWidget(QLabel(f"<h3 style='margin:0'>{title}</h3>"))
-        lay.addWidget(fr, 1 if title.startswith("3") else 0)
+        v.addWidget(QLabel(f"<b style='font-size:14px'>{title}</b>"))
+        lay.addWidget(fr)
         return v
 
     def _bg(self, fn, cb):
@@ -15715,14 +15787,17 @@ class TailscaleDialog(QDialog):
                 self.b_pc.hide()
                 return
             if not cli:
-                self.lbl_pc.setText("🖥 Αυτό το PC: <b>Tailscale δεν είναι εγκατεστημένο</b>")
-                self.b_pc.setText("⬇ Εγκατάσταση Tailscale ↗")
+                self.lbl_pc.setText("🖥 Αυτό το PC: δεν έχει Tailscale" + (" – <i>δεν χρειάζεται στο ίδιο δίκτυο</i>"
+                                                                         if self.cfg.get("sync_mode") == "client" else ""))
+                self.b_pc.setText("⬇ Εγκατάσταση & σύνδεση")
             elif st == "Running":
                 self.lbl_pc.setText("🖥 Αυτό το PC: 🟢 συνδεδεμένο στο Tailscale")
                 self.b_pc.setText("✔ Συνδεδεμένο"); self.b_pc.setEnabled(False)
             else:
-                self.lbl_pc.setText(f"🖥 Αυτό το PC: 🟡 όχι συνδεδεμένο ({st or 'εκτός'})")
-                self.b_pc.setText("➕ Αυτό το PC στο Tailscale")
+                self.lbl_pc.setText("🖥 Αυτό το PC: ⚪ εκτός Tailscale" + (
+                    " – <i>δεν χρειάζεται στο ίδιο δίκτυο· εκτός δικτύου συνδέεται μόνο του</i>"
+                    if self.cfg.get("sync_mode") == "client" else ""))
+                self.b_pc.setText("➕ Σύνδεση PC")
         self._bg(fn, cb)
 
     # ── 1 ──
@@ -16186,7 +16261,13 @@ class UsersDialog(QDialog):
 
         self.tbl = QTableWidget(0, len(self.COLS))
         self.tbl.setHorizontalHeaderLabels(self.COLS)
-        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hh_ = self.tbl.horizontalHeader()
+        for c_ in range(len(self.COLS)):
+            hh_.setSectionResizeMode(c_, QHeaderView.ResizeMode.Interactive)
+        for c_, w_ in ((1, 170), (2, 150), (3, 130), (5, 70)):
+            self.tbl.setColumnWidth(c_, w_)
+        hh_.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hh_.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)        # Όνομα + Email μοιράζονται το πλάτος
         self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl.verticalHeader().setVisible(False)
         lay.addWidget(self.tbl, 1)
