@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.33.0"
+APP_VERSION = "1.34.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -15547,6 +15547,61 @@ def _rc_call(base, path, body=None, token="", timeout=30):
             return {"ok": False, "msg": f"HTTP {ex.code}"}
 
 
+class LoginDialog(QDialog):
+    """🔑 Ποιος είσαι; Διαλέγεις όνομα + PIN → η εφαρμογή δείχνει τα μενού του ρόλου σου."""
+
+    def __init__(self, win, users, preselect=None, startup=True):
+        super().__init__(win)
+        self.win, self.users = win, users
+        self.setWindowTitle(f"🔑 {APP_NAME} – Είσοδος")
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel(f"<h2>🔑 Ποιος είσαι;</h2>Διάλεξε το όνομά σου και γράψε το <b>PIN</b> σου. "
+                                "Η εφαρμογή δείχνει μόνο ό,τι επιτρέπει ο ρόλος σου."))
+        f = QFormLayout()
+        self.cb = QComboBox()
+        for u in users:
+            self.cb.addItem(f"{u.get('name')}   ·   {role_label(u.get('role'))}", u.get("id"))
+        if preselect:
+            self.cb.setCurrentIndex(max(0, self.cb.findData(preselect)))
+        f.addRow("Όνομα:", self.cb)
+        self.ed = QLineEdit(); self.ed.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed.setPlaceholderText("PIN (π.χ. 6 ψηφία)")
+        self.ed.returnPressed.connect(self.try_login)
+        f.addRow("PIN:", self.ed)
+        lay.addLayout(f)
+        self.ck = QCheckBox("Να με θυμάται σε αυτό το PC (χωρίς PIN την επόμενη φορά)")
+        self.ck.setChecked(bool(win.cfg.get("login_remember")))
+        lay.addWidget(self.ck)
+        self.msg = QLabel(); self.msg.setStyleSheet("color:#c0392b"); self.msg.setWordWrap(True)
+        lay.addWidget(self.msg)
+        lay.addWidget(WrapLabel("<small>Ξέχασες το PIN; Ο Admin / Site Manager το βλέπει στο «🖥 Server → 👥 Χρήστες & ρόλοι».</small>"))
+        bb = QDialogButtonBox()
+        b_ok = bb.addButton("✔ Είσοδος", QDialogButtonBox.ButtonRole.AcceptRole)
+        b_ok.clicked.connect(self.try_login)
+        b_view = bb.addButton("👁 Μόνο προβολή" if startup else "Άκυρο", QDialogButtonBox.ButtonRole.RejectRole)
+        b_view.clicked.connect(self.reject)
+        lay.addWidget(bb)
+        self.user = None
+        self.pin = ""
+        QTimer.singleShot(0, self.ed.setFocus)
+
+    def try_login(self):
+        uid = self.cb.currentData()
+        u = next((x for x in self.users if x.get("id") == uid), None)
+        pin = self.ed.text().strip()
+        if not u or not pin:
+            self.msg.setText("Γράψε το PIN σου.")
+            return
+        ok, why = self.win.check_pin(u, pin)
+        if not ok:
+            self.msg.setText(why or "✖ Λάθος PIN")
+            self.ed.selectAll()
+            return
+        self.user, self.pin = u, pin
+        self.accept()
+
+
 class UsersDialog(QDialog):
     """👥 Χρήστες & ρόλοι: ποιος κάνει τι · PIN ανά άτομο · πρόσκληση με ένα κλικ."""
     COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός"]
@@ -15597,12 +15652,12 @@ class UsersDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        if not self.users and win.cfg.get("sync_mode") == "client":
+        if not self.users:
             # πρώτος χρήστης: εσύ, ως Admin – το PIN μπαίνει μόνο του στις ρυθμίσεις σου
             self.users.append({"id": new_id(), "name": win.cfg.get("user") or getpass.getuser(), "role": "admin",
                                "pin": new_pin(win.store.data), "active": True, "_me": True})
-            self.note.setText("ℹ Πρώτος χρήστης είσαι <b>εσύ (Admin)</b>. Με την αποθήκευση το PIN σου μπαίνει μόνο του "
-                              "στις ρυθμίσεις σύνδεσης αυτού του PC.")
+            self.note.setText(f"ℹ Πρώτος χρήστης είσαι <b>εσύ (Admin)</b> με PIN <b>{self.users[0]['pin']}</b> – κράτα το! "
+                              "Με την αποθήκευση μπαίνεις αυτόματα ως Admin σε αυτό το PC.")
         self._fill()
 
     def _roles_for(self, cur):
@@ -15690,9 +15745,8 @@ class UsersDialog(QDialog):
             return "Κάθε χρήστης θέλει όνομα."
         if len(set(n.lower() for n in names)) != len(names):
             return "Δύο χρήστες έχουν το ίδιο όνομα."
-        if self.users and not any(u["role"] == "admin" and u.get("active", True) for u in self.users) \
-                and self.win.cfg.get("sync_mode") == "client":
-            return "Χρειάζεται τουλάχιστον ένας ενεργός Admin."
+        if self.users and not any(u["role"] == "admin" and u.get("active", True) for u in self.users):
+            return "Χρειάζεται τουλάχιστον ένας ενεργός Admin (αλλιώς δεν θα μπορεί κανείς να διαχειριστεί τους χρήστες)."
         return ""
 
     def save(self):
@@ -15705,9 +15759,8 @@ class UsersDialog(QDialog):
         sc = self.win.store.data.setdefault("site_cfg", {})
         sc["shared_role"] = self.cb_shared.currentData()
         self.win.store.data.pop("shared_role", None)
-        if mine and self.win.cfg.get("sync_mode") == "client":
-            self.win.cfg["server_pin"] = mine["pin"]
-            c_ = load_config(); c_["server_pin"] = mine["pin"]; save_config(c_)
+        if mine:
+            self.win._set_login(mine, str(mine["pin"]), True)
         self.win._save()
         self.win.refresh_role()
         self.win.sync_soon()
@@ -17920,6 +17973,9 @@ class MainWindow(QMainWindow):
         self._build_add_menu()
         self._fill_library()
         self._apply_ro()
+        self.login_user = None
+        self.do_login(startup=True)          # 🔑 με χρήστες: όνομα + PIN → σωστά μενού
+        self.apply_role_ui()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(20000)
@@ -17941,15 +17997,25 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(500, self.new_project)
 
     # ── UI
-    def _act(self, menu_or_tb, txt, fn, edit=False):
+    def _cap_of(self, fn, cap):
+        """Ποιο δικαίωμα θέλει μια ενέργεια (για να κρύβεται από όσους δεν το έχουν)."""
+        if cap:
+            return cap
+        f = getattr(fn, "__func__", fn)
+        return getattr(f, "_cap", None)
+
+    def _act(self, menu_or_tb, txt, fn, edit=False, cap=None):
         a = QAction(txt, self)
         a.triggered.connect(fn)
         menu_or_tb.addAction(a)
         if edit:
             self.edit_widgets.append(a)
+        c = self._cap_of(fn, cap)
+        if c:
+            self.__dict__.setdefault("_cap_widgets", []).append((a, c))
         return a
 
-    def _btn(self, layout, txt, fn, tip="", edit=True, style=""):
+    def _btn(self, layout, txt, fn, tip="", edit=True, style="", cap=None):
         b = QPushButton(txt)
         b.setToolTip(tip)
         b.clicked.connect(fn)
@@ -17957,7 +18023,32 @@ class MainWindow(QMainWindow):
         layout.addWidget(b)
         if edit:
             self.edit_widgets.append(b)
+        c = self._cap_of(fn, cap)
+        if c:
+            self.__dict__.setdefault("_cap_widgets", []).append((b, c))
         return b
+
+    def apply_role_ui(self):
+        """Ο καθένας βλέπει μόνο ό,τι επιτρέπει ο ρόλος του (μενού, κουμπιά, καρτέλες)."""
+        for w_, c in getattr(self, "_cap_widgets", []):
+            try:
+                w_.setVisible(self.can(c))
+            except RuntimeError:
+                pass
+        if hasattr(self, "m_server"):
+            vis = any(self.can(c) for c in ("server", "users"))
+            self.m_server.menuAction().setVisible(True)
+            self.a_srv_hdr.setText("🖥 Server & διαχείριση" if vis else "🖥 Server (μόνο για διαχειριστές)")
+        if hasattr(self, "_tab_ids") and "library" in self._tab_ids:
+            lib = self._tab_ids["library"]
+            if not self.can("plan"):
+                self.tabs.setTabVisible(self.tabs.indexOf(lib), False)
+        for bt in getattr(self, "_import_btns", []):
+            bt.setVisible(self.can("plan"))
+        u = self.me_user()
+        who = "" if u.get("owner") else f"  ·  {role_label(u.get('role'))} {u.get('name', '')}"
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} – Πρόοδος εργασιών εργοταξίου{who}" +
+                            ("   [ΜΟΝΟ ΑΝΑΓΝΩΣΗ]" if self.readonly else ""))
 
     def _build_ui(self):
         tb = self.tb_main = QToolBar("Κύρια"); tb.setMovable(False)
@@ -17966,7 +18057,7 @@ class MainWindow(QMainWindow):
         self._act(tb, "🧙 Νέο έργο", self.new_project, True)
         self._act(tb, "⚙ Στοιχεία έργου", self.edit_project, True)
         tb.addSeparator()
-        self._act(tb, "📓 Γράψε τι έγινε", lambda: self.log_add(), True)
+        self._act(tb, "📓 Γράψε τι έγινε", lambda: self.log_add(), True, cap="diary")
         a = self.a_undo = self._act(tb, "↶ Αναίρεση", lambda: self.undo(), True)
         a.setShortcuts([QKeySequence.StandardKey.Undo])
         a.setToolTip("Ακύρωση της τελευταίας ενέργειας (Ctrl+Z)")
@@ -17985,9 +18076,10 @@ class MainWindow(QMainWindow):
             tb.addWidget(bt)
             if txt_.startswith("📥"):
                 self.edit_widgets.append(bt)
+                self.__dict__.setdefault("_import_btns", []).append(bt)
         tb.addSeparator()
-        self._act(tb, "📱 Κινητά", self.phone_dialog)
-        a_rc = self._act(tb, "🖥 Server", self.remote_control)
+        self._act(tb, "📱 Κινητά", self.phone_dialog, cap="users")
+        a_rc = self._act(tb, "🖥 Server", self.remote_control, cap="server")
         a_rc.setToolTip("Έλεγχος server: υγεία, έτοιμες εντολές, δική σου εντολή με έξοδο τερματικού\n"
                         "(πλακέτα Raspberry Pi / Luckfox, άλλο PC, ή αυτό το PC όταν είναι server)")
         a = self._act(tb, "🔄 Συγχρονισμός", self.sync_all)
@@ -18011,13 +18103,9 @@ class MainWindow(QMainWindow):
         self._act(m, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
         m.addSeparator()
         self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
-        self._act(m, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control)
-        self._act(m, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec())
-        self._act(m, "👥 Χρήστες & ρόλοι…", self.users_dialog)
-        self._act(m, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&S)…", self.mail_dialog)
-        self._act(m, "💾 Backup σε PC / NAS · ♻ Επαναφορά…", self.backup_dialog)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
+        self._act(m, "🔑 Αλλαγή χρήστη…", self.switch_user)
         self._act(m, "Έξοδος", self.close)
         self._menu_export(mb.addMenu("Εξαγωγή"))
         self._menu_import(mb.addMenu("Εισαγωγή"))
@@ -18030,10 +18118,25 @@ class MainWindow(QMainWindow):
         me.addSeparator()
         self.m_hist = me.addMenu("🕘 Ιστορικό αλλαγών (επιστροφή σε προηγούμενο σημείο)")
         self.m_hist.aboutToShow.connect(self._fill_history)
+        # ── 🖥 Server & διαχείριση (ό,τι αφορά server, χρήστες, κινητά – ο καθένας βλέπει ό,τι επιτρέπει ο ρόλος του)
+        ms = self.m_server = mb.addMenu("🖥 Server")
+        self.a_srv_hdr = ms.addAction("🖥 Server & διαχείριση"); self.a_srv_hdr.setEnabled(False)
+        ms.addSeparator()
+        self._act(ms, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control, cap="server")
+        self._act(ms, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec(), cap="server")
+        ms.addSeparator()
+        self._act(ms, "👥 Χρήστες & ρόλοι…", self.users_dialog, cap="users")
+        self._act(ms, "📱 Κινητά & 📨 προσκλήσεις…", self.phone_dialog, cap="users")
+        self._act(ms, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&S)…", self.mail_dialog, cap="users")
+        self._act(ms, "💾 Backup σε PC / NAS · ♻ Επαναφορά…", self.backup_dialog, cap="users")
+        ms.addSeparator()
+        self._act(ms, "🔌 Σύνδεση με server (client / server / χωρίς)…", self.settings)
+        self._act(ms, "👤 Ο ρόλος μου…", self.my_role)
+        self._act(ms, "🔑 Αλλαγή χρήστη…", self.switch_user)
         mh = mb.addMenu("Βοήθεια")
         self._act(mh, "Οδηγός χρήσης", self.show_help)
         self._act(mh, "🔄 Έλεγχος για ενημερώσεις", lambda: self.check_updates(True))
-        self._act(mh, "📱 Σύνδεση κινητού", self.phone_dialog)
+        self._act(mh, "📱 Σύνδεση κινητού", self.phone_dialog, cap="users")
         self._act(mh, "Σχετικά", self.show_about)
 
         cw = QWidget(); self.setCentralWidget(cw)
@@ -18393,7 +18496,7 @@ class MainWindow(QMainWindow):
         self.btn_role = QPushButton()
         self.btn_role.setFlat(True)
         self.btn_role.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_role.clicked.connect(self.users_dialog)
+        self.btn_role.clicked.connect(lambda: self.users_dialog() if self.can("users") else self.switch_user())
         self.statusBar().addPermanentWidget(self.btn_role)
         self.role_me = self.cfg.get("role_me") or None
         QTimer.singleShot(0, self.refresh_role)
@@ -21709,7 +21812,11 @@ class MainWindow(QMainWindow):
             self.role_me = me_
             c_ = load_config(); c_["role_me"] = me_; save_config(c_); self.cfg["role_me"] = me_
             QTimer.singleShot(0, self.refresh_role)
+            QTimer.singleShot(0, self.apply_role_ui)
         self._sync_apply(j.get("data") or {})
+        if users_active(self.store.data) and not getattr(self, "login_user", None) and not getattr(self, "_login_asked", False):
+            self._login_asked = True             # ήρθαν χρήστες από τον server → είσοδος
+            QTimer.singleShot(300, lambda: self.do_login(startup=True))
         if j.get("undone"):
             self.statusBar().showMessage("🔒 Ο server δεν δέχτηκε (ρόλος " + role_label(self.me_user().get("role"))
                                          + "): " + ", ".join(j["undone"]), 12000)
@@ -21757,13 +21864,91 @@ class MainWindow(QMainWindow):
 
     # ── 👥 ρόλοι ──
     def me_user(self):
-        """Ποιος είναι ο χρήστης αυτού του PC: ως server / χωρίς server = ιδιοκτήτης (Admin)."""
-        if self.cfg.get("sync_mode") != "client":
+        """Ποιος είναι ο χρήστης αυτού του PC.
+        Χωρίς χρήστες: ιδιοκτήτης (όλα). Με χρήστες: όποιος έκανε είσοδο (ή Θεατής χωρίς είσοδο)."""
+        users = users_active(self.store.data)
+        client = self.cfg.get("sync_mode") == "client"
+        if not users:
+            rm = self.role_me if client else None
+            if rm and rm.get("name") and not rm.get("legacy"):
+                return dict(rm)
             return dict(OWNER)
-        rm = self.role_me
-        if not rm or rm.get("owner") or (rm.get("role") == "admin" and not rm.get("name")):
-            return dict(OWNER) if not rm or not rm.get("name") else dict(rm)
-        return dict(rm)
+        lu = getattr(self, "login_user", None)
+        if not lu:
+            return {"name": "", "role": "viewer"}
+        cur = next((u for u in users if u.get("id") == lu.get("id")), None) or lu
+        rm = self.role_me if client else None
+        if rm and rm.get("name") and rm.get("name") == cur.get("name"):
+            return {"name": cur.get("name"), "role": rm.get("role", cur.get("role")), "id": cur.get("id")}
+        return {"name": cur.get("name"), "role": cur.get("role", "viewer"), "id": cur.get("id")}
+
+    def check_pin(self, u, pin):
+        """→ (ok, μήνυμα). Τοπικά αν ξέρουμε το PIN, αλλιώς ρωτάμε τον server."""
+        if u.get("pin"):
+            return (str(u["pin"]) == pin), "✖ Λάθος PIN"
+        if self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url"):
+            url = getattr(self, "_active_url", None) or norm_url(self.cfg["server_url"])
+            try:
+                j = json.loads(http_call(url + "/api/me", pin=pin, timeout=6).decode("utf-8"))
+                me_ = j.get("me") or {}
+                if me_.get("name") == u.get("name"):
+                    self.role_me = me_
+                    return True, ""
+                return False, "✖ Λάθος PIN"
+            except urllib.error.HTTPError:
+                return False, "✖ Λάθος PIN"
+            except Exception:
+                if pin == self.cfg.get("server_pin") and self.cfg.get("login_remember") == u.get("id"):
+                    return True, ""
+                return False, "✖ Ο server δεν απαντά για έλεγχο PIN – δοκίμασε όταν συνδεθείς"
+        return False, "✖ Λάθος PIN"
+
+    def _set_login(self, u, pin, remember):
+        self.login_user = {"id": u.get("id"), "name": u.get("name"), "role": u.get("role")}
+        upd = {"login_remember": u.get("id") if remember else "", "login_pin": pin if remember else ""}
+        if self.cfg.get("sync_mode") == "client":
+            upd["server_pin"] = pin
+        self.cfg.update(upd)
+        c_ = load_config(); c_.update(upd); save_config(c_)
+        self.refresh_role()
+        self.apply_role_ui()
+
+    def do_login(self, startup=False):
+        """Με χρήστες: ζητά όνομα + PIN (ή θυμάται), ώστε να φαίνονται τα σωστά μενού."""
+        users = users_active(self.store.data)
+        if not users:
+            self.login_user = None
+            return True
+        rid = self.cfg.get("login_remember")
+        if startup and rid:
+            u = next((x for x in users if x.get("id") == rid), None)
+            pin = self.cfg.get("login_pin") or ""
+            if u and pin and (not u.get("pin") or str(u["pin"]) == pin):
+                self._set_login(u, pin, True)
+                return True
+        d = LoginDialog(self, users, rid or (getattr(self, "login_user", None) or {}).get("id"), startup)
+        if d.exec() and d.user:
+            self._set_login(d.user, d.pin, d.ck.isChecked())
+            return True
+        if startup:
+            self.login_user = None
+            self.refresh_role()
+            self.apply_role_ui()
+        return False
+
+    def switch_user(self):
+        if not users_active(self.store.data):
+            QMessageBox.information(self, "Χρήστες", "Δεν υπάρχουν ακόμα χρήστες.\n\n🖥 Server → 👥 Χρήστες & ρόλοι για να φτιάξεις.")
+            return
+        if self.do_login(False) and self.cfg.get("sync_mode") == "client":
+            self.role_me = None
+            self.sync_now()
+
+    def my_role(self):
+        u = self.me_user()
+        QMessageBox.information(self, "👤 Ο ρόλος μου", (f"{role_label(u.get('role'))} · {u.get('name') or ''}\n\n" if not u.get("owner")
+                                                       else "👑 Admin (αυτό το PC – δεν υπάρχουν χρήστες)\n\n") + "\n".join(
+            f"{'✔' if self.can(c) else '—'} {t}" for c, t in CAPS.items()))
 
     def can(self, cap):
         u = self.me_user()
@@ -21782,10 +21967,9 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "btn_role"):
             return
         u = self.me_user()
-        if self.cfg.get("sync_mode") != "client":
-            n = len(users_active(self.store.data))
-            self.btn_role.setText(f"👑 Admin (αυτό το PC)" + (f" · 👥 {n}" if n else ""))
-            self.btn_role.setToolTip("Χρήστες & ρόλοι")
+        if u.get("owner") and self.cfg.get("sync_mode") != "client":
+            self.btn_role.setText("👑 Admin (αυτό το PC)")
+            self.btn_role.setToolTip("Δεν υπάρχουν χρήστες – 🖥 Server → 👥 Χρήστες & ρόλοι")
         elif u.get("owner"):
             self.btn_role.setText("👥 Χρήστες")
             self.btn_role.setToolTip("Ο server δεν έχει ακόμα χρήστες – πάτα για να φτιάξεις (εσύ θα είσαι Admin)")
@@ -21859,10 +22043,7 @@ class MainWindow(QMainWindow):
 
     def users_dialog(self):
         if not self.can("users"):
-            u = self.me_user()
-            QMessageBox.information(self, "👥 Ο ρόλος σου", f"{role_label(u.get('role'))} · {u.get('name') or ''}\n\n" + "\n".join(
-                f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
-            return
+            return self.my_role()
         UsersDialog(self).exec()
 
     def remote_control(self):
@@ -23526,15 +23707,24 @@ def _gate(cls, name, cap, win_of):
     fn = getattr(cls, name, None)
     if fn is None or getattr(fn, "_gated", False):
         return
+    import functools
+    import inspect
+    # Τα σήματα της Qt (π.χ. clicked/triggered) στέλνουν επιπλέον όρισμα (checked): κρατάμε μόνο όσα δέχεται η μέθοδος
+    try:
+        prm = list(inspect.signature(fn).parameters.values())[1:]
+        var = any(x.kind == x.VAR_POSITIONAL for x in prm)
+        npos = sum(1 for x in prm if x.kind in (x.POSITIONAL_ONLY, x.POSITIONAL_OR_KEYWORD))
+    except Exception:
+        var, npos = True, 0
 
+    @functools.wraps(fn)
     def wrapper(self, *a, **k):
         w = win_of(self)
         if w is not None and hasattr(w, "need") and not w.need(cap):
             return None
-        return fn(self, *a, **k)
+        return fn(self, *(a if var else a[:npos]), **k)
     wrapper._gated = True
-    wrapper.__name__ = name
-    wrapper.__doc__ = fn.__doc__
+    wrapper._cap = cap
     setattr(cls, name, wrapper)
 
 
@@ -23551,9 +23741,36 @@ def _install_gates():
 _install_gates()
 
 
+def _install_crash_guard():
+    """Σφάλμα μέσα σε κουμπί/μενού δεν κλείνει πια την εφαρμογή: γράφεται στο error.log και εμφανίζεται μήνυμα."""
+    import traceback
+    seen = set()
+
+    def hook(t, v, tb):
+        txt = "".join(traceback.format_exception(t, v, tb))
+        try:
+            d = local_dir()
+            with open(os.path.join(d, "error.log"), "a", encoding="utf-8") as f:
+                f.write(f"\n──── {dt.datetime.now():%Y-%m-%d %H:%M:%S} · v{APP_VERSION}\n{txt}")
+        except Exception:
+            pass
+        sys.__stderr__ and sys.__stderr__.write(txt)
+        key = (t.__name__, str(v)[:120])
+        if key in seen or QApplication.instance() is None:
+            return
+        seen.add(key)
+        try:
+            QMessageBox.warning(None, "SiteLeader – σφάλμα", f"Κάτι πήγε στραβά (η εφαρμογή συνεχίζει):\n\n{t.__name__}: {v}\n\n"
+                                "Λεπτομέρειες στο error.log (φάκελος δεδομένων). Στείλε το για διόρθωση.")
+        except Exception:
+            pass
+    sys.excepthook = hook
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    _install_crash_guard()
     app.setWindowIcon(QIcon(logo_pixmap(256)))
     cfg = load_config()
     if LANG != "el":
