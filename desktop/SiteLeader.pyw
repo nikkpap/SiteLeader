@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.38.4"
+APP_VERSION = "1.38.5"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3650,8 +3650,12 @@ class ServerAdmin:
             if th["now"]:
                 add("Σύστημα", "Τροφοδοσία / throttling", "bad", "ΤΩΡΑ: " + ", ".join(th["now"]),
                     "Αδύναμο τροφοδοτικό ή καλώδιο – βάλε το επίσημο 5V/3A")
-            elif th["past"]:
-                add("Σύστημα", "Τροφοδοσία / throttling", "warn", "έγινε από την εκκίνηση: " + ", ".join(th["past"]))
+            elif "υπόταση" in th["past"]:
+                add("Σύστημα", "Τροφοδοσία / throttling", "warn", "έγινε υπόταση από την εκκίνηση (τώρα OK)",
+                    "Αν ξαναγίνει: βάλε το επίσημο τροφοδοτικό 5V/2.5–3A και κοντό καλώδιο")
+            elif th["past"]:                        # π.χ. όριο συχνότητας στην εκκίνηση: φυσιολογικό, όχι πρόβλημα
+                add("Σύστημα", "Τροφοδοσία / throttling", "ok", "κανένα πρόβλημα τώρα (στην εκκίνηση: "
+                    + ", ".join(th["past"]) + " – φυσιολογικό)")
             else:
                 add("Σύστημα", "Τροφοδοσία / throttling", "ok", "κανένα πρόβλημα")
         up = _sys_uptime()
@@ -15230,7 +15234,9 @@ class RemoteControlDialog(QDialog):
         sp.addWidget(left)
 
         right = QWidget(); rv = QVBoxLayout(right); rv.setContentsMargins(0, 0, 0, 0)
-        self.sc = QScrollArea(); self.sc.setWidgetResizable(True); self.sc.setMinimumHeight(170)
+        self.sc = QScrollArea(); self.sc.setWidgetResizable(True); self.sc.setMinimumHeight(220)
+        self.sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sc.installEventFilter(self)
         self.cmd_box = QWidget(); self.sc.setWidget(self.cmd_box)
         rv.addWidget(self.sc, 3)
         th = QHBoxLayout()
@@ -15241,7 +15247,7 @@ class RemoteControlDialog(QDialog):
         self.term.setStyleSheet("QTextBrowser{background:#05080c;color:#d7e1ea;border:1px solid #24344a;border-radius:6px;"
                                 "font-family:Consolas,'Cascadia Mono','DejaVu Sans Mono',monospace;font-size:10pt}")
         self.term.setPlainText("Διάλεξε μια εντολή ή γράψε δική σου στη γραμμή από κάτω.")
-        rv.addWidget(self.term, 5)
+        rv.addWidget(self.term, 4)
         r1 = QHBoxLayout()
         self.ed_cmd = _CmdLine(self.hist)
         self.ed_cmd.setPlaceholderText("$ εντολή στον server (Enter = αποστολή · ↑↓ ιστορικό)")
@@ -15444,6 +15450,8 @@ class RemoteControlDialog(QDialog):
             if self._lost(r) or not r.get("ok"):
                 return
             self.dot.setText({"ok": "🟢", "warn": "🟡", "bad": "🔴"}.get(r.get("state"), "⚪"))
+            self.dot.setToolTip({"ok": "🟢 Όλα καλά", "warn": "🟡 Κάτι θέλει προσοχή – δες τα ▲ στην Κατάσταση",
+                                 "bad": "🔴 Πρόβλημα – δες τα κόκκινα στην Κατάσταση"}.get(r.get("state"), ""))
             self.lbl_h.setText(f"<b>🩺 Κατάσταση</b> · {r.get('time', '')[11:]}")
             col = {"ok": "#2fbf71", "warn": "#e0a800", "bad": "#ef5350"}
             ic = {"ok": "●", "warn": "▲", "bad": "✖"}
@@ -15462,7 +15470,28 @@ class RemoteControlDialog(QDialog):
         self._bg(lambda: self._call("/api/admin/health", timeout=25), cb)
 
     # ── έτοιμες εντολές ──
+    def _regrid(self):
+        """📐 Κουμπιά εντολών: όσες στήλες χωράνε στο πλάτος (χωρίς οριζόντια κύλιση / κομμένα κουμπιά)."""
+        cols = max(1, min(4, (self.sc.viewport().width() - 8) // 210))
+        if cols == getattr(self, "_cols", 0):
+            return
+        self._cols = cols
+        for gl, bs in getattr(self, "_grids", []):
+            for b in bs:
+                gl.removeWidget(b)
+            for i, b in enumerate(bs):
+                gl.addWidget(b, i // cols, i % cols)
+            for c_ in range(4):
+                gl.setColumnStretch(c_, 1 if c_ < cols else 0)
+
+    def eventFilter(self, o, e):
+        if o is getattr(self, "sc", None) and e.type() == e.Type.Resize:
+            QTimer.singleShot(0, self._regrid)
+        return False
+
     def load_commands(self):
+        self._grids = []
+
         def cb(r, e):
             if e or not r or self._lost(r) or not r.get("ok"):
                 return
@@ -15474,14 +15503,21 @@ class RemoteControlDialog(QDialog):
                 hd = QLabel(f"<b>{_h(g)}</b>"); hd.setStyleSheet("color:#3d8bfd;margin-top:6px")
                 v_.addWidget(hd)
                 box = QWidget(); gl = QGridLayout(box); gl.setSpacing(4); gl.setContentsMargins(0, 0, 0, 0)
-                for i, c_ in enumerate(cs):
+                bs = []
+                for c_ in cs:
                     b = QPushButton(c_["title"])
-                    b.setToolTip((c_.get("tip") or "") + ("\n" if c_.get("tip") and c_.get("cmd") else "") + (c_.get("cmd") or ""))
+                    b.setMinimumWidth(60)
+                    b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                    b.setToolTip(c_["title"] + "\n" + (c_.get("tip") or "") + ("\n" if c_.get("tip") and c_.get("cmd") else "")
+                                 + (c_.get("cmd") or ""))
                     b.clicked.connect(lambda _=False, c_=c_: self.run_id(c_))
-                    gl.addWidget(b, i // 4, i % 4)
+                    bs.append(b)
+                self._grids.append((gl, bs))
                 v_.addWidget(box)
             v_.addStretch(1)
             self.sc.setWidget(w_)
+            self._cols = 0
+            self._regrid()
             self.sc.show()
             sh = bool(r.get("shell"))
             self.ed_cmd.setEnabled(sh); self.b_run.setEnabled(sh); self.sp_to.setEnabled(sh)
