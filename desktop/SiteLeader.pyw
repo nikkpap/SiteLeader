@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.38.2"
+APP_VERSION = "1.38.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4659,6 +4659,11 @@ class SiteServer:
                                     and not u_.get("shared"))
                                    or (u_.get("legacy") and srv.pin and not users_active(srv.store.data))):
                             r_ = srv.admin.pin_login(self._ip(), u_.get("name") or "PIN server")
+                        elif users_active(srv.store.data) and u_ and (u_.get("shared") or u_.get("legacy")):
+                            r_["msg"] = ("✖ Αυτό είναι το κοινό PIN του server. Ο server έχει πλέον χρήστες → γράψε το "
+                                         "ΔΙΚΟ ΣΟΥ PIN (Admin) – αυτό που βάζεις στην είσοδο της εφαρμογής.")
+                        elif u_:
+                            r_["msg"] = f"✖ Αυτό το PIN ({role_label(u_.get('role'))}) δεν έχει δικαίωμα ελέγχου server – μόνο ο Admin."
                         elif r_.get("off"):
                             r_["msg"] = "✖ Λάθος PIN. Γράψε το PIN του Admin (ή το PIN του server: siteleader set-pin)."
                     return self._send(200, r_)
@@ -15355,6 +15360,12 @@ class RemoteControlDialog(QDialog):
         def fn():
             try:
                 r0 = self._call("/api/admin/login", {"key": key}, url=url, timeout=8)
+                sp_ = _SESSION["pin"] or self.cfg.get("server_pin", "")
+                if not r0.get("ok") and sp_ and sp_ != key and self.win.me_user().get("role") == "admin":
+                    r1 = self._call("/api/admin/login", {"key": sp_}, url=url, timeout=8)   # 🔑 το PIN με το οποίο μπήκες
+                    if r1.get("ok"):
+                        r1["_used_pin"] = sp_
+                        return r1
                 if not r0.get("ok"):
                     try:
                         r0["_srv_ver"] = (server_info(url, 4) or {}).get("version", "")
@@ -15388,10 +15399,13 @@ class RemoteControlDialog(QDialog):
                 self.lbl.setText("✖ " + (str(r.get("msg")) if r else f"Ο server δεν απαντά ({e})"))
                 return
             self.token = r["token"]
+            key_ok = r.get("_used_pin") or key
+            if r.get("_used_pin"):
+                self.ed_key.setText(key_ok)
             keys = dict(self.cfg.get("admin_keys", {}))
             for u_ in {url, self.base}:
                 if self.ck_rem.isChecked():
-                    keys[u_] = key
+                    keys[u_] = key_ok
                 else:
                     keys.pop(u_, None)
             urls = [u for u in self.cfg.get("admin_urls", []) if u not in (url, self.base)] + [url]
