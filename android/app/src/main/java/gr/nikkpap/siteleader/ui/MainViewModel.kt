@@ -16,6 +16,7 @@ import gr.nikkpap.siteleader.data.CrewLine
 import gr.nikkpap.siteleader.data.LockV
 import gr.nikkpap.siteleader.data.Net
 import gr.nikkpap.siteleader.data.Discovery
+import gr.nikkpap.siteleader.data.Invite
 import gr.nikkpap.siteleader.data.HttpError
 import gr.nikkpap.siteleader.data.Outbox
 import gr.nikkpap.siteleader.data.Prefs
