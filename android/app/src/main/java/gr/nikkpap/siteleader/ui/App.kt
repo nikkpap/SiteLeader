@@ -134,17 +134,43 @@ fun ConnectScreen(vm: MainViewModel) {
     val found = remember { mutableStateListOf<String>() }
     val tsList = remember { mutableStateListOf<String>() }
 
+    var tsHelp by remember { mutableStateOf("") }      // "noapp" · "novpn" · "notfound"
+    val Net = gr.nikkpap.siteleader.data.Net
+
+    /** Ονόματα για αναζήτηση στο Tailscale: ό,τι γράφτηκε + η πλακέτα «siteleader» + γνωστά */
+    fun tsCands(u: String): List<String> {
+        val port = if (u.isNotBlank()) Net.portOf(u) else gr.nikkpap.siteleader.data.Api.PORT
+        val names = listOf(u) + tsList + vm.prefs.alts.filter { Net.isTs(it) } +
+            listOf(vm.prefs.serverHost, "siteleader").filter { it.isNotBlank() }.map { "http://${it.lowercase()}:$port" }
+        return names.filter { it.isNotBlank() }.distinct()
+    }
+
+    suspend fun viaTs(u: String, p: String): Boolean {
+        val r = Net.tsFind(ctx, tsCands(u)) { status = it }
+        if (r.started) vm.prefs.tsStartedByApp = true
+        tsHelp = if (r.state == "ok") "" else r.state
+        if (r.url != null && vm.test(r.url, p) == null) {
+            busy = false
+            vm.connect(if (u.isNotBlank() && Net.hostOf(u) == Net.hostOf(r.url)) u else r.url, p, tsList + listOf(r.url))
+            return true
+        }
+        status = when (r.state) {
+            "noapp" -> "✖ Δεν βρέθηκε στο WiFi. Για σύνδεση από παντού χρειάζεται η εφαρμογή Tailscale."
+            "novpn" -> "✖ Το Tailscale δεν συνδέθηκε. Άνοιξέ το μία φορά, κάνε σύνδεση στον λογαριασμό σου και ξαναπάτα."
+            else -> "✖ Δεν βρέθηκε ούτε στο Tailscale. Γράψε το όνομα του server όπως φαίνεται στο Tailscale " +
+                "(π.χ. siteleader ή το όνομα του υπολογιστή) ή την IP 100.x.x.x και πάτα «✔ Σύνδεση»."
+        }
+        return false
+    }
+
     fun tryConnect(u: String, p: String) {
-        busy = true; status = "… δοκιμή σύνδεσης"
+        busy = true; status = "… δοκιμή σύνδεσης"; tsHelp = ""
         scope.launch {
             val err = vm.test(u, p)
             if (err == null) { busy = false; vm.connect(u, p, tsList); return@launch }
-            if (tsList.isNotEmpty()) {          // όχι στο ίδιο WiFi → δοκιμή μέσω Tailscale
-                status = "🌍 Δοκιμή μέσω Tailscale…"
-                val r = gr.nikkpap.siteleader.data.Net.pick(ctx, tsList, true)
-                if (r.url != null && vm.test(r.url, p) == null) { busy = false; vm.connect(u, p, tsList); return@launch }
-                if (r.needTsApp) status = "✖ Δεν βρέθηκε στο WiFi – χρειάζεται η εφαρμογή Tailscale" else status = "✖ $err"
-            } else status = "✖ $err"
+            if (err.contains("PIN")) { status = "✖ $err"; busy = false; return@launch }
+            // όχι στο ίδιο WiFi → αυτόματα μέσω Tailscale (το ανοίγει μόνο του)
+            if (!viaTs(u, p) && status.isBlank()) status = "✖ $err"
             busy = false
         }
     }
@@ -157,7 +183,7 @@ fun ConnectScreen(vm: MainViewModel) {
             Text("🏗 SiteLeader", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             Text("Πρόοδος εργασιών εργοταξίου από το κινητό.", style = MaterialTheme.typography.bodyLarge)
             GuideCard("Σύνδεση με τον server του έργου (πλακέτα ή υπολογιστής). Ο πιο εύκολος τρόπος: " +
-                "στον υπολογιστή «📱 Κινητά» → σκανάρετε το QR.")
+                "στον υπολογιστή «📱 Κινητά» → σκανάρετε το QR (δουλεύει και εκτός WiFi μέσω Tailscale).")
             BigButton("📷 Σκανάρισμα QR", Blue, Modifier.fillMaxWidth()) {
                 GmsBarcodeScanning.getClient(ctx).startScan()
                     .addOnSuccessListener { b ->
@@ -173,17 +199,33 @@ fun ConnectScreen(vm: MainViewModel) {
                     }
                     .addOnFailureListener { status = "✖ Το σκανάρισμα δεν ολοκληρώθηκε" }
             }
-            BigButton(if (busy && prog > 0f) "🔍 Ψάχνω… ${(prog * 100).toInt()}%" else "🔍 Εύρεση στο WiFi αυτόματα",
+            BigButton(if (busy && prog > 0f) "🔍 Ψάχνω… ${(prog * 100).toInt()}%" else "🔍 Αυτόματη εύρεση (WiFi + Tailscale)",
                 Navy, Modifier.fillMaxWidth(), enabled = !busy) {
-                busy = true; found.clear(); status = "🔍 Ψάχνω στο WiFi…"
+                busy = true; found.clear(); tsHelp = ""
                 scope.launch {
-                    val r = vm.discover { d, t -> prog = if (t > 0) d.toFloat() / t else 0f }
-                    busy = false; prog = 0f
-                    found.addAll(r)
-                    status = if (r.isEmpty()) "✖ Δεν βρέθηκε server. Είναι στο ίδιο WiFi και ανοιχτός;"
-                    else "✔ Βρέθηκαν ${r.size} — πατήστε για σύνδεση"
-                    if (r.size == 1) url = r[0]
+                    var r = emptyList<String>()
+                    if (gr.nikkpap.siteleader.data.Discovery.myIps().isNotEmpty()) {
+                        status = "🔍 Ψάχνω στο WiFi…"
+                        r = vm.discover { d, t -> prog = if (t > 0) d.toFloat() / t else 0f }
+                    }
+                    prog = 0f
+                    if (r.isNotEmpty()) {
+                        busy = false
+                        found.addAll(r)
+                        status = "✔ Βρέθηκαν ${r.size} — πατήστε για σύνδεση"
+                        if (r.size == 1) url = r[0]
+                        return@launch
+                    }
+                    // δεν είναι στο WiFi (ή είσαι με δεδομένα κινητής) → Tailscale, αυτόματα
+                    viaTs(url, pin)
+                    busy = false
                 }
+            }
+            if (tsHelp == "noapp") OutlinedButton(onClick = { Net.openTsStore(ctx) }, Modifier.fillMaxWidth()) {
+                Text("⬇ Εγκατάσταση Tailscale")
+            }
+            if (tsHelp == "novpn") OutlinedButton(onClick = { Net.openTsApp(ctx) }, Modifier.fillMaxWidth()) {
+                Text("🌍 Άνοιγμα Tailscale (πρώτη σύνδεση)")
             }
             found.forEach { f ->
                 OutlinedButton(onClick = { url = f; tryConnect(f, pin) }, Modifier.fillMaxWidth()) { Text("🔗 $f") }
@@ -192,6 +234,9 @@ fun ConnectScreen(vm: MainViewModel) {
             Text("Ή χειροκίνητα:", fontWeight = FontWeight.Bold)
             OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("Διεύθυνση (π.χ. siteleader.local)") },
                 singleLine = true)
+            Text("Εκτός WiFi; Γράψε το όνομα του server στο Tailscale (π.χ. siteleader ή το όνομα του υπολογιστή) " +
+                "ή την IP 100.x.x.x — το Tailscale ανοίγει μόνο του.", fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("PIN (αν υπάρχει)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))

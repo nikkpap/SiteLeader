@@ -128,4 +128,43 @@ object Net {
             }
             Pick(null, started, false)
         }
+
+    /** Ανοίγει την εφαρμογή Tailscale (για την πρώτη, χειροκίνητη σύνδεση). */
+    fun openTsApp(ctx: Context) {
+        runCatching {
+            ctx.startActivity(ctx.packageManager.getLaunchIntentForPackage(TS_PKG)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { openTsStore(ctx) }
+    }
+
+    /** Σκέτο όνομα / IP από διεύθυνση: "http://siteleader:8766" → "siteleader" */
+    fun hostOf(url: String): String = runCatching { Uri.parse(Api.normUrl(url)).host ?: "" }.getOrDefault("")
+
+    data class TsFind(val url: String?, val started: Boolean, val state: String)
+
+    /**
+     * 🌍 Εύρεση μέσω Tailscale χωρίς να ξέρουμε διεύθυνση: ανοίγει το Tailscale, περιμένει να συνδεθεί
+     * και δοκιμάζει ονόματα MagicDNS (π.χ. «siteleader» = η πλακέτα) και διευθύνσεις 100.x.
+     * state: "ok" · "noapp" (δεν είναι εγκατεστημένο) · "novpn" (δεν συνδέθηκε – θέλει πρώτη χειροκίνητη σύνδεση) · "notfound"
+     */
+    suspend fun tsFind(ctx: Context, cands: List<String>, onStep: (String) -> Unit = {}): TsFind = withContext(Dispatchers.IO) {
+        if (!tsInstalled(ctx)) return@withContext TsFind(null, false, "noapp")
+        val urls = cands.map { c ->
+            val n = Api.normUrl(c)
+            if (n.isBlank()) "" else n
+        }.filter { it.isNotBlank() }.distinct()
+        var started = false
+        if (!vpnActive(ctx)) {
+            onStep("🌍 Ανοίγω το Tailscale…")
+            tsSend(ctx, true); started = true
+            var ok = false
+            for (i in 0 until 20) { delay(1000); if (vpnActive(ctx)) { ok = true; break } }
+            if (!ok) return@withContext TsFind(null, true, "novpn")
+        }
+        onStep("🌍 Ψάχνω τον server στο Tailscale…")
+        repeat(10) {
+            for (u in urls) if (alive(u, 3000)) return@withContext TsFind(u, started, "ok")
+            delay(1500)
+        }
+        TsFind(null, started, "notfound")
+    }
 }

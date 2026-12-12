@@ -161,7 +161,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val h = withContext(Dispatchers.IO) { Net.serverHost(base) }
                 if (h.isNotBlank() && h != prefs.serverHost) prefs.serverHost = h
                 // ήρθες πάλι στο WiFi του server → πίσω στο τοπικό δίκτυο (πιο γρήγορο, χωρίς Tailscale)
-                if (viaTs && withContext(Dispatchers.IO) { Net.alive(prefs.server) }) activeBase = prefs.server
+                if (viaTs) {
+                    val lan = withContext(Dispatchers.IO) {
+                        (listOf(prefs.server) + prefs.alts).map { Api.normUrl(it) }.distinct()
+                            .filter { !Net.isTs(it) && !it.contains(".local:") }.firstOrNull { Net.alive(it, 1500) }
+                    }
+                    if (lan != null) activeBase = lan
+                }
             }
             prefs.cachedView = js.toString()
             view = try { parseView(js) } catch (e: Exception) {
