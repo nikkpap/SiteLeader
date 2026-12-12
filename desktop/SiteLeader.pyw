@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.34.0"
+APP_VERSION = "1.35.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -341,6 +341,21 @@ def wmo_text(code):
     return f"κωδ. {c}"
 
 
+WX_MANUAL = [(0, "☀ Αίθριος"), (2, "🌤 Λίγα σύννεφα"), (3, "☁ Συννεφιά"), (45, "🌫 Ομίχλη"), (51, "🌦 Ψιχάλα"),
+             (63, "🌧 Βροχή"), (80, "🌧 Μπόρες"), (95, "⛈ Καταιγίδα"), (73, "❄ Χιόνι"), (85, "❄ Χιονόπτωση")]
+
+
+def wx_merge_day(a, b):
+    """Ένωση καιρού μιας ημέρας: η χειροκίνητη αλλαγή (✍) νικά την αυτόματη· μεταξύ χειροκίνητων η πιο πρόσφατη."""
+    if not a:
+        return b
+    if not b:
+        return a
+    if b.get("manual") and (not a.get("manual") or b.get("mt", 0) > a.get("mt", 0)):
+        return b
+    return a
+
+
 def wmo_plain(code):
     """Χωρίς emoji – για PDF."""
     t = wmo_text(code)
@@ -389,21 +404,48 @@ LOCK_NAME = "siteleader.lock"
 CONFIG_FILE = os.path.join(local_dir(), "config.json")
 
 
-def load_config():
-    cfg = {"data_dir": local_dir(), "readonly": False, "user": getpass.getuser()}
+class CfgDict(dict):
+    """Ρυθμίσεις που θυμούνται τι διαβάστηκε: στην αποθήκευση γράφονται ΜΟΝΟ όσα άλλαξαν από αυτό το αντίγραφο,
+    ώστε ένα παλιό αντίγραφο (π.χ. ανοιχτό παράθυρο) να μη σβήνει επιλογές που άλλαξαν στο μεταξύ (καρτέλες, προβολή…)."""
+    _orig = None
+
+
+def _cfg_disk():
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            cfg.update(json.load(f))
+            return json.load(f)
     except Exception:
-        pass
+        return {}
+
+
+def load_config():
+    cfg = CfgDict({"data_dir": local_dir(), "readonly": False, "user": getpass.getuser()})
+    cfg.update(_cfg_disk())
     if not cfg.get("data_dir") or not os.path.isdir(cfg["data_dir"]):
         cfg["data_dir"] = local_dir()
+    cfg._orig = copy.deepcopy(dict(cfg))
     return cfg
 
 
 def save_config(cfg):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    out = dict(cfg)
+    orig = getattr(cfg, "_orig", None)
+    if orig is not None:
+        disk = _cfg_disk()
+        for k in set(orig) | set(cfg):
+            if k not in cfg:
+                disk.pop(k, None)
+            elif orig.get(k, object()) != cfg[k]:
+                disk[k] = cfg[k]
+        out = disk
+        for k, v in disk.items():                 # το αντίγραφο ενημερώνεται με τα νεότερα
+            if k not in cfg or orig.get(k, object()) == cfg.get(k):
+                dict.__setitem__(cfg, k, v)
+        cfg._orig = copy.deepcopy(dict(cfg))
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_FILE)
 
 
 def new_id():
@@ -1874,9 +1916,8 @@ def merge(a, b):
             p["log"] = mlist(x.get("log", []), y.get("log", []), lambda e: f"log:{e['id']}")
             p["stop_days"] = mlist(x.get("stop_days", []), y.get("stop_days", []),
                                    lambda s, pid=pid: f"stop:{pid}:{s.get('date')}")
-            w = dict(y.get("weather", {}))
-            w.update(x.get("weather", {}))
-            p["weather"] = w
+            wy, wx_ = y.get("weather", {}), x.get("weather", {})
+            p["weather"] = {d: wx_merge_day(wx_.get(d), wy.get(d)) for d in set(wy) | set(wx_)}
         else:
             src = x or y
             if not alive(f"project:{pid}", src):
@@ -2019,7 +2060,8 @@ def op_next(p, uid, date=None, force=False, who=""):
 
 # ════════════════════════════════════════════════════════════════════
 #  👥 ΧΡΗΣΤΕΣ & ΡΟΛΟΙ (χωρίς γραφικά – τα ελέγχει ο server)
-#  data["users"] = [{"id","name","role","pin","phone","email","active","_u"}]
+#  data["users"] = [{"id","name","role","pin_h":{salt,hash,it},"phone","email","active","_u"}]
+#  🔐 Το PIN ΔΕΝ αποθηκεύεται: μόνο κρυπτογραφικό αποτύπωμα (PBKDF2-SHA256 με αλάτι) – ούτε στη βάση ούτε στα backup.
 #  Χωρίς χρήστες → όπως πριν (όλοι όλα, με το κοινό PIN αν υπάρχει).
 # ════════════════════════════════════════════════════════════════════
 CAPS = {
@@ -2067,18 +2109,62 @@ def users_active(data):
     return [u for u in data.get("users", []) if u.get("active", True) and u.get("name")]
 
 
+PIN_ITER = 40000
+_PIN_OK = {}            # (pin, salt, hash) → True/False · γρήγορος έλεγχος (το PBKDF2 είναι αργό σκόπιμα)
+
+
+def pin_hash(pin, salt=None):
+    import hashlib
+    salt = salt or _secrets.token_hex(8)
+    return {"salt": salt, "it": PIN_ITER,
+            "hash": hashlib.pbkdf2_hmac("sha256", str(pin).encode(), salt.encode(), PIN_ITER).hex()}
+
+
+def pin_ok(u, pin):
+    """Ταιριάζει το PIN με τον χρήστη; (αποτύπωμα, ή παλιό απλό PIN για συμβατότητα)"""
+    import hashlib
+    import hmac
+    pin = str(pin or "").strip()
+    if not pin:
+        return False
+    h = u.get("pin_h") or {}
+    if h.get("hash"):
+        k = (pin, h.get("salt", ""), h["hash"])
+        if k not in _PIN_OK:
+            if len(_PIN_OK) > 2000:
+                _PIN_OK.clear()
+            calc = hashlib.pbkdf2_hmac("sha256", pin.encode(), h.get("salt", "").encode(), int(h.get("it", PIN_ITER))).hex()
+            _PIN_OK[k] = hmac.compare_digest(calc, h["hash"])
+        return _PIN_OK[k]
+    return bool(u.get("pin")) and str(u["pin"]) == pin
+
+
+def has_pin(u):
+    return bool((u.get("pin_h") or {}).get("hash") or u.get("pin"))
+
+
 def user_by_pin(data, pin):
     pin = (pin or "").strip()
     if not pin:
         return None
-    return next((u for u in users_active(data) if str(u.get("pin") or "") == pin), None)
+    return next((u for u in users_active(data) if pin_ok(u, pin)), None)
+
+
+def users_secure(data):
+    """Μεταφορά παλιών απλών PIN σε αποτύπωμα (μία φορά). → πόσα άλλαξαν"""
+    n = 0
+    for u in data.get("users", []):
+        if u.get("pin"):
+            u["pin_h"] = pin_hash(u["pin"])
+            n += 1
+        u.pop("pin", None)
+    return n
 
 
 def new_pin(data, n=6):
-    used = {str(u.get("pin")) for u in data.get("users", [])}
     while True:
         p = "".join(_secrets.choice("0123456789") for _ in range(n))
-        if p not in used and p[0] != "0":
+        if p[0] != "0" and not any(pin_ok(u, p) for u in data.get("users", [])):
             return p
 
 
@@ -2226,7 +2312,7 @@ def strip_secrets(data, user):
     if user_can(user, "users"):
         return data
     d = dict(data)
-    d["users"] = [dict(u, pin="") for u in data.get("users", [])]
+    d["users"] = [{k: v for k, v in u.items() if k not in ("pin", "pin_h")} for u in data.get("users", [])]
     if isinstance(data.get("mail"), dict):
         d["mail"] = dict(data["mail"], password="")
     return d
@@ -4125,7 +4211,14 @@ class SiteServer:
         self.ops_done = []
         self.httpd = None
         self.started = time.time()
+        self.notify_cb = None          # 🔔 ειδοποιήσεις (π.χ. tray στο PC-server): fn(τίτλος, κείμενο)
         self.admin = ServerAdmin(self)
+        try:
+            if users_secure(self.store.data):
+                self.store.save()
+                print("🔐 Τα PIN χρηστών κρυπτογραφήθηκαν", flush=True)
+        except Exception as ex:
+            print("users_secure:", ex)
 
     def _run_locked(self, fn, write=False):
         with self.lock:
@@ -4163,6 +4256,7 @@ class SiteServer:
         def fn():
             merged = merge(self.store.data, client)
             merged, undone = restrict_merge(copy.deepcopy(self.store.data), merged, user)
+            users_secure(merged)                  # 🔐 ποτέ απλό PIN στη βάση
             if undone:
                 print(f"🔒 {(user or {}).get('name')}: δεν επιτρέπεται → {', '.join(undone)}", flush=True)
             before = json.dumps(self.store.data, sort_keys=True, default=str)
@@ -4178,7 +4272,26 @@ class SiteServer:
                     self.on_change()
             return {"ok": True, "rev": self.rev, "data": strip_secrets(self.store.data, user), "me": me_info(user),
                     "undone": undone}
-        return self.run(fn, True)
+        before_ = None
+        try:
+            before_ = self.run(lambda: {p_["id"]: {e["id"] for e in p_.get("log", [])} for p_ in self.store.data.get("projects", [])})
+        except Exception:
+            pass
+        r_ = self.run(fn, True)
+        try:
+            if before_ is not None:
+                new_ = []
+                for p_ in self.store.data.get("projects", []):
+                    for e in p_.get("log", []):
+                        if e["id"] not in before_.get(p_["id"], set()) and not e.get("auto"):
+                            _p, _t = find_task(self.store.data, e.get("task"))
+                            new_.append(f"📓 {(e.get('by') or '').split(',')[0] or 'PC'}: {(_t or {}).get('name', '')}")
+                if new_:
+                    self.emit(f"💻 Συγχρονισμός από {(user or {}).get('name') or 'PC'}",
+                              "\n".join(new_[:6]) + (f"\n… +{len(new_) - 6}" if len(new_) > 6 else ""))
+        except Exception:
+            pass
+        return r_
 
     def _nightly(self, now):
         """💾 Κάθε βράδυ (μετά τις 02:00) αυτόματο backup στον φάκελο backups του server."""
@@ -4200,6 +4313,15 @@ class SiteServer:
             return os.path.join(bdir, fs[-1])
         return make_backup(self.store, lock=self.lock)[0]
 
+    def emit(self, title, text):
+        """🔔 Γεγονός για ειδοποίηση (ποτέ δεν ρίχνει τον server)."""
+        cb = self.notify_cb
+        if cb:
+            try:
+                cb(title, text)
+            except Exception:
+                pass
+
     def save_report(self, body, who, user):
         """🐞 Αναφορά σφάλματος από κινητό → reports/ στον φάκελο δεδομένων."""
         d = os.path.join(self.store.dir, "reports")
@@ -4218,6 +4340,8 @@ class SiteServer:
         return {"ok": True, "file": os.path.basename(fn)}
 
     def do_ops(self, ops, who, user=None):
+        notes_ = []
+
         def fn():
             res = []
             changed = False
@@ -4238,6 +4362,9 @@ class SiteServer:
                 except Exception as ex:
                     ok, msg = False, f"σφάλμα: {ex}"
                 res.append({"id": oid, "ok": ok, "msg": msg})
+                if ok and msg not in ("ήδη εφαρμόστηκε", "υπάρχει ήδη", "δεν υπήρχε"):
+                    _p, _t = find_task(self.store.data, op.get("task") or (op.get("entry") or {}).get("task"))
+                    notes_.append(f"{msg}" + (f" · {_t['name']}" if _t and _t.get("name", "") not in msg else ""))
                 if ok:
                     changed = True
                     if oid:
@@ -4246,7 +4373,10 @@ class SiteServer:
             if changed:
                 self.changed()
             return {"ok": True, "rev": self.rev, "results": res}
-        return self.run(fn, True)
+        out = self.run(fn, True)
+        if notes_:
+            self.emit(f"📱 {who}", "\n".join(notes_[:6]) + (f"\n… +{len(notes_) - 6}" if len(notes_) > 6 else ""))
+        return out
 
     DIARY_LEASE = 180               # δευτερόλεπτα: αν κλείσει το κινητό, ξεκλειδώνει μόνο του
 
@@ -4276,7 +4406,10 @@ class SiteServer:
                 return {"ok": False, "lock": self.lock_info(pid, who)}
             self.diary[pid] = {"by": who, "name": name or (lk or {}).get("name") or who,
                                "since": (lk or {}).get("since", now), "until": now + self.DIARY_LEASE}
-            return {"ok": True, "lock": self.lock_info(pid, who)}
+            out = {"ok": True, "lock": self.lock_info(pid, who)}
+        if not lk:
+            self.emit("✍ Ημερολόγιο", f"{name or who} γράφει τώρα στο ημερολόγιο")
+        return out
 
     def do_photo(self, pid, tid, body, caption, date):
         def fn():
@@ -4290,8 +4423,11 @@ class SiteServer:
             t.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "date": date or today_iso(),
                                                "caption": caption or ""})
             self.changed()
-            return {"ok": True, "file": f"photos/{p['id']}/{name}"}
-        return self.run(fn, True)
+            return {"ok": True, "file": f"photos/{p['id']}/{name}", "_t": t.get("name", "")}
+        r_ = self.run(fn, True)
+        if r_.get("ok"):
+            self.emit("📷 Νέα φωτογραφία", f"{r_.pop('_t', '')}" + (f" – {caption}" if caption else ""))
+        return r_
 
     def status(self):
         urls = [{"url": f"http://{ip}:{self.port}", "kind": "local"} for ip in local_ips()]
@@ -10809,6 +10945,123 @@ class _TreeDelegate(QStyledItemDelegate):
             QTimer.singleShot(0, ed.selectAll)
 
 
+class UiState(QObject):
+    """💾 Η εφαρμογή θυμάται πώς την έχεις (και σε νέα έκδοση στο ίδιο PC): μέγεθος/θέση παραθύρων, πλήρη οθόνη,
+    καρτέλα, πλάτη στηλών, διαχωριστικά, μεγέθη διαλόγων. Αποθηκεύεται μόνο του λίγο μετά από κάθε αλλαγή."""
+
+    SKIP_DLG = ("QMessageBox", "QFileDialog", "QInputDialog", "QColorDialog", "QFontDialog", "QProgressDialog")
+
+    FILE = "ui_state.json"            # ξεχωριστό αρχείο: δεν το πειράζουν οι ρυθμίσεις και μένει σε κάθε νέα έκδοση
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.path = os.path.join(local_dir(), self.FILE)
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                self.st = json.load(f)
+        except Exception:
+            self.st = dict(load_config().get("ui_state") or {})
+        self.dirty = False
+        self.t = QTimer(self); self.t.setSingleShot(True); self.t.timeout.connect(self.flush)
+
+    @staticmethod
+    def _b64(ba):
+        import base64
+        return base64.b64encode(bytes(ba)).decode()
+
+    @staticmethod
+    def _ba(s_):
+        import base64
+        from PyQt6.QtCore import QByteArray
+        try:
+            return QByteArray(base64.b64decode(s_))
+        except Exception:
+            return QByteArray()
+
+    def put(self, key, val):
+        if self.st.get(key) != val:
+            self.st[key] = val
+            self.dirty = True
+            self.t.start(1500)
+
+    def get(self, key, default=None):
+        return self.st.get(key, default)
+
+    def flush(self):
+        if not self.dirty:
+            return
+        self.dirty = False
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.st, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    # ── κλειδιά που δεν αλλάζουν από έκδοση σε έκδοση
+    @staticmethod
+    def header_key(h):
+        m = h.model()
+        if m is None:
+            return None
+        cols = [str(m.headerData(i, h.orientation()) or "") for i in range(m.columnCount() if h.orientation() == Qt.Orientation.Horizontal else 0)]
+        return "hdr:" + "|".join(cols)[:200] if any(cols) else None
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        try:
+            if isinstance(obj, QDialog) and type(obj).__name__ not in self.SKIP_DLG and type(obj).__mro__[1].__name__ not in self.SKIP_DLG:
+                k = "dlg:" + type(obj).__name__
+                if t == ev.Type.Show and not obj.property("sl_geo"):
+                    obj.setProperty("sl_geo", True)
+                    g = self.get(k)
+                    if g:
+                        QTimer.singleShot(0, lambda o=obj, g=g: self._restore_dlg(o, g))
+                elif t in (ev.Type.Hide, ev.Type.Close) and obj.property("sl_geo"):
+                    self.put(k, self._b64(obj.saveGeometry()))
+        except Exception:
+            pass
+        return False
+
+    def _restore_dlg(self, o, g):
+        try:
+            o.restoreGeometry(self._ba(g))
+            scr = o.screen().availableGeometry() if o.screen() else None
+            if scr is not None and not scr.intersects(o.frameGeometry()):
+                o.move(scr.center() - o.rect().center())
+        except Exception:
+            pass
+
+    # ── κύριο παράθυρο
+    def watch_main(self, w):
+        """Επαναφορά + παρακολούθηση: στήλες πινάκων και διαχωριστικά."""
+        from PyQt6.QtWidgets import QSplitter
+        for h in w.findChildren(QHeaderView):
+            if h.orientation() != Qt.Orientation.Horizontal:
+                continue
+            k = self.header_key(h)
+            if not k:
+                continue
+            if self.get(k):
+                try:
+                    h.restoreState(self._ba(self.get(k)))
+                except Exception:
+                    pass
+            h.sectionResized.connect(lambda *_a, h=h: self._save_hdr(h))
+            h.sortIndicatorChanged.connect(lambda *_a, h=h: self._save_hdr(h))
+        for i, sp in enumerate(w.findChildren(QSplitter)):
+            k = f"spl:{i}:{sp.count()}:{int(sp.orientation() == Qt.Orientation.Horizontal)}"
+            if self.get(k):
+                QTimer.singleShot(50, lambda sp=sp, k=k: sp.restoreState(self._ba(self.get(k))))
+            sp.splitterMoved.connect(lambda *_a, sp=sp, k=k: self.put(k, self._b64(sp.saveState())))
+
+    def _save_hdr(self, h):
+        k = self.header_key(h)
+        if k:
+            self.put(k, self._b64(h.saveState()))
+
+
 class UiFix(QObject):
     """Προσαρμογή όλης της εφαρμογής σε μικρές/μεγάλες οθόνες και κλίμακες Windows:
     • λίστες: σωστό ύψος γραμμής, αναδίπλωση μεγάλων κειμένων αντί για οριζόντια κύλιση
@@ -15605,6 +15858,7 @@ class LoginDialog(QDialog):
 class UsersDialog(QDialog):
     """👥 Χρήστες & ρόλοι: ποιος κάνει τι · PIN ανά άτομο · πρόσκληση με ένα κλικ."""
     COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός"]
+    MASK = "•••••• (ορισμένο)"
 
     def __init__(self, win):
         super().__init__(win)
@@ -15617,7 +15871,8 @@ class UsersDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(WrapLabel(
             "<h2>👥 Χρήστες & ρόλοι</h2>Κάθε άτομο έχει <b>δικό του PIN</b> → η εφαρμογή ξέρει ποιος είναι, τι επιτρέπεται "
-            "να κάνει και γράφει το όνομά του σε κάθε εγγραφή. Το PIN μπαίνει μόνο του στην <b>📨 πρόσκληση</b>."))
+            "να κάνει και γράφει το όνομά του σε κάθε εγγραφή. <b>Το PIN το γράφεις εσύ</b> (διπλό κλικ στη στήλη PIN, "
+            "4–8 ψηφία) και μένει σταθερό. Μπαίνει μόνο του στην <b>📨 πρόσκληση</b>."))
         # πίνακας δικαιωμάτων
         mx = "<table cellspacing=0 cellpadding=3 style='border-collapse:collapse'><tr><th></th>" + "".join(
             f"<th style='padding:0 8px'>{_h(role_label(r))}</th>" for r in ROLE_ORDER) + "</tr>"
@@ -15652,12 +15907,17 @@ class UsersDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self.plain = {}             # PIN που γράφτηκαν τώρα (μόνο στη μνήμη – αποθηκεύεται μόνο το αποτύπωμα)
+        for u in self.users:        # παλιά απλά PIN → γνωστά σε αυτό το παράθυρο, θα κρυπτογραφηθούν στην αποθήκευση
+            if u.get("pin"):
+                self.plain[u["id"]] = str(u.pop("pin"))
         if not self.users:
-            # πρώτος χρήστης: εσύ, ως Admin – το PIN μπαίνει μόνο του στις ρυθμίσεις σου
-            self.users.append({"id": new_id(), "name": win.cfg.get("user") or getpass.getuser(), "role": "admin",
-                               "pin": new_pin(win.store.data), "active": True, "_me": True})
-            self.note.setText(f"ℹ Πρώτος χρήστης είσαι <b>εσύ (Admin)</b> με PIN <b>{self.users[0]['pin']}</b> – κράτα το! "
-                              "Με την αποθήκευση μπαίνεις αυτόματα ως Admin σε αυτό το PC.")
+            # πρώτος χρήστης: εσύ, ως Admin
+            uid = new_id()
+            self.users.append({"id": uid, "name": win.cfg.get("user") or getpass.getuser(), "role": "admin",
+                               "active": True, "_me": True})
+            self.note.setText("ℹ Πρώτος χρήστης είσαι <b>εσύ (Admin)</b>: γράψε το PIN σου (διπλό κλικ στη στήλη PIN) "
+                              "και κράτα το! Με την αποθήκευση μπαίνεις αυτόματα ως Admin σε αυτό το PC.")
         self._fill()
 
     def _roles_for(self, cur):
@@ -15678,8 +15938,10 @@ class UsersDialog(QDialog):
             cb.setCurrentIndex(max(0, cb.findData(u.get("role", "site_engineer"))))
             cb.setEnabled(not locked)
             self.tbl.setCellWidget(r, 1, cb)
-            pin = QTableWidgetItem(str(u.get("pin", "")))
-            pin.setFlags(pin.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            known = self.plain.get(u["id"])
+            pin = QTableWidgetItem(known if known else (self.MASK if has_pin(u) else ""))
+            pin.setToolTip("Διπλό κλικ → γράψε το PIN που θέλεις (4–8 ψηφία). Μένει σταθερό.\n"
+                           "🔐 Αποθηκεύεται κρυπτογραφημένο – μετά δεν φαίνεται (••••••).")
             f_ = pin.font(); f_.setFamily("Consolas"); f_.setBold(True); pin.setFont(f_)
             self.tbl.setItem(r, 2, pin)
             self.tbl.setItem(r, 3, QTableWidgetItem(u.get("phone", "")))
@@ -15688,7 +15950,7 @@ class UsersDialog(QDialog):
             w_ = QWidget(); hl = QHBoxLayout(w_); hl.setContentsMargins(8, 0, 0, 0); hl.addWidget(ck)
             self.tbl.setCellWidget(r, 5, w_)
             if locked:
-                for c in (0, 3, 4):
+                for c in (0, 2, 3, 4):
                     self.tbl.item(r, c).setFlags(self.tbl.item(r, c).flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.tbl.resizeColumnsToContents()
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -15696,6 +15958,11 @@ class UsersDialog(QDialog):
     def _collect(self):
         for r, u in enumerate(self.users):
             u["name"] = self.tbl.item(r, 0).text().strip()
+            t_ = self.tbl.item(r, 2).text().strip()
+            if t_ and t_ != self.MASK:
+                self.plain[u["id"]] = t_
+            elif not t_:
+                self.plain.pop(u["id"], None)
             u["role"] = self.tbl.cellWidget(r, 1).currentData()
             u["phone"] = self.tbl.item(r, 3).text().strip()
             u["email"] = self.tbl.item(r, 4).text().strip()
@@ -15707,8 +15974,7 @@ class UsersDialog(QDialog):
 
     def add(self):
         self._collect()
-        self.users.append({"id": new_id(), "name": "", "role": "site_engineer",
-                           "pin": new_pin({"users": self.users}), "active": True})
+        self.users.append({"id": new_id(), "name": "", "role": "site_engineer", "active": True})
         self._fill()
         self.tbl.setCurrentCell(len(self.users) - 1, 0)
         self.tbl.editItem(self.tbl.item(len(self.users) - 1, 0))
@@ -15722,7 +15988,10 @@ class UsersDialog(QDialog):
         if u.get("role") == "admin" and not self.is_admin:
             return
         if ask(self, "Νέο PIN", f"Νέο PIN για «{u.get('name')}»; Το παλιό σταματά να δουλεύει (θα χρειαστεί νέα πρόσκληση)."):
-            u["pin"] = new_pin({"users": self.users})
+            p_ = new_pin({"users": self.users})
+            while p_ in self.plain.values():
+                p_ = new_pin({"users": self.users})
+            self.plain[u["id"]] = p_
             self._fill()
 
     def delete(self):
@@ -15743,6 +16012,19 @@ class UsersDialog(QDialog):
         names = [u["name"] for u in self.users]
         if any(not n for n in names):
             return "Κάθε χρήστης θέλει όνομα."
+        for u in self.users:
+            p_ = self.plain.get(u["id"])
+            if p_ is None:
+                if not has_pin(u):
+                    return f"Ο/Η «{u['name']}» δεν έχει PIN: διπλό κλικ στη στήλη PIN και γράψε ένα (4–8 ψηφία)."
+                continue
+            if not (p_.isdigit() and 4 <= len(p_) <= 8):
+                return f"Το PIN του «{u['name']}» πρέπει να είναι 4 έως 8 ψηφία (μόνο αριθμοί)."
+            for o in self.users:
+                if o is u:
+                    continue
+                if self.plain.get(o["id"]) == p_ or (o["id"] not in self.plain and pin_ok(o, p_)):
+                    return f"Το PIN του «{u['name']}» το έχει ήδη ο/η «{o['name']}» – κάθε άτομο θέλει δικό του PIN."
         if len(set(n.lower() for n in names)) != len(names):
             return "Δύο χρήστες έχουν το ίδιο όνομα."
         if self.users and not any(u["role"] == "admin" and u.get("active", True) for u in self.users):
@@ -15755,12 +16037,22 @@ class UsersDialog(QDialog):
             QMessageBox.warning(self, "Χρήστες", err)
             return
         mine = next((u for u in self.users if u.pop("_me", False)), None)
+        # άλλαξες το δικό σου PIN → ενημερώνεται και η σύνδεση αυτού του PC
+        lu = getattr(self.win, "login_user", None)
+        me_now = next((u for u in self.users if lu and u.get("id") == lu.get("id")), None)
+        if me_now and not mine:
+            mine = me_now
+        for u in self.users:                     # 🔐 μόνο αποτύπωμα – το PIN δεν γράφεται πουθενά
+            if u["id"] in self.plain:
+                u["pin_h"] = pin_hash(self.plain[u["id"]])
+            u.pop("pin", None)
         self.win.store.data["users"] = self.users
         sc = self.win.store.data.setdefault("site_cfg", {})
         sc["shared_role"] = self.cb_shared.currentData()
         self.win.store.data.pop("shared_role", None)
         if mine:
-            self.win._set_login(mine, str(mine["pin"]), True)
+            mp = self.plain.get(mine["id"]) or self.win.cfg.get("login_pin") or self.win.cfg.get("server_pin", "")
+            self.win._set_login(mine, str(mp), True)
         self.win._save()
         self.win.refresh_role()
         self.win.sync_soon()
@@ -15777,6 +16069,20 @@ class UsersDialog(QDialog):
             return
         u = dict(self.users[r])
         u.pop("_me", None)
+        p_ = self.plain.get(u["id"])
+        if not p_:
+            # το PIN είναι κρυπτογραφημένο: για την πρόσκληση το γράφεις (ή βάζεις νέο στη στήλη PIN)
+            p_, ok = QInputDialog.getText(self, "📨 Πρόσκληση", f"Το PIN του/της «{u['name']}» είναι κρυπτογραφημένο.\n"
+                                          "Γράψε το για να μπει στην πρόσκληση (ή άλλαξέ το στη στήλη PIN):",
+                                          QLineEdit.EchoMode.Password)
+            if not ok or not p_:
+                return
+            if not pin_ok(u, p_.strip()):
+                QMessageBox.warning(self, "Πρόσκληση", "Λάθος PIN.")
+                return
+            p_ = p_.strip()
+        u["pin"] = p_                             # μόνο για το κείμενο της πρόσκλησης (δεν αποθηκεύεται)
+        u.pop("pin_h", None)
         # αποθήκευση πρώτα, ώστε ο server να γνωρίζει το PIN
         self.save()
         QTimer.singleShot(100, lambda: self.win.phone_dialog(user=u))
@@ -17973,6 +18279,8 @@ class MainWindow(QMainWindow):
         self._build_add_menu()
         self._fill_library()
         self._apply_ro()
+        if users_secure(self.store.data) and not self.readonly:     # 🔐 παλιά απλά PIN → κρυπτογραφημένα
+            self._save()
         self.login_user = None
         self.do_login(startup=True)          # 🔑 με χρήστες: όνομα + PIN → σωστά μενού
         self.apply_role_ui()
@@ -18106,7 +18414,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "🔑 Αλλαγή χρήστη…", self.switch_user)
-        self._act(m, "Έξοδος", self.close)
+        self._act(m, "Έξοδος", self.quit_app)
         self._menu_export(mb.addMenu("Εξαγωγή"))
         self._menu_import(mb.addMenu("Εισαγωγή"))
         self.m_view = mb.addMenu("Προβολή")          # γεμίζει στο τέλος (χρειάζεται τις καρτέλες)
@@ -18415,6 +18723,7 @@ class MainWindow(QMainWindow):
         table_excel(self.w_tbl, rebuild=lambda: self.refresh_weather(), stretch=True)
         self.w_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.w_tbl.itemChanged.connect(self._w_changed)
+        self.w_tbl.cellClicked.connect(self._w_clicked)
         l5.addWidget(self.w_tbl, 1)
         self.tab_weather = w5
         self.tabs.addTab(w5, "🌦 Καιρός && Διακοπές")
@@ -18582,6 +18891,12 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, e):
         super().changeEvent(e)
+        try:
+            if e.type() == e.Type.WindowStateChange and self.isMinimized() and self.cfg.get("tray_close", True) \
+                    and getattr(self, "tray", None) is not None and self.tray.isVisible():
+                QTimer.singleShot(0, self._to_tray)   # 🗕 σε PC-server → στο tray
+        except Exception:
+            pass
         try:
             if e.type() == e.Type.ActivationChange and self.isActiveWindow() and not self.readonly:
                 QTimer.singleShot(200, self._auto_pull)
@@ -20364,13 +20679,21 @@ class MainWindow(QMainWindow):
         for r, d in enumerate(dates):
             x = w.get(d, {})
             pd_ = parse_date(d)
-            vals = [fmt_date(d), GR_DAYS[pd_.weekday()] if pd_ else "", wmo_text(x.get("code")) if x else "",
+            vals = [fmt_date(d), GR_DAYS[pd_.weekday()] if pd_ else "",
+                    ((wmo_text(x.get("code")) + ("  ✍" if x.get("manual") else "")) if x else "") or "＋",
                     f"{x['tmax']:.1f}" if x.get("tmax") is not None else "",
                     f"{x['tmin']:.1f}" if x.get("tmin") is not None else "",
                     f"{x.get('precip', 0):.1f}" if x else ""]
+            ed_ok = not self.readonly and self.can("diary")
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
-                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if not (col in (3, 4, 5) and ed_ok):
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if col == 2:
+                    it.setToolTip("Κλικ → αλλαγή καιρού με το χέρι (π.χ. Μπόρες → Χιόνι)" +
+                                  ("\n✍ = αλλάχτηκε με το χέρι" if x.get("manual") else ""))
+                elif col in (3, 4, 5) and ed_ok:
+                    it.setToolTip("Διπλό κλικ → γράψε την τιμή με το χέρι")
                 if col in (3, 4, 5):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == 5 and x and x.get("precip", 0) >= rain:
@@ -20396,6 +20719,57 @@ class MainWindow(QMainWindow):
         table_autosize_once(self.w_tbl)
         self.w_tbl.blockSignals(False)
 
+    def _w_clicked(self, row, col):
+        """🌦 Κλικ στον καιρό → επιλογή με το χέρι."""
+        if col != 2 or self.readonly:
+            return
+        if not self.need("diary"):
+            return
+        r = orig_row(self.w_tbl, row)
+        if r >= len(self.w_dates):
+            return
+        d = self.w_dates[r]
+        p = self.project
+        cur = (p.get("weather") or {}).get(d) or {}
+        m = QMenu(self)
+        m.addSection(f"Καιρός {fmt_date(d)}")
+        for code, lab in WX_MANUAL:
+            a = m.addAction(lab)
+            a.setCheckable(True)
+            a.setChecked(cur.get("code") is not None and wmo_text(cur.get("code")) == lab)
+            a.triggered.connect(lambda _=False, c=code: self._w_set(d, code=c))
+        m.addSeparator()
+        a = m.addAction("↺ Αυτόματα (από το internet)")
+        a.setEnabled(bool(cur.get("manual")))
+        a.triggered.connect(lambda: self._w_auto(d))
+        rect = self.w_tbl.visualItemRect(self.w_tbl.item(row, col))
+        m.exec(self.w_tbl.viewport().mapToGlobal(rect.bottomLeft()))
+
+    def _w_set(self, d, **vals):
+        p = self.project
+        x = dict((p.setdefault("weather", {})).get(d) or {})
+        if "auto" not in x and not x.get("manual") and x:
+            x["auto"] = {k: x.get(k) for k in ("code", "tmax", "tmin", "precip")}   # για επαναφορά
+        x.update(vals)
+        x["manual"] = True
+        x["mt"] = now_ms()
+        x.setdefault("precip", 0.0)
+        p["weather"][d] = x
+        self._save()
+        QTimer.singleShot(0, self.refresh)
+
+    def _w_auto(self, d):
+        p = self.project
+        x = (p.get("weather") or {}).get(d) or {}
+        a = x.get("auto")
+        if a:
+            p["weather"][d] = {k: v for k, v in a.items() if v is not None}
+        else:
+            p["weather"].pop(d, None)
+            QTimer.singleShot(500, lambda: self.weather_fetch(True))
+        self._save()
+        QTimer.singleShot(0, self.refresh)
+
     def _w_changed(self, item):
         if self.readonly:
             return
@@ -20405,6 +20779,14 @@ class MainWindow(QMainWindow):
         d = self.w_dates[r]
         p = self.project
         stops = p.setdefault("stop_days", [])
+        if col in (3, 4, 5):                      # ✍ θερμοκρασία / βροχή με το χέρι
+            try:
+                v = float(item.text().replace(",", ".").strip())
+            except ValueError:
+                QTimer.singleShot(0, self.refresh)
+                return
+            self._w_set(d, **{{3: "tmax", 4: "tmin", 5: "precip"}[col]: v})
+            return
         if col == 6:
             on = item.checkState() == Qt.CheckState.Checked
             ex = next((s for s in stops if s["date"] == d), None)
@@ -20488,7 +20870,10 @@ class MainWindow(QMainWindow):
             if pp is None or not w:
                 return
             before = len(pp.get("weather", {}))
-            pp.setdefault("weather", {}).update(w)
+            pw = pp.setdefault("weather", {})
+            for d_, v_ in w.items():                 # ✍ οι χειροκίνητες αλλαγές δεν σβήνουν
+                if not (pw.get(d_) or {}).get("manual"):
+                    pw[d_] = v_
             self._save()
             self.refresh()
             added = len(pp["weather"]) - before
@@ -20732,7 +21117,7 @@ class MainWindow(QMainWindow):
                              lambda on: (self.btn_gantt.setChecked(on), self.toggle_gantt()))
         self.btn_gantt.toggled.connect(lambda on: self.a_v_gantt.setChecked(on))
         chk(m, "🧩 Πάνελ ανάλυσης δεξιά στις Εργασίες", not self.btn_gantt.isChecked(),
-            lambda on: self.parts.setVisible(on))
+            lambda on: (self.parts.setVisible(on), self._ui() and self._ui().put("parts_on", bool(on))))
         chk(m, "⛔ Μη εργάσιμες ημέρες στο ημερολόγιο", self.ck_log_nw.isChecked(), self.ck_log_nw.setChecked)
         m.addAction("⊞ Άνοιγμα όλης της ανάλυσης", lambda: self._tasks_expand(True))
         m.addAction("⊟ Κλείσιμο της ανάλυσης", lambda: self._tasks_expand(False))
@@ -20764,11 +21149,70 @@ class MainWindow(QMainWindow):
             grp3.addAction(a)
             mlg.addAction(a)
         m.addSeparator()
-        chk(m, "🖥 Πλήρης οθόνη", self.isFullScreen(), lambda on: self.showFullScreen() if on else self.showMaximized(),
-            sc="F11")
+        _ui0 = getattr(QApplication.instance(), "_uistate", None)
+        chk(m, "🔔 Ειδοποιήσεις (συγχρονισμός, εγγραφές κινητών…)", bool(cfg.get("notify", True)),
+            lambda on: self._view_set("notify", on, lambda *_: None))
+        chk(m, "🗕 PC-server: ✕ / ελαχιστοποίηση → στο tray", bool(cfg.get("tray_close", True)),
+            lambda on: self._view_set("tray_close", on, lambda *_: None))
+        self.a_v_full = chk(m, "🖥 Πλήρης οθόνη (θυμάται την επιλογή)",
+                            bool(_ui0.get("fullscreen", True) if _ui0 else True),
+                            self._set_fullscreen, sc="F11")
+
+    def _ui(self):
+        return getattr(QApplication.instance(), "_uistate", None)
+
+    def restore_ui(self):
+        """💾 Επαναφορά: πλήρης οθόνη (προεπιλογή), μέγεθος/θέση, καρτέλα, πάνελ ανάλυσης, στήλες, διαχωριστικά."""
+        ui = self._ui()
+        if ui is None:
+            return
+        cfg = load_config()
+        g = ui.get("main_geom")
+        if g:
+            self.restoreGeometry(ui._ba(g))
+        ui.watch_main(self)
+        if ui.get("fullscreen", cfg.get("fullscreen", True)):
+            self.showFullScreen()
+        elif ui.get("maximized", True):
+            self.showMaximized()
+        po = ui.get("parts_on", cfg.get("parts_on"))
+        if po is not None and hasattr(self, "parts") and not self.btn_gantt.isChecked():
+            self.parts.setVisible(bool(po))
+        k = ui.get("ui_tab")
+        if k and k in getattr(self, "_tab_ids", {}):
+            w_ = self._tab_ids[k]
+            if self.tabs.isTabVisible(self.tabs.indexOf(w_)):
+                self.tabs.setCurrentWidget(w_)
+        if not getattr(self, "_ui_tab_hooked", False):
+            self._ui_tab_hooked = True
+            self.tabs.currentChanged.connect(self._ui_tab_changed)
+
+    def _ui_tab_changed(self, *_):
+        w_ = self.tabs.currentWidget()
+        k = next((k for k, x in self._tab_ids.items() if x is w_), None)
+        if k and self._ui() is not None:
+            self._ui().put("ui_tab", k)
+
+    def _set_fullscreen(self, on):
+        self.showFullScreen() if on else self.showMaximized()
+        if self._ui() is not None:
+            self._ui().put("fullscreen", bool(on)); self._ui().put("maximized", True)
+
+    def _save_ui(self):
+        ui = self._ui()
+        if ui is None:
+            return
+        if not self.isFullScreen() and not self.isMaximized():
+            ui.put("main_geom", ui._b64(self.saveGeometry()))
+        ui.put("fullscreen", self.isFullScreen())
+        ui.put("maximized", self.isMaximized() or self.isFullScreen())
+        if hasattr(self, "parts"):
+            ui.put("parts_on", self.parts.isVisible())
+        ui.flush()
 
     def _view_set(self, key, on, fn):
         fn(on)
+        self.cfg[key] = bool(on)
         cfg = load_config(); cfg[key] = bool(on); save_config(cfg)
 
     def _set_header_visible(self, on):
@@ -21667,6 +22111,8 @@ class MainWindow(QMainWindow):
             self.host.admin.rec = self.cfg.get("host_admin") or {}
             self.host.admin.shell = self.cfg.get("host_admin_shell", True) is not False
             self.host.admin.restart_cb = lambda: self.bridge.sig.emit((self._restart_host, False, {}, threading.Event()))
+            self.host.notify_cb = lambda t_, x_: self.bridge.sig.emit(
+                (lambda: self.tray_notify(t_, x_), False, {}, threading.Event()))
             try:
                 self.host.serve(background=True)
                 self._sync_label(f"📡 Server: {', '.join(local_ips()[:1]) or 'localhost'}:{port}", "#27ae60")
@@ -21677,6 +22123,7 @@ class MainWindow(QMainWindow):
         else:
             self._sync_label("📴 Χωρίς server", T["faint"])
             self._local_mailer(True)
+        QTimer.singleShot(0, self.tray_setup)
 
     def _local_mailer(self, on):
         """Χωρίς server: τα αυτόματα email τα στέλνει αυτό το PC όσο είναι ανοιχτό."""
@@ -21694,6 +22141,72 @@ class MainWindow(QMainWindow):
                 self._save()
             br.run(fn)
         self.mailer = MailScheduler(lambda: self.store.data, br.run, sent)
+
+    # ── 🔔 Tray (PC-server): ✕ / ελαχιστοποίηση → συνεχίζει στο tray με ειδοποιήσεις
+    def tray_setup(self):
+        from PyQt6.QtWidgets import QSystemTrayIcon
+        on = self.cfg.get("sync_mode") == "host" and QSystemTrayIcon.isSystemTrayAvailable()
+        if not on:
+            if getattr(self, "tray", None):
+                self.tray.hide()
+            QApplication.instance().setQuitOnLastWindowClosed(True)
+            return
+        if not getattr(self, "tray", None):
+            self.tray = QSystemTrayIcon(QIcon(logo_pixmap(64)), self)
+            m = QMenu(self)
+            m.addAction("🏗 Άνοιγμα SiteLeader", self.tray_show)
+            self.a_tray_srv = m.addAction("📡 Server"); self.a_tray_srv.setEnabled(False)
+            m.addSeparator()
+            a = m.addAction("🔔 Ειδοποιήσεις"); a.setCheckable(True)
+            a.setChecked(bool(self.cfg.get("notify", True)))
+            a.toggled.connect(lambda on_: self._view_set("notify", on_, lambda *_: None))
+            m.addSeparator()
+            m.addAction("⏻ Έξοδος (σταματά τον server)", self.quit_app)
+            self.tray.setContextMenu(m)
+            self.tray.activated.connect(lambda r: self.tray_show() if r in (
+                QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick) else None)
+            self.tray.messageClicked.connect(self.tray_show)
+        port = self.host.port if self.host else self.cfg.get("host_port", SERVER_PORT)
+        ip = (local_ips() or ["localhost"])[0]
+        self.tray.setToolTip(f"SiteLeader v{APP_VERSION} · 📡 server {ip}:{port}")
+        self.a_tray_srv.setText(f"📡 Server: {ip}:{port}")
+        self.tray.show()
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+
+    def tray_show(self):
+        if load_config().get("fullscreen", False) or (self._ui() and self._ui().get("fullscreen", False)):
+            self.showFullScreen()
+        else:
+            self.showMaximized()
+        self.raise_()
+        self.activateWindow()
+
+    def tray_notify(self, title, text):
+        if not self.cfg.get("notify", True):
+            return
+        tr_ = getattr(self, "tray", None)
+        if tr_ is not None and tr_.isVisible():
+            from PyQt6.QtWidgets import QSystemTrayIcon
+            tr_.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 7000)
+        elif self.isVisible():
+            self.statusBar().showMessage(f"🔔 {title}: {text.splitlines()[0] if text else ''}", 8000)
+
+    def quit_app(self):
+        self._really_quit = True
+        self.close()
+        QTimer.singleShot(0, QApplication.instance().quit)
+
+    def _to_tray(self):
+        tr_ = getattr(self, "tray", None)
+        if tr_ is None or not tr_.isVisible():
+            return False
+        self._save_ui()
+        self.hide()
+        if not getattr(self, "_tray_told", False):
+            self._tray_told = True
+            self.tray_notify("SiteLeader συνεχίζει εδώ", "Ο server τρέχει στο παρασκήνιο. Κλικ στο εικονίδιο για άνοιγμα · "
+                                                         "δεξί κλικ → Έξοδος για τερματισμό.")
+        return True
 
     def _sync_teardown(self):
         self._local_mailer(False)
@@ -21832,8 +22345,9 @@ class MainWindow(QMainWindow):
         ru = {x.get("id"): x for x in (remote or {}).get("users", [])}
         for x in merged.get("users", []):        # PIN: ό,τι ξέρει ο server (τα κρυμμένα PIN δεν σβήνουν τα αληθινά)
             r_ = ru.get(x.get("id"))
-            if r_ is not None and r_.get("pin") and r_.get("pin") != x.get("pin"):
-                x["pin"] = r_["pin"]
+            if r_ is not None and r_.get("pin_h") and r_.get("pin_h") != x.get("pin_h"):
+                x["pin_h"] = r_["pin_h"]
+            x.pop("pin", None) if r_ is not None and r_.get("pin_h") else None
         real = [p for p in merged["projects"] if not (p.get("_placeholder") and not p["tasks"])]
         if real and len(real) < len(merged["projects"]):
             merged["projects"] = real
@@ -21884,8 +22398,8 @@ class MainWindow(QMainWindow):
 
     def check_pin(self, u, pin):
         """→ (ok, μήνυμα). Τοπικά αν ξέρουμε το PIN, αλλιώς ρωτάμε τον server."""
-        if u.get("pin"):
-            return (str(u["pin"]) == pin), "✖ Λάθος PIN"
+        if has_pin(u):
+            return pin_ok(u, pin), "✖ Λάθος PIN"
         if self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url"):
             url = getattr(self, "_active_url", None) or norm_url(self.cfg["server_url"])
             try:
@@ -21923,7 +22437,7 @@ class MainWindow(QMainWindow):
         if startup and rid:
             u = next((x for x in users if x.get("id") == rid), None)
             pin = self.cfg.get("login_pin") or ""
-            if u and pin and (not u.get("pin") or str(u["pin"]) == pin):
+            if u and pin and (not has_pin(u) or pin_ok(u, pin)):
                 self._set_login(u, pin, True)
                 return True
         d = LoginDialog(self, users, rid or (getattr(self, "login_user", None) or {}).get("id"), startup)
@@ -22086,6 +22600,13 @@ class MainWindow(QMainWindow):
         PhoneDialog(self, urls, pin, host, user=user).exec()
 
     def closeEvent(self, ev):
+        if not getattr(self, "_really_quit", False) and self.cfg.get("tray_close", True) and self._to_tray():
+            ev.ignore()                           # ✕ σε PC-server → στο tray (ο server συνεχίζει)
+            return
+        try:
+            self._save_ui()                       # 💾 πώς ήταν το παράθυρο
+        except Exception:
+            pass
         try:
             if not self.readonly:
                 self._autosave_tick()
@@ -23793,6 +24314,8 @@ def main():
     app.setFont(QFont("Segoe UI", int(cfg.get("font_pt", 10))))
     app._uifix = UiFix(app)
     app.installEventFilter(app._uifix)
+    app._uistate = UiState(app)
+    app.installEventFilter(app._uistate)
     if sp:
         sp.step(0.35, "Άνοιγμα έργων και βάσεων δεδομένων…")
     w = MainWindow()
@@ -23802,6 +24325,7 @@ def main():
     else:
         w.show()
     QTimer.singleShot(0, w.fit_layout)
+    QTimer.singleShot(700 if sp else 0, w.restore_ui)      # 💾 όπως το είχες (πλήρης οθόνη, καρτέλα, στήλες…)
     code = app.exec()
     if not w.readonly:
         remove_lock(w.store.dir, w.me)
