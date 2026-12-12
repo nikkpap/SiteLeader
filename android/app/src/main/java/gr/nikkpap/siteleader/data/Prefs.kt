@@ -53,6 +53,10 @@ class Prefs(ctx: Context) {
         get() = sp.getString("server_host", "") ?: ""
         set(v) = sp.edit().putString("server_host", v).apply()
     /** 🦺 τελευταία ημέρα που ειδοποιήθηκε για λήξεις H&S */
+    /** πότε φορτώθηκαν τελευταία φορά τα στοιχεία από τον server (για offline) */
+    var cachedAt: Long
+        get() = sp.getLong("cached_at", 0L)
+        set(v) = sp.edit().putLong("cached_at", v).apply()
     var hsNotifiedDay: String
         get() = sp.getString("hs_notified", "") ?: ""
         set(v) = sp.edit().putString("hs_notified", v).apply()

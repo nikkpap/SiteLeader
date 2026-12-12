@@ -361,7 +361,7 @@ fun Main(vm: MainViewModel) {
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
                 Scr.Settings -> SettingsScreen(vm)
-                Scr.HsS -> if (p != null) HsScreen(p) { go(Scr.HsItemS(it.id)) } else Empty("Χωρίς έργο")
+                Scr.HsS -> if (p != null) HsScreen(p, offline = { vm.cacheHsFiles() }) { go(Scr.HsItemS(it.id)) } else Empty("Χωρίς έργο")
                 is Scr.HsItemS -> p?.hs?.firstOrNull { it.id == top.id }?.let { HsItemScreen(vm, p, it) } ?: Empty("Δεν βρέθηκε")
             }
         }
@@ -480,6 +480,15 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
                 }
                 if (p.hs.isNotEmpty()) BigButton("🦺 H&S – έγγραφα, λήξεις, φωτογραφίες", Orange, Modifier.fillMaxWidth()) { a.hs() }
             }
+        }
+        if (vm.online == false) item(span = full) {
+            val at = vm.prefs.cachedAt
+            val pl = vm.pendingLogs()
+            GuideCard("📴 Εκτός σύνδεσης – βλέπεις τα στοιχεία " + (if (at > 0) "της " +
+                java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(at)) else "που υπάρχουν στο κινητό") +
+                ". Ό,τι γράφεις κρατιέται και στέλνεται μόνο του μόλις βρεθεί σύνδεση." +
+                (if (vm.pending > 0) "\n⏳ ${vm.pending} σε αναμονή" else "") +
+                pl.take(5).joinToString("") { "\n   📓 $it" }, Color(0xFFE8EAF6))
         }
         guideText(p)?.let { g -> item(span = full) { GuideCard(g) } }
         if (!vm.me.legacy) item(span = full) {
@@ -823,6 +832,38 @@ fun LogScreen(vm: MainViewModel, p: ProjectV, taskId: String?, done: () -> Unit)
         val txt = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!txt.isNullOrBlank()) notes = if (notes.isBlank()) txt else "$notes $txt"
     }
+    // 🎙 όλη η καταγραφή με μία φράση → συμπληρώνει μόνος του τον οδηγό
+    var heard by remember { mutableStateOf<String?>(null) }
+    val voiceAll = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val txt = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!txt.isNullOrBlank()) {
+            val v = gr.nikkpap.siteleader.data.Voice.parse(txt, p)
+            gr.nikkpap.siteleader.data.AppLog.add("voice: «$txt» → score ${v.score}")
+            notes = if (notes.isBlank()) txt else "$notes $txt"
+            if (v.crew.isNotEmpty()) { lines.clear(); lines.addAll(v.crew) }
+            v.machines.forEach { if (it !in machines) machines.add(it) }
+            v.pct?.let { pct = it.toFloat(); usePct = true }
+            v.qty?.let { qty = if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }
+            if (v.done) finished = true
+            if (v.task != null) {
+                sel = v.task
+                if (v.pct == null) pct = v.task.second.progress.toFloat()
+                if (lines.isEmpty()) lines.addAll(p.lastCrew)
+                step = 2
+            } else q = txt.split(Regex("[,.]")).firstOrNull()?.trim()?.take(30) ?: ""
+            heard = "🎙 «$txt»\n" + v.summary().ifBlank { "Δεν βρέθηκε εργασία – διάλεξέ την από τη λίστα." } +
+                if (v.task == null && v.summary().isNotBlank()) "\n→ διάλεξε την εργασία από τη λίστα" else ""
+        }
+    }
+    fun listen() {
+        val i = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "el-GR")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "π.χ. «Ζυγός 3 σκυροδέτηση, 4 άτομα Ζάχος, ένα JCB, 80%»")
+        try { voiceAll.launch(i) } catch (e: Exception) {
+            android.widget.Toast.makeText(ctx, "Η φωνητική υπαγόρευση δεν υπάρχει στο κινητό", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     val t = sel?.second
 
     fun save(mergeInto: LogLine?) {
@@ -842,6 +883,9 @@ fun LogScreen(vm: MainViewModel, p: ProjectV, taskId: String?, done: () -> Unit)
             // ── 1. ΤΙ ΔΟΥΛΕΨΑΜΕ
             1 -> {
                 Text("Τι δουλέψατε σήμερα;", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp))
+                BigButton("🎙 Πες τα όλα με μια φράση", Navy, Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { listen() }
+                heard?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp)) }
                 OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 14.dp), singleLine = true,
                     label = { Text("🔍 Αναζήτηση (π.χ. εκσκαφή, ζυγός 3)") })
                 val f = fold(q.trim())
@@ -876,6 +920,7 @@ fun LogScreen(vm: MainViewModel, p: ProjectV, taskId: String?, done: () -> Unit)
             ) {
                 if (t != null) Text("${statusIcon(t.status)} ${sel?.first?.name} · ${t.name}", fontWeight = FontWeight.Bold,
                     color = Navy, modifier = Modifier.clickable { step = 1 })
+                heard?.let { GuideCard("$it\n\nΈλεγξε και πάτα «Επόμενο» – ό,τι λείπει το συμπληρώνεις.") }
                 Text("Ποιοι δούλεψαν;", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (p.lastCrew.isNotEmpty()) OutlinedButton(onClick = { lines.clear(); lines.addAll(p.lastCrew) }, Modifier.weight(1f)) {

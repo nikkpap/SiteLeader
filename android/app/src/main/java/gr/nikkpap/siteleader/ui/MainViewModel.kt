@@ -179,6 +179,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             prefs.cachedView = js.toString()
+            prefs.cachedAt = System.currentTimeMillis()
             view = try { parseView(js) } catch (e: Exception) {
                 lastError = "Η εικόνα του έργου δεν διαβάστηκε: ${e.message ?: e.javaClass.simpleName}"
                 online = true; loading = false; return@launch
@@ -187,6 +188,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             online = true
             pinError = false
             lastError = null
+            if ((can("hs") || can("plan")) && System.currentTimeMillis() - hsCacheAt > 30 * 60_000 && unmetered()) {
+                hsCacheAt = System.currentTimeMillis()
+                launch(Dispatchers.IO) { cacheHsFilesNow() }
+            }
             AppLog.pendingCrash()?.let { c ->
                 launch(Dispatchers.IO) { if (postReport("💥 Αυτόματη αναφορά κατάρρευσης\n\n$c")) AppLog.clearCrash() }
             }
@@ -419,6 +424,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pending = prefs.queue().size
         message = UiMsg("📷 Το έγγραφο στέλνεται…")
         flush(); refresh()
+    }
+
+    // ── 📴 offline ──
+    private var hsCacheAt = 0L
+
+    private fun unmetered(): Boolean = runCatching {
+        val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+        !cm.isActiveNetworkMetered
+    }.getOrDefault(false)
+
+    /** Κατεβάζει όλα τα αρχεία H&S στο κινητό, ώστε να ανοίγουν και χωρίς σήμα. → πόσα νέα */
+    private fun cacheHsFilesNow(): Int {
+        val dir = File(getApplication<Application>().cacheDir, "files").apply { mkdirs() }
+        var n = 0
+        project?.hs?.flatMap { it.reqs }?.flatMap { it.files }?.distinct()?.forEach { path ->
+            val out = File(dir, path.substringAfterLast('/'))
+            if (!out.exists() || out.length() == 0L) {
+                runCatching { out.writeBytes(api().bytes("/files/" + Uri.encode(path, "/"), 60000)); n++ }
+            }
+        }
+        return n
+    }
+
+    fun cacheHsFiles() = viewModelScope.launch {
+        message = UiMsg("⬇ Αποθήκευση αρχείων H&S στο κινητό…")
+        val n = withContext(Dispatchers.IO) { cacheHsFilesNow() }
+        message = UiMsg("✔ Αρχεία H&S διαθέσιμα και χωρίς σήμα" + if (n > 0) " ($n νέα)" else "")
+    }
+
+    /** Εγγραφές που περιμένουν να σταλούν (για να φαίνονται και εκτός σύνδεσης). */
+    fun pendingLogs(): List<String> = prefs.queue().filter { it.optString("type") == "log_add" }.mapNotNull { o ->
+        val tid = o.optJSONObject("entry")?.optString("task") ?: o.optString("task")
+        project?.task(tid)?.let { (u, t) -> "${u.name} · ${t.name}" }
     }
 
     /** Άνοιγμα αρχείου από τον server (PDF, φωτογραφία…) με την κατάλληλη εφαρμογή του κινητού. */

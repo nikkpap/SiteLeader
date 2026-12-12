@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.30.0"
+APP_VERSION = "1.31.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3185,6 +3185,63 @@ def _gateway():
     return None
 
 
+_BK_SKIP_DIRS = ("backups", "__pycache__", "reports")
+
+
+def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader"):
+    """💾 Πλήρες αντίγραφο (δεδομένα + βάσεις έργων + φωτογραφίες/αρχεία) σε zip. → (διαδρομή, αρχεία)"""
+    import zipfile
+    import contextlib
+    bdir = dest_dir or os.path.join(store.dir, "backups")
+    os.makedirs(bdir, exist_ok=True)
+    fn = os.path.join(bdir, f"{prefix}-{dt.datetime.now():%Y%m%d-%H%M%S}.zip")
+    n = 0
+    tmp = fn + ".part"
+    with (lock or contextlib.nullcontext()), store.lock, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, ds, fs in os.walk(store.dir):
+            ds[:] = [d for d in ds if d not in _BK_SKIP_DIRS and not d.startswith(".")]
+            for f in fs:
+                full = os.path.join(root, f)
+                if f.endswith((".log", ".tmp", ".part")) or os.path.abspath(bdir) in os.path.abspath(full):
+                    continue
+                z.write(full, os.path.relpath(full, store.dir).replace("\\", "/")); n += 1
+    os.replace(tmp, fn)
+    olds = sorted(f for f in os.listdir(bdir) if f.startswith(prefix + "-") and f.endswith(".zip"))
+    for f in olds[:-max(1, int(keep))]:
+        try:
+            os.remove(os.path.join(bdir, f))
+        except Exception:
+            pass
+    return fn, n
+
+
+def restore_backup(store, src):
+    """♻ Επαναφορά από zip (διαδρομή ή bytes). Πρώτα κρατά αντίγραφο ασφαλείας της τωρινής κατάστασης."""
+    import zipfile
+    import io as _io
+    zf = zipfile.ZipFile(_io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src)
+    names = zf.namelist()
+    if DATA_NAME not in names:
+        raise RuntimeError(f"Δεν είναι backup του SiteLeader (λείπει το {DATA_NAME})")
+    for nm in names:
+        if nm.startswith("/") or ".." in nm.split("/"):
+            raise RuntimeError("Μη ασφαλές αρχείο μέσα στο zip")
+    safety, _n = make_backup(store, prefix="pre-restore", keep=5)
+    with store.lock:
+        # καθαρίζουμε τις βάσεις έργων (το backup τις έχει όλες)
+        for f in os.listdir(store.pdir):
+            if f.endswith(".sqlite"):
+                try:
+                    os.remove(os.path.join(store.pdir, f))
+                except Exception:
+                    pass
+        zf.extractall(store.dir)
+        store._rows = {}
+        store._main_json = None
+        store.load()
+    return len(names), safety
+
+
 class AdminJob:
     """Μια εντολή που τρέχει: κρατά την έξοδο (stdout+stderr) για ζωντανή προβολή."""
 
@@ -3617,25 +3674,7 @@ class ServerAdmin:
         if name == "audit":
             return "\n".join(_read(os.path.join(st.dir, "admin_audit.log")).splitlines()[-80:]) + "\n"
         if name == "backup":
-            import zipfile
-            bdir = os.path.join(st.dir, "backups")
-            os.makedirs(bdir, exist_ok=True)
-            fn = os.path.join(bdir, f"siteleader-{dt.datetime.now():%Y%m%d-%H%M%S}.zip")
-            n = 0
-            with self.srv.lock, zipfile.ZipFile(fn, "w", zipfile.ZIP_DEFLATED) as z:
-                for root, ds, fs in os.walk(st.dir):
-                    ds[:] = [d for d in ds if d not in ("backups", "__pycache__")]
-                    for f in fs:
-                        full = os.path.join(root, f)
-                        if f.endswith((".log", ".tmp")) or os.path.abspath(full) == os.path.abspath(fn):
-                            continue
-                        z.write(full, os.path.relpath(full, st.dir)); n += 1
-            olds = sorted(f for f in os.listdir(bdir) if f.startswith("siteleader-") and f.endswith(".zip"))
-            for f in olds[:-15]:
-                try:
-                    os.remove(os.path.join(bdir, f))
-                except Exception:
-                    pass
+            fn, n = make_backup(st, lock=self.srv.lock)
             return f"✔ Backup: {fn}\n  {n} αρχεία · {_fmt_bytes(os.path.getsize(fn))} (κρατιούνται τα 15 τελευταία)\n"
         if name == "backups":
             bdir = os.path.join(st.dir, "backups")
@@ -4016,8 +4055,8 @@ def mail_hs_now(data, cfg=None):
 class MailScheduler:
     """Ελέγχει κάθε 5′ αν ήρθε η ώρα για εβδομαδιαία αναφορά / H&S email (μία φορά τη βδομάδα)."""
 
-    def __init__(self, get_data, run, on_sent=None):
-        self.get_data, self.run, self.on_sent = get_data, run, on_sent
+    def __init__(self, get_data, run, on_sent=None, extra=None):
+        self.get_data, self.run, self.on_sent, self.extra = get_data, run, on_sent, extra
         self.stop_ev = threading.Event()
         self.last = {}
         threading.Thread(target=self._loop, daemon=True).start()
@@ -4033,6 +4072,11 @@ class MailScheduler:
 
     def tick(self, now=None):
         now = now or dt.datetime.now()
+        if self.extra:
+            try:
+                self.extra(now)
+            except Exception as ex:
+                print("⏰", ex, flush=True)
         data = self.run(lambda: copy.deepcopy(self.get_data()))
         cfg = mail_cfg(data)
         wk = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]}"
@@ -4123,6 +4167,26 @@ class SiteServer:
             return {"ok": True, "rev": self.rev, "data": strip_secrets(self.store.data, user), "me": me_info(user),
                     "undone": undone}
         return self.run(fn, True)
+
+    def _nightly(self, now):
+        """💾 Κάθε βράδυ (μετά τις 02:00) αυτόματο backup στον φάκελο backups του server."""
+        day = now.date().isoformat()
+        if now.hour < 2 or getattr(self, "_bk_day", None) == day:
+            return
+        bdir = os.path.join(self.store.dir, "backups")
+        if os.path.isdir(bdir) and any(f.startswith(f"siteleader-{now:%Y%m%d}") for f in os.listdir(bdir)):
+            self._bk_day = day
+            return
+        self._bk_day = day
+        fn, n = make_backup(self.store, lock=self.lock)
+        print(f"💾 Αυτόματο backup: {os.path.basename(fn)} ({n} αρχεία)", flush=True)
+
+    def latest_backup(self, max_age=3600):
+        bdir = os.path.join(self.store.dir, "backups")
+        fs = sorted(f for f in os.listdir(bdir) if f.startswith("siteleader-") and f.endswith(".zip")) if os.path.isdir(bdir) else []
+        if fs and time.time() - os.path.getmtime(os.path.join(bdir, fs[-1])) < max_age:
+            return os.path.join(bdir, fs[-1])
+        return make_backup(self.store, lock=self.lock)[0]
 
     def save_report(self, body, who, user):
         """🐞 Αναφορά σφάλματος από κινητό → reports/ στον φάκελο δεδομένων."""
@@ -4310,7 +4374,7 @@ class SiteServer:
                 return self._send(404, {"ok": False, "msg": "not found"})
 
             def _admin_post(self, path, q):
-                j = self._json() or {}
+                j = {} if path == "/api/admin/restore" else (self._json() or {})
                 who = self.headers.get("X-Device") or self._ip()
                 if path == "/api/admin/login":
                     return self._send(200, srv.admin.login(j.get("key", ""), self._ip()))
@@ -4324,6 +4388,23 @@ class SiteServer:
                     return self._send(200, srv.admin.run(j, who, self._ip(), srv.admin.is_local(tok)))
                 if path == "/api/admin/kill":
                     return self._send(200, srv.admin.kill(j.get("id")))
+                if path == "/api/admin/restore":
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(n) if n > 0 else b""
+                    if len(body) < 100:
+                        return self._send(400, {"ok": False, "msg": "κενό αρχείο"})
+                    srv.admin.audit(self._ip(), "RESTORE", f"{len(body)} bytes")
+
+                    def fn_():
+                        cnt, safety = restore_backup(srv.store, body)
+                        srv.rev += 1
+                        srv.store.snapshot = copy.deepcopy(srv.store.data)
+                        if srv.on_change:
+                            srv.on_change()
+                        return cnt, safety
+                    cnt, safety = srv.run(fn_, True)
+                    return self._send(200, {"ok": True, "files": cnt, "safety": os.path.basename(safety),
+                                            "projects": len(srv.store.data.get("projects", []))})
                 if path == "/api/admin/input":
                     return self._send(200, srv.admin.send(j.get("id"), j.get("text", "")))
                 return self._send(404, {"ok": False, "msg": "not found"})
@@ -4349,6 +4430,14 @@ class SiteServer:
                 if path == "/api/data":
                     return self._send(200, srv.run(lambda: {"ok": True, "rev": srv.rev, "me": me_info(self.user),
                                                             "data": strip_secrets(srv.store.data, self.user)}))
+                if path == "/api/backup":
+                    if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
+                        return self._send(403, {"ok": False, "msg": "⛔ Backup μόνο για Admin / Site Manager"})
+                    fn = srv.latest_backup()
+                    with open(fn, "rb") as f:
+                        data = f.read()
+                    return self._send(200, data, "application/zip",
+                                      {"Content-Disposition": f'attachment; filename="{os.path.basename(fn)}"'})
                 if path == "/api/me":
                     return self._send(200, {"ok": True, "me": me_info(self.user)})
                 if path == "/api/view":
@@ -4443,7 +4532,7 @@ class SiteServer:
                     self.store.data.setdefault("mail", {})[f"last_{kind}"] = wk
                     self.changed()
                 self.run(fn, True)
-            self.mailer = MailScheduler(lambda: self.store.data, self.run, _sent)
+            self.mailer = MailScheduler(lambda: self.store.data, self.run, _sent, self._nightly)
         if background:
             threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         else:
@@ -15774,6 +15863,132 @@ class MailDialog(QDialog):
         self.accept()
 
 
+class BackupDialog(QDialog):
+    """💾 Backup σε PC / NAS + ♻ επαναφορά."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.cfg = win, win.cfg
+        self.setWindowTitle("💾 Backup & επαναφορά")
+        self.resize(720, 520)
+        self.workers = []
+        mode = self.cfg.get("sync_mode", "off")
+        lay = QVBoxLayout(self)
+        src = "του <b>server</b> (πλακέτα / PC-server)" if mode == "client" else "αυτού του PC"
+        lay.addWidget(WrapLabel(
+            f"<h2>💾 Backup & επαναφορά</h2>Πλήρες αντίγραφο {src}: όλα τα έργα, ημερολόγιο, H&S, φωτογραφίες και αρχεία, "
+            "σε ένα zip. Ο server κρατά ήδη <b>κάθε βράδυ</b> αντίγραφα στον εαυτό του – εδώ βάζεις <b>δεύτερο αντίγραφο έξω από "
+            "τον server</b> (π.χ. στον NAS ή σε άλλο δίσκο), ώστε να μη χαθεί τίποτα αν χαλάσει η κάρτα SD."))
+        g = QGroupBox("Αυτόματο backup"); f = QFormLayout(g)
+        self.ed_dir = QLineEdit(self.cfg.get("backup_dir", ""))
+        self.ed_dir.setPlaceholderText(r"π.χ. Z:\SiteLeader_backups  ή  \\NAS\backups\SiteLeader")
+        b = QPushButton("📁"); b.setFixedWidth(40); b.clicked.connect(self._pick)
+        h = QHBoxLayout(); h.addWidget(self.ed_dir, 1); h.addWidget(b)
+        f.addRow("Φάκελος:", h)
+        self.ck_auto = QCheckBox("Κάθε μέρα αυτόματα (όσο είναι ανοιχτό το SiteLeader σε αυτό το PC)")
+        self.ck_auto.setChecked(bool(self.cfg.get("backup_auto", True)))
+        f.addRow("", self.ck_auto)
+        self.sp_keep = QSpinBox(); self.sp_keep.setRange(3, 365); self.sp_keep.setValue(int(self.cfg.get("backup_keep", 30)))
+        self.sp_keep.setSuffix(" αντίγραφα")
+        f.addRow("Κράτα τα τελευταία:", self.sp_keep)
+        last = self.cfg.get("backup_last")
+        f.addRow("Τελευταίο:", QLabel(last or "—"))
+        lay.addWidget(g)
+        h = QHBoxLayout()
+        b = QPushButton("💾 Backup τώρα"); b.clicked.connect(self.backup_now); h.addWidget(b)
+        b = QPushButton("📂 Άνοιγμα φακέλου"); b.clicked.connect(lambda: self.ed_dir.text() and QDesktopServices.openUrl(
+            QUrl.fromLocalFile(self.ed_dir.text()))); h.addWidget(b)
+        h.addStretch(1)
+        b = QPushButton("♻ Επαναφορά από backup…"); b.clicked.connect(self.restore); h.addWidget(b)
+        lay.addLayout(h)
+        self.lbl = WrapLabel("")
+        lay.addWidget(self.lbl)
+        lay.addStretch(1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Close)
+        bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _pick(self):
+        d = QFileDialog.getExistingDirectory(self, "Φάκελος backup (π.χ. στον NAS)", self.ed_dir.text() or os.path.expanduser("~"))
+        if d:
+            self.ed_dir.setText(d)
+
+    def _store_cfg(self):
+        upd = dict(backup_dir=self.ed_dir.text().strip(), backup_auto=self.ck_auto.isChecked(), backup_keep=self.sp_keep.value())
+        self.cfg.update(upd)
+        c_ = load_config(); c_.update(upd); save_config(c_)
+
+    def save(self):
+        if self.ck_auto.isChecked() and not self.ed_dir.text().strip():
+            QMessageBox.warning(self, "Backup", "Διάλεξε φάκελο για το αυτόματο backup.")
+            return
+        self._store_cfg()
+        self.accept()
+
+    def backup_now(self):
+        if not self.ed_dir.text().strip():
+            self._pick()
+            if not self.ed_dir.text().strip():
+                return
+        self._store_cfg()
+        self.lbl.setText("⏳ Backup…")
+
+        def cb(r, e):
+            self.lbl.setText(f"<span style='color:#c0392b'>✖ {_h(str(e))}</span>" if e else f"✔ {_h(r)}")
+        self.workers.append(run_bg(self, self.win.backup_job(), cb))
+
+    def restore(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "Backup για επαναφορά", self.ed_dir.text() or "", "Backup SiteLeader (*.zip)")
+        if not fn:
+            return
+        mode = self.cfg.get("sync_mode", "off")
+        where = "στον SERVER (για όλους)" if mode == "client" else "σε αυτό το PC"
+        if not ask(self, "♻ Επαναφορά", f"Επαναφορά {where} από:\n{os.path.basename(fn)}\n\n"
+                                         "Η τωρινή κατάσταση κρατιέται πρώτα σε αντίγραφο ασφαλείας (pre-restore).\nΣυνέχεια;"):
+            return
+        if mode == "client":
+            base = getattr(self.win, "_active_url", None) or norm_url(self.cfg.get("server_url", ""))
+            key = self.cfg.get("admin_keys", {}).get(base) or self.cfg.get("admin_keys", {}).get(norm_url(self.cfg.get("server_url", "")))
+            if not key:
+                key, ok = QInputDialog.getText(self, "🖥 Κωδικός ελέγχου", "Κωδικός ελέγχου του server (Admin):",
+                                               QLineEdit.EchoMode.Password)
+                if not ok or not key:
+                    return
+            with open(fn, "rb") as f:
+                body = f.read()
+            self.lbl.setText("⏳ Αποστολή στον server…")
+
+            def work():
+                r = _rc_call(base, "/api/admin/login", {"key": key})
+                if not r.get("ok"):
+                    raise RuntimeError(r.get("msg") or "σύνδεση απέτυχε")
+                req = urllib.request.Request(base + "/api/admin/restore", data=body, method="POST",
+                                             headers={"X-Admin-Token": r["token"], "Content-Type": "application/zip"})
+                with urllib.request.urlopen(req, timeout=300) as rr:
+                    return json.loads(rr.read().decode("utf-8"))
+
+            def cb(r, e):
+                if e or not r or not r.get("ok"):
+                    self.lbl.setText(f"<span style='color:#c0392b'>✖ {_h(str(e or (r or {}).get('msg')))}</span>")
+                    return
+                self.lbl.setText(f"✔ Ο server επανήλθε: {r['projects']} έργα · {r['files']} αρχεία "
+                                 f"(αντίγραφο πριν: {r['safety']}). Τα PC/κινητά ενημερώνονται μόνα τους.")
+                self.win._last_state = None
+                QTimer.singleShot(500, self.win.sync_now)
+            self.workers.append(run_bg(self, work, cb))
+            return
+        try:
+            cnt, safety = restore_backup(self.win.store, fn)
+        except Exception as ex:
+            QMessageBox.warning(self, "Επαναφορά", str(ex))
+            return
+        self.win.store.snapshot = copy.deepcopy(self.win.store.data)
+        if self.win.host:
+            self.win.host.rev += 1
+        self.win._host_changed()
+        self.lbl.setText(f"✔ Επαναφορά: {cnt} αρχεία. Αντίγραφο της προηγούμενης κατάστασης: {os.path.basename(safety)}")
+
+
 class PhoneDialog(QDialog):
     """📱 Σύνδεση κινητού: QR + διευθύνσεις + λήψη εφαρμογής + 📨 πρόσκληση (Viber / WhatsApp / email)."""
 
@@ -17471,6 +17686,7 @@ class MainWindow(QMainWindow):
         self._act(m, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec())
         self._act(m, "👥 Χρήστες & ρόλοι…", self.users_dialog)
         self._act(m, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&S)…", self.mail_dialog)
+        self._act(m, "💾 Backup σε PC / NAS · ♻ Επαναφορά…", self.backup_dialog)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "Έξοδος", self.close)
@@ -17849,6 +18065,10 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.btn_role)
         self.role_me = self.cfg.get("role_me") or None
         QTimer.singleShot(0, self.refresh_role)
+        self._bk_timer = QTimer(self)
+        self._bk_timer.timeout.connect(self._auto_backup)
+        self._bk_timer.start(30 * 60 * 1000)
+        QTimer.singleShot(3 * 60 * 1000, self._auto_backup)
         self._autosave = QTimer(self)
         self._autosave.timeout.connect(self._autosave_tick)
         self._autosave.start(15000)
@@ -21239,6 +21459,65 @@ class MainWindow(QMainWindow):
             self.btn_role.setText(f"{role_label(u.get('role'))}" + (f" · {u.get('name')}" if u.get("name") else ""))
             self.btn_role.setToolTip("Τι επιτρέπει ο ρόλος σου:\n" + "\n".join(
                 f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
+
+    def backup_dialog(self):
+        if self.need("users"):
+            BackupDialog(self).exec()
+
+    def backup_job(self):
+        """→ συνάρτηση (για νήμα) που κάνει backup στον φάκελο PC/NAS· επιστρέφει μήνυμα."""
+        d = self.cfg.get("backup_dir", "")
+        keep = int(self.cfg.get("backup_keep", 30))
+        mode = self.cfg.get("sync_mode", "off")
+        url = getattr(self, "_active_url", None) or norm_url(self.cfg.get("server_url", ""))
+        pin = self.cfg.get("server_pin", "")
+        host = self.cfg.get("server_host", "") or "server"
+
+        def work():
+            if not d:
+                raise RuntimeError("Δεν έχει οριστεί φάκελος backup")
+            os.makedirs(d, exist_ok=True)
+            if mode == "client" and self.cfg.get("server_url"):
+                raw = http_call(url + "/api/backup", pin=pin, timeout=300)
+                safe = "".join(c for c in host if c.isalnum() or c in "-_") or "server"
+                fn = os.path.join(d, f"SiteLeader-{safe}-{dt.datetime.now():%Y%m%d-%H%M%S}.zip")
+                with open(fn + ".part", "wb") as f:
+                    f.write(raw)
+                os.replace(fn + ".part", fn)
+                olds = sorted(x for x in os.listdir(d) if x.startswith(f"SiteLeader-{safe}-") and x.endswith(".zip"))
+                for x in olds[:-keep]:
+                    try:
+                        os.remove(os.path.join(d, x))
+                    except Exception:
+                        pass
+                size = len(raw)
+            else:
+                fn, _n = make_backup(self.store, dest_dir=d, keep=keep, prefix="SiteLeader")
+                size = os.path.getsize(fn)
+            stamp_ = dt.datetime.now().strftime("%d/%m/%Y %H:%M")
+            return f"{os.path.basename(fn)} · {size / 1048576:.1f} MB · {stamp_}"
+        return work
+
+    def _auto_backup(self):
+        if not self.cfg.get("backup_auto", True) or not self.cfg.get("backup_dir") or self.readonly:
+            return
+        today = dt.date.today().isoformat()
+        if self.cfg.get("backup_day") == today or dt.datetime.now().hour < 12 or getattr(self, "_bk_busy", False):
+            return
+        if self.cfg.get("sync_mode") == "client" and not self.can("users"):
+            return
+        self._bk_busy = True
+
+        def cb(r, e):
+            self._bk_busy = False
+            if e:
+                self.statusBar().showMessage(f"💾 Αυτόματο backup απέτυχε: {e}", 10000)
+                return
+            upd = {"backup_day": today, "backup_last": r}
+            self.cfg.update(upd)
+            c_ = load_config(); c_.update(upd); save_config(c_)
+            self.statusBar().showMessage(f"💾 Αυτόματο backup: {r}", 8000)
+        self._bk_worker = run_bg(self, self.backup_job(), cb)
 
     def mail_dialog(self):
         if self.need("users"):

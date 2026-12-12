@@ -58,7 +58,7 @@ fun hsDays(d: Int?): String = when {
 }
 
 @Composable
-fun HsScreen(p: ProjectV, open: (HsItemV) -> Unit) {
+fun HsScreen(p: ProjectV, offline: () -> Unit = {}, open: (HsItemV) -> Unit) {
     var q by remember { mutableStateOf("") }
     var bad by remember { mutableStateOf(false) }
     if (p.hs.isEmpty()) {
@@ -83,7 +83,10 @@ fun HsScreen(p: ProjectV, open: (HsItemV) -> Unit) {
                     fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("🔍 Αναζήτηση (όνομα, υπεργολάβος, πινακίδα…)") })
-                FilterChip(bad, { bad = !bad }, label = { Text("⚠ Μόνο εκκρεμότητες") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(bad, { bad = !bad }, label = { Text("⚠ Μόνο εκκρεμότητες") })
+                    AssistChip(onClick = offline, label = { Text("⬇ Αρχεία για offline") })
+                }
             }
         }
         items(ordered, key = { it.id }) { it ->
