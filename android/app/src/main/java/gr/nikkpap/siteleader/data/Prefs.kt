@@ -52,6 +52,10 @@ class Prefs(ctx: Context) {
     var serverHost: String
         get() = sp.getString("server_host", "") ?: ""
         set(v) = sp.edit().putString("server_host", v).apply()
+    /** 🦺 τελευταία ημέρα που ειδοποιήθηκε για λήξεις H&S */
+    var hsNotifiedDay: String
+        get() = sp.getString("hs_notified", "") ?: ""
+        set(v) = sp.edit().putString("hs_notified", v).apply()
     var tsStartedByApp: Boolean
         get() = sp.getBoolean("ts_started", false)
         set(v) = sp.edit().putBoolean("ts_started", v).apply()

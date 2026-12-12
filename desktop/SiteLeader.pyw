@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.28.0"
+APP_VERSION = "1.29.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2036,7 +2036,7 @@ OWNER = {"name": "", "role": "admin", "owner": True}      # το PC χωρίς �
 # ενέργειες κινητού → δικαίωμα που χρειάζονται
 OP_CAPS = {"log_add": "diary", "log_edit": "diary", "log_del": "diary", "start": "diary", "finish": "diary",
            "set": "diary", "reopen": "diary", "unstart": "diary", "progress": "diary", "check": "diary",
-           "next": "diary", "stop_add": "diary", "stop_del": "diary"}
+           "next": "diary", "stop_add": "diary", "stop_del": "diary", "hs_doc": "hs"}
 
 
 def role_label(role):
@@ -2318,6 +2318,28 @@ def apply_op(data, op, who=""):
                     p["log"].remove(e)
                     return True, "Διαγράφηκε"
         return True, "δεν υπήρχε"
+    if typ == "hs_doc":         # 🦺 από το κινητό: λήξη / εντάξει / αρχείο σε απαίτηση H&S
+        p = find_project(data, op.get("project"))
+        if not p:
+            return False, "Το έργο δεν βρέθηκε"
+        it = next((x for x in (p.get("hs") or {}).get("items", []) if x.get("id") == op.get("item")), None)
+        if not it:
+            return False, "Το στοιχείο H&S δεν βρέθηκε"
+        req = op.get("req") or ""
+        doc = it.setdefault("docs", {}).setdefault(req, {})
+        if "expiry" in op:
+            doc["expiry"] = op["expiry"] or ""
+        if "ok" in op:
+            doc["ok"] = bool(op["ok"])
+        if op.get("add_file"):
+            f = str(op["add_file"])
+            if f.startswith(f"photos/{p['id']}/hs/") and ".." not in f and f not in doc.setdefault("files", []):
+                doc["files"].append(f)
+        if op.get("notes") is not None:
+            doc["notes"] = op["notes"]
+        doc.pop("na", None)
+        p["_u"] = now_ms()
+        return True, f"🦺 {it.get('name')}: {req}"
     if typ == "stop_add":
         p = find_project(data, op.get("project"))
         if not p:
@@ -2563,7 +2585,38 @@ def _view_extra(p, recent):
         out["hs_alerts"] = [{"days": d_, "name": n_, "req": r_} for d_, n_, r_, _i in hs_alerts(p)[:12]]
     except Exception:
         out["hs_alerts"] = []
+    try:
+        out["hs"] = hs_view(p)
+    except Exception as ex:
+        print("hs view:", ex)
     return out
+
+
+def hs_view(p, today=None):
+    """🦺 H&S για το κινητό: άτομα/μηχανήματα/υπεργολάβοι με απαιτήσεις, λήξεις και αρχεία."""
+    hs = p.get("hs") or {}
+    if not hs.get("items"):
+        return None
+    hs = dict(hs)
+    hs.setdefault("tpl", HS_DEFAULT_TPL)
+    warn = int(hs.get("warn", 10))
+    items = []
+    for it in hs["items"]:
+        if it.get("inactive"):
+            continue
+        st, nxt, nbad = hs_item_status(hs, it, today)
+        reqs = []
+        for r in hs_reqs(hs, it):
+            doc = (it.get("docs") or {}).get(r["name"]) or {}
+            rs, days = hs_doc_status(r, doc, warn, today)
+            reqs.append({"name": r["name"], "exp": bool(r.get("exp")), "state": rs, "days": days,
+                         "expiry": doc.get("expiry", ""), "files": list(doc.get("files", []))[:12],
+                         "notes": doc.get("notes", ""), "hint": r.get("hint", "")})
+        items.append({"id": it["id"], "name": it.get("name", ""), "kind": it.get("kind"), "sub": it.get("sub", ""),
+                      "state": st, "bad": nbad, "next": (f"{nxt[1]}: {hs_days_text(nxt[0])}" if nxt else ""),
+                      "info": " · ".join(x for x in (it.get("trade") or it.get("role") or "", it.get("plate") or "",
+                                                       it.get("contact") or "") if x), "reqs": reqs})
+    return {"warn": warn, "items": items}
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -4011,7 +4064,8 @@ class SiteServer:
                         return self._send(404, {"ok": False})
                     with open(full, "rb") as f:
                         data = f.read()
-                    ct = "image/png" if full.lower().endswith(".png") else "image/jpeg"
+                    import mimetypes
+                    ct = mimetypes.guess_type(full)[0] or "application/octet-stream"
                     return self._send(200, data, ct, {"Cache-Control": "max-age=86400"})
                 return self._send(404, {"ok": False, "msg": "not found"})
 

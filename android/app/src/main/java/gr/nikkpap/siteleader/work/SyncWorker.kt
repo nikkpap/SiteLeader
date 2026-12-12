@@ -51,8 +51,20 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         runCatching {
             val js = api.view(prefs.projectId)
             prefs.cachedView = js.toString()
-            val p = parseView(js).project
+            val v = parseView(js)
+            val p = v.project
             val today = LocalDate.now().toString()
+            // 🦺 πρωινή ειδοποίηση λήξεων H&S (μία φορά τη μέρα) – σε όσους ασχολούνται με H&S / το έργο
+            if (prefs.reminders && p != null && p.hsAlerts.isNotEmpty() && LocalTime.now().hour >= 8 &&
+                prefs.hsNotifiedDay != today && (v.me.can("hs") || v.me.can("plan"))) {
+                val ex = p.hsAlerts.count { it.days < 0 }
+                notify(applicationContext, "🦺 H&S: " + (if (ex > 0) "$ex ληγμένα · " else "") + "${p.hsAlerts.size} λήξεις",
+                    p.hsAlerts.take(6).joinToString("\n") {
+                        "• ${it.name} – ${it.req}: " + when { it.days < 0 -> "έληξε πριν ${-it.days} ημ."; it.days == 0 -> "λήγει σήμερα"
+                            else -> "σε ${it.days} ημ." }
+                    }, 18)
+                prefs.hsNotifiedDay = today
+            }
             if (prefs.reminders && p != null && LocalTime.now().hour >= 16 && prefs.remindedDay != today &&
                 p.todayLog.isEmpty() && !p.stopToday && p.progress > 0 && LocalDate.now().dayOfWeek.value <= 6) {
                 notify(applicationContext, "📓 Τι έγινε σήμερα στο εργοτάξιο;",
@@ -80,7 +92,7 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
             WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, req)
         }
 
-        fun notify(ctx: Context, title: String, text: String) {
+        fun notify(ctx: Context, title: String, text: String, id: Int = 17) {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
             val pi = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java),
@@ -90,7 +102,7 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
                 .setContentTitle(title).setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setContentIntent(pi).setAutoCancel(true).build()
-            NotificationManagerCompat.from(ctx).notify(17, n)
+            NotificationManagerCompat.from(ctx).notify(id, n)
         }
     }
 }

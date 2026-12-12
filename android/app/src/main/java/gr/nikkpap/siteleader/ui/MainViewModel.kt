@@ -386,6 +386,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Φωτογραφία από την κάμερα → σμίκρυνση → ουρά → αποστολή. */
+    // ── 🦺 H&S από το κινητό ──
+    fun hsSet(pid: String, item: String, req: String, expiry: String? = null, ok: Boolean? = null) {
+        val o = op("hs_doc").put("project", pid).put("item", item).put("req", req)
+        if (expiry != null) o.put("expiry", expiry)
+        if (ok != null) o.put("ok", ok)
+        send(listOf(o), "🦺 $req: ενημερώθηκε")
+    }
+
+    private fun shrinkJpeg(src: File): File? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(src.absolutePath, o)
+        var s = 1
+        while (o.outWidth / (s * 2) >= 2000 || o.outHeight / (s * 2) >= 2000) s *= 2
+        val bm = BitmapFactory.decodeFile(src.absolutePath, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
+        val bo = ByteArrayOutputStream()
+        bm.compress(Bitmap.CompressFormat.JPEG, 85, bo)
+        val f = File(getApplication<Application>().filesDir, "outbox").apply { mkdirs() }
+            .let { File(it, UUID.randomUUID().toString() + ".jpg") }
+        f.writeBytes(bo.toByteArray())
+        src.delete()
+        return f
+    }
+
+    /** 📷 Φωτογραφία εγγράφου (ασφάλεια, δίπλωμα…) → ανεβαίνει και μπαίνει στην απαίτηση. */
+    fun hsPhoto(pid: String, item: String, req: String, src: File) = viewModelScope.launch {
+        val out = withContext(Dispatchers.IO) { shrinkJpeg(src) } ?: run { message = UiMsg("✖ Η φωτογραφία δεν διαβάστηκε"); return@launch }
+        val safe = req.filter { it.isLetterOrDigit() }.take(20).ifBlank { "doc" }
+        val path = "photos/$pid/hs/${safe}_${LocalDate.now()}_${UUID.randomUUID().toString().take(6)}.jpg"
+        prefs.enqueue(op("hs_photo").put("project", pid).put("item", item).put("req", req).put("file", out.absolutePath)
+            .put("path", path))
+        pending = prefs.queue().size
+        message = UiMsg("📷 Το έγγραφο στέλνεται…")
+        flush(); refresh()
+    }
+
+    /** Άνοιγμα αρχείου από τον server (PDF, φωτογραφία…) με την κατάλληλη εφαρμογή του κινητού. */
+    fun openFile(path: String) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        message = UiMsg("⬇ Άνοιγμα…")
+        val f = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(ctx.cacheDir, "files").apply { mkdirs() }
+                val out = File(dir, path.substringAfterLast('/'))
+                if (!out.exists() || out.length() == 0L) out.writeBytes(api().bytes("/files/" + Uri.encode(path, "/"), 60000))
+                out
+            }.getOrNull()
+        } ?: run { message = UiMsg("✖ Δεν κατέβηκε (χωρίς σύνδεση;)"); return@launch }
+        val ext = f.extension.lowercase()
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+        runCatching {
+            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { message = UiMsg("✖ Δεν υπάρχει εφαρμογή για «.$ext» στο κινητό") }
+    }
+
     fun addPhoto(t: TaskV, src: File, caption: String) = viewModelScope.launch {
         val p = project ?: return@launch
         val out = withContext(Dispatchers.IO) {

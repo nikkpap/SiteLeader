@@ -112,6 +112,8 @@ sealed class Scr {
     data class LogS(val taskId: String?) : Scr()
     data class Pick(val start: Boolean) : Scr()
     data object Settings : Scr()
+    data object HsS : Scr()
+    data class HsItemS(val id: String) : Scr()
 }
 
 @Composable
@@ -328,6 +330,7 @@ fun Main(vm: MainViewModel) {
         log = { t -> diary("γραφή στο ημερολόγιο") { go(Scr.LogS(t?.id)) } },
         pick = { s -> diary("πρόοδο εργασιών") { go(Scr.Pick(s)) } },
         stop = { diary("ημέρες διακοπής") { stopDlg = true } },
+        hs = { go(Scr.HsS) },
     )
 
     Scaffold(
@@ -358,6 +361,8 @@ fun Main(vm: MainViewModel) {
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
                 Scr.Settings -> SettingsScreen(vm)
+                Scr.HsS -> if (p != null) HsScreen(p) { go(Scr.HsItemS(it.id)) } else Empty("Χωρίς έργο")
+                is Scr.HsItemS -> p?.hs?.firstOrNull { it.id == top.id }?.let { HsItemScreen(vm, p, it) } ?: Empty("Δεν βρέθηκε")
             }
         }
     }
@@ -371,7 +376,7 @@ fun Main(vm: MainViewModel) {
 data class Actions(
     val next: (UnitV) -> Unit, val start: (TaskV) -> Unit, val finish: (TaskV) -> Unit,
     val openUnit: (UnitV) -> Unit, val openTask: (TaskV) -> Unit, val log: (TaskV?) -> Unit,
-    val pick: (Boolean) -> Unit, val stop: () -> Unit,
+    val pick: (Boolean) -> Unit, val stop: () -> Unit, val hs: () -> Unit = {},
 )
 
 @Composable
@@ -384,6 +389,8 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         is Scr.LogS -> "📓 Τι έγινε σήμερα"
         is Scr.Pick -> if (top.start) "▶ Τι ξεκινάει;" else "✔ Τι τελείωσε;"
         Scr.Settings -> "⚙ Ρυθμίσεις"
+        Scr.HsS -> "🦺 H&S"
+        is Scr.HsItemS -> "🦺 " + (vm.project?.hs?.firstOrNull { it.id == top.id }?.name ?: "")
         Scr.Home -> vm.project?.name ?: "SiteLeader"
     }
     Box {
@@ -464,10 +471,15 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
         p.lock?.takeIf { !it.mine }?.let { lk ->
             item(span = full) { GuideCard("✍ Γράφει τώρα στο ημερολόγιο: ${lk.name}", Color(0xFFDCE9FB)) }
         }
-        if (p.hsAlerts.isNotEmpty()) item(span = full) {
-            GuideCard("🦺 Λήξεις H&S: " + p.hsAlerts.take(4).joinToString(" · ") {
-                "${it.name} – ${it.req}: " + when { it.days < 0 -> "έληξε"; it.days == 0 -> "λήγει σήμερα"; else -> "σε ${it.days} ημ." }
-            } + if (p.hsAlerts.size > 4) " …" else "", Color(0xFFFDEBD0))
+        if (p.hsAlerts.isNotEmpty() || p.hs.isNotEmpty()) item(span = full) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (p.hsAlerts.isNotEmpty()) Box(Modifier.clickable { a.hs() }) {
+                    GuideCard("🦺 Λήξεις H&S: " + p.hsAlerts.take(4).joinToString(" · ") {
+                        "${it.name} – ${it.req}: " + when { it.days < 0 -> "έληξε"; it.days == 0 -> "λήγει σήμερα"; else -> "σε ${it.days} ημ." }
+                    } + (if (p.hsAlerts.size > 4) " …" else "") + "  ›", Color(0xFFFDEBD0))
+                }
+                if (p.hs.isNotEmpty()) BigButton("🦺 H&S – έγγραφα, λήξεις, φωτογραφίες", Orange, Modifier.fillMaxWidth()) { a.hs() }
+            }
         }
         guideText(p)?.let { g -> item(span = full) { GuideCard(g) } }
         if (!vm.me.legacy) item(span = full) {

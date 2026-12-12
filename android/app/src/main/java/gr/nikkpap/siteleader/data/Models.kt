@@ -30,6 +30,12 @@ data class SubV(val name: String, val trades: List<String>)
 
 data class HsAlert(val days: Int, val name: String, val req: String)
 
+/** 🦺 H&S για το κινητό */
+data class HsReqV(val name: String, val exp: Boolean, val state: String, val days: Int?, val expiry: String,
+                  val files: List<String>, val notes: String, val hint: String)
+data class HsItemV(val id: String, val name: String, val kind: String, val sub: String, val state: String,
+                   val bad: Int, val next: String, val info: String, val reqs: List<HsReqV>)
+
 /** Ποιος γράφει τώρα στο ημερολόγιο (ένας-ένας). */
 data class LockV(val by: String, val name: String, val since: Int, val mine: Boolean)
 
@@ -42,6 +48,7 @@ data class ProjectV(
     val crews: List<String>, val machines: List<String>,
     val subs: List<SubV> = emptyList(), val trades: List<String> = emptyList(), val lastCrew: List<CrewLine> = emptyList(),
     val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
+    val hs: List<HsItemV> = emptyList(),
 ) {
     fun task(id: String): Pair<UnitV, TaskV>? {
         for (u in units) for (t in u.tasks) if (t.id == id) return u to t
@@ -105,6 +112,15 @@ fun parseProject(p: JSONObject): ProjectV {
         lastCrew = p.optJSONArray("last_crew").objs().map { CrewLine(it.optString("sub"), it.optString("trade"), it.optInt("n")) },
         workHours = p.optDouble("work_hours", 0.0),
         hsAlerts = p.optJSONArray("hs_alerts").objs().map { HsAlert(it.optInt("days"), it.optString("name"), it.optString("req")) },
+        hs = p.optJSONObject("hs")?.optJSONArray("items").objs().map { x ->
+            HsItemV(x.optString("id"), x.optString("name"), x.optString("kind"), x.optString("sub"), x.optString("state"),
+                x.optInt("bad"), x.optString("next"), x.optString("info"),
+                x.optJSONArray("reqs").objs().map { r ->
+                    HsReqV(r.optString("name"), r.optBoolean("exp"), r.optString("state"),
+                        if (r.isNull("days")) null else r.optInt("days"), r.optString("expiry"),
+                        r.optJSONArray("files").strings(), r.optString("notes"), r.optString("hint"))
+                })
+        },
         lock = p.optJSONObject("lock")?.let { LockV(it.optString("by"), it.optString("name"), it.optInt("since"), it.optBoolean("mine")) },
     )
 }
