@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.39.0"
+APP_VERSION = "1.39.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -12971,6 +12971,30 @@ class TemplateApplyDialog(QDialog):
         self.accept()
 
 
+# 🚜 γνωστά μηχανήματα έργου με ΕΝΔΕΙΚΤΙΚΗ μέση κατανάλωση (λίτρα/ώρα λειτουργίας) – διορθώνονται και θυμάται
+MACHINE_TYPES = [
+    ("Mini εκσκαφέας (1–3 t)", 3.0), ("Mini φορτωτής (Bobcat)", 5.0), ("Σκαπτικοφορτωτής (JCB 3CX)", 8.0),
+    ("Τηλεσκοπικός φορτωτής (Manitou)", 7.0), ("Περονοφόρο (κλαρκ)", 4.0),
+    ("Εκσκαφέας λαστιχοφόρος", 12.0), ("Εκσκαφέας ερπυστριοφόρος ~20 t", 17.0),
+    ("Εκσκαφέας ερπυστριοφόρος 30 t+", 24.0), ("Φορτωτής λαστιχοφόρος", 14.0), ("Προωθητήρας (μπουλντόζα)", 22.0),
+    ("Ισοπεδωτής (γκρέιντερ)", 15.0), ("Οδοστρωτήρας μικρός (διπλός κύλινδρος)", 4.0),
+    ("Οδοστρωτήρας 10–12 t", 9.0), ("Γερανός παπαγάλος (γερανοφόρο φορτηγό)", 9.0),
+    ("Γερανός αυτοκινούμενος", 15.0), ("Φορτηγό 2αξονικό", 10.0), ("Φορτηγό 3αξονικό (ανατρεπόμενο)", 14.0),
+    ("Φορτηγό 4αξονικό", 16.0), ("Επικαθήμενο (τράκτορας)", 18.0), ("Μπετονιέρα (βαρέλα)", 10.0),
+    ("Αντλία σκυροδέματος", 14.0), ("Πασσαλομηχανή / γεωτρύπανο", 20.0), ("Γεννήτρια ~20 kVA", 4.0),
+    ("Γεννήτρια ~100 kVA", 15.0), ("Αεροσυμπιεστής", 6.0), ("Δονητική πλάκα", 1.0),
+]
+
+
+def machine_types(p):
+    """Λίστα τύπων μηχανημάτων: οι γνωστοί + όσοι πρόσθεσες, με τις δικές σου διορθώσεις L/h → {τύπος: L/h}."""
+    out = {k: v for k, v in MACHINE_TYPES}
+    for k, v in ((p or {}).get("machine_types") or {}).items():
+        if k:
+            out[k] = float(v or 0)
+    return out
+
+
 class SubsDialog(QDialog):
     """🏢 Υπεργολάβοι: ο καθένας με το προσωπικό του (ειδικότητες / άτομα) και – αν έχει – τα μηχανήματά του
     (με κατανάλωση λίτρα/ώρα). Από εδώ τροφοδοτούνται ημερολόγιο, 👷 Προσωπικό, H&S και καύσιμα."""
@@ -13025,6 +13049,16 @@ class SubsDialog(QDialog):
                                "Με μηχανήματα: «🚜 ➕ Μηχάνημα».</small>"))
         # ── φόρμα μηχανήματος
         fm = QWidget(); g = QFormLayout(fm)
+        self.p_ = p
+        self.types = machine_types(p)
+        self.m_type = QComboBox(); self.m_type.setEditable(True); self.m_type.setMaxVisibleItems(20)
+        self.m_type.lineEdit().setPlaceholderText("διάλεξε ή γράψε νέο τύπο…")
+        self.m_type.setToolTip("Διάλεξε τύπο → μπαίνει η μέση κατανάλωση (ενδεικτικά).\n"
+                               "Διόρθωσε τα L/h ή γράψε νέο τύπο – η λίστα τα θυμάται.")
+        self._fill_types()
+        self.m_type.activated.connect(self._type_picked)
+        self.m_type.activated.connect(lambda i: QTimer.singleShot(0, lambda: self.m_type.setEditText(
+            self.m_type.itemData(i) or self.m_type.itemText(i))))
         self.m_name = QLineEdit(); self.m_name.setPlaceholderText("π.χ. JCB 3CX")
         self.m_plate = QLineEdit()
         self.m_op = QLineEdit()
@@ -13033,6 +13067,7 @@ class SubsDialog(QDialog):
         self.m_lph.setToolTip("Κατανάλωση καυσίμου σε λίτρα ανά ώρα λειτουργίας\n(π.χ. JCB 3CX ≈ 7–9 L/h · εκσκαφέας 20t ≈ 15–20 L/h)")
         self.m_notes = QLineEdit()
         self.m_off = QCheckBox("Ανενεργό (έφυγε από το έργο)")
+        g.addRow("Τύπος:", self.m_type)
         g.addRow("🚜 Μηχάνημα *:", self.m_name)
         g.addRow("Αρ. κυκλοφορίας / σειράς:", self.m_plate)
         g.addRow("Χειριστής:", self.m_op)
@@ -13062,6 +13097,7 @@ class SubsDialog(QDialog):
             w_.textEdited.connect(self._edit)
         self.p_role.editTextChanged.connect(self._edit)
         self.m_lph.valueChanged.connect(self._edit)
+        self.m_type.editTextChanged.connect(self._edit)
         self.m_off.toggled.connect(self._edit); self.p_off.toggled.connect(self._edit)
         bb = ok_cancel(self); bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -13076,7 +13112,7 @@ class SubsDialog(QDialog):
             return "🏢 " + (x.get("name") or "(χωρίς όνομα)"), info
         if kind == "machine":
             return "🚜 " + (x.get("name") or "(χωρίς όνομα)"), " · ".join(
-                v for v in (x.get("plate", ""), f"⛽ {float(x['lph']):g} L/h" if x.get("lph") else "",
+                v for v in (x.get("type", "") if x.get("type") != x.get("name") else "", x.get("plate", ""), f"⛽ {float(x['lph']):g} L/h" if x.get("lph") else "",
                             "ανενεργό" if x.get("inactive") else "") if v)
         return "👷 " + (x.get("name") or "(χωρίς όνομα)"), " · ".join(
             v for v in (x.get("role", ""), "ανενεργό" if x.get("inactive") else "") if v)
@@ -13127,6 +13163,7 @@ class SubsDialog(QDialog):
                 self.s_info.setText(f"🚜 {len(x['machines'])} μηχανήματα · 👷 {len(x['people'])} άτομα")
             elif kind == "machine":
                 self.stack.setCurrentIndex(2)
+                self.m_type.setCurrentText(x.get("type", ""))
                 self.m_name.setText(x.get("name", "")); self.m_plate.setText(x.get("plate", ""))
                 self.m_op.setText(x.get("operator", "")); self.m_notes.setText(x.get("notes", ""))
                 self.m_lph.setValue(float(x.get("lph") or 0)); self.m_off.setChecked(bool(x.get("inactive")))
@@ -13152,7 +13189,8 @@ class SubsDialog(QDialog):
             x["trades"] = [" ".join(t_.split()) for t_ in self.s_trades.text().split(",") if t_.strip()]
             x["phone"] = self.s_phone.text().strip()
         elif kind == "machine":
-            x.update(name=" ".join(self.m_name.text().split()), plate=self.m_plate.text().strip(),
+            x.update(type=" ".join(self.m_type.currentText().split("  ·  ≈")[0].split()),
+                     name=" ".join(self.m_name.text().split()), plate=self.m_plate.text().strip(),
                      operator=self.m_op.text().strip(), notes=self.m_notes.text().strip(),
                      lph=round(self.m_lph.value(), 1), inactive=self.m_off.isChecked())
         else:
@@ -13163,6 +13201,40 @@ class SubsDialog(QDialog):
         if kind != "sub" and it.parent() is not None:
             pa, pb = self._label("sub", sub)
             it.parent().setText(1, pb)
+
+    def _fill_types(self):
+        cur = self.m_type.currentText()
+        self.m_type.blockSignals(True)
+        self.m_type.clear()
+        for k, v in self.types.items():
+            self.m_type.addItem(f"{k}  ·  ≈ {v:g} L/h" if v else k, k)
+            self.m_type.setItemData(self.m_type.count() - 1, f"≈ {v:g} L/h (μέση κατανάλωση – ενδεικτικά)",
+                                    Qt.ItemDataRole.ToolTipRole)
+        self.m_type.setCurrentText(cur)
+        self.m_type.blockSignals(False)
+
+    def _type_picked(self, i):
+        """Τύπος από τη λίστα → μέση κατανάλωση (και όνομα, αν είναι κενό)."""
+        k = self.m_type.itemData(i) or self.m_type.itemText(i)
+        if k in self.types:
+            self.m_lph.setValue(self.types[k])
+        if not self.m_name.text().strip():
+            self.m_name.setText(k.split(" (")[0])
+        self._edit()
+
+    def _remember_types(self):
+        """💾 Νέοι τύποι και διορθωμένα L/h → μένουν στη λίστα του έργου για την επόμενη φορά."""
+        mt = dict(self.p_.get("machine_types") or {})
+        base = {k: v for k, v in MACHINE_TYPES}
+        for s_ in self.subs:
+            for m in s_["machines"]:
+                t_ = m.get("type")
+                if t_ and m.get("lph") and (t_ not in base or abs(float(m["lph"]) - base[t_]) > 1e-6):
+                    mt[t_] = float(m["lph"])
+                elif t_ and t_ not in base and t_ not in mt:
+                    mt[t_] = 0.0
+        if mt != (self.p_.get("machine_types") or {}):
+            self.p_["machine_types"] = mt
 
     def _sub_of_current(self):
         it, kind, x, sub = self._cur()
@@ -13219,6 +13291,7 @@ class SubsDialog(QDialog):
                 QMessageBox.information(self, "Υπεργολάβοι", "Ένας υπεργολάβος δεν έχει όνομα.")
                 self._fill(s_)
                 return
+        self._remember_types()
         self.accept()
 
     def result(self):
