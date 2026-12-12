@@ -109,7 +109,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          V=$(grep -m1 -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          V=$(grep -m1 -oP '^APP_VERSION = "\K[^"]+' ../desktop/SiteLeader.pyw)   # ίδια έκδοση με το .pyw
           mkdir -p ../dist
           ./gradlew --no-daemon assembleRelease 2>&1 | tee ../build.log
           cp app/build/outputs/apk/release/*.apk "../dist/SiteLeader-Android_v$V.apk"

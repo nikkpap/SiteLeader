@@ -6,6 +6,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Ίδια έκδοση με το SiteLeader.pyw: διαβάζεται το APP_VERSION από το desktop/SiteLeader.pyw
+// (π.χ. 1.33.0 → versionName "1.33.0", versionCode 13300) – αλλάζεις μόνο ένα σημείο.
+val appVersion: String = rootProject.file("../desktop/SiteLeader.pyw").takeIf { it.exists() }?.useLines { lines ->
+    lines.firstNotNullOfOrNull { Regex("""^APP_VERSION\s*=\s*"([0-9.]+)"""").find(it)?.groupValues?.get(1) }
+} ?: "0.0.0"
+val appVersionCode: Int = appVersion.split(".").map { it.toIntOrNull() ?: 0 }.let { p ->
+    p.getOrElse(0) { 0 } * 10000 + p.getOrElse(1) { 0 } * 100 + p.getOrElse(2) { 0 }
+}
+
 android {
     namespace = "gr.nikkpap.siteleader"
     compileSdk = 36
@@ -14,8 +23,8 @@ android {
         applicationId = "gr.nikkpap.siteleader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.10.0"
+        versionCode = appVersionCode      // από το SiteLeader.pyw
+        versionName = appVersion
     }
 
     // Υπογραφή: κλειδί από τα GitHub Secrets (SITELEADER_KEYSTORE…) → ίδια υπογραφή σε κάθε build, ώστε οι
