@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.41.3"
+APP_VERSION = "1.41.4"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -9452,9 +9452,42 @@ class ProjectDialog(QDialog):
         v.addStretch()
         h = QHBoxLayout(); h.addWidget(self.logo); h.addLayout(v); h.addStretch()
         form.addRow("Λογότυπο (PDF):", h)
+        # ✍ υπογραφές: μπαίνουν αυτόματα στα ημερήσια φύλλα / ημερολόγια
+        sig0 = copy.deepcopy(p.get("sig") or {})
+        self.sig = {s_: dict(sig0.get(s_) or {}) for s_ in ("left", "right")}
+        self.sig_ed, self.sig_img, self.sig_lbl = {}, {}, {}
+        hs = QHBoxLayout()
+        for side, title, nm0, role0 in (("left", "✍ Site Manager (ανάδοχος)", p.get("site_manager", ""), "Site Manager"),
+                                        ("right", "✍ Υπεύθυνος πελάτη", p.get("supervisor", ""), "Επιβλέπων")):
+            gb = QGroupBox(title); fl = QFormLayout(gb)
+            e_n = QLineEdit(self.sig[side].get("name") or nm0); e_n.setPlaceholderText("Ονοματεπώνυμο")
+            e_r = QLineEdit(self.sig[side].get("role", "")); e_r.setPlaceholderText(role0)
+            self.sig_ed[(side, "name")], self.sig_ed[(side, "role")] = e_n, e_r
+            fl.addRow("Όνομα:", e_n); fl.addRow("Ιδιότητα:", e_r)
+            lb = QLabel(); lb.setFixedSize(170, 54); lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lb.setStyleSheet(f"border:1px solid {T['border']};background:white;color:#888")
+            self.sig_lbl[side] = lb
+            b1 = QPushButton("📂"); b1.setToolTip("Σκαναρισμένη υπογραφή (PNG/JPG – το λευκό γίνεται διάφανο)")
+            b1.clicked.connect(lambda _=False, sd=side: self._sig_pick(sd))
+            b2 = QPushButton("✕"); b2.setFixedWidth(34); b2.clicked.connect(lambda _=False, sd=side: self._sig_set(sd, ""))
+            hb = QHBoxLayout(); hb.addWidget(lb); hb.addWidget(b1); hb.addWidget(b2); hb.addStretch()
+            fl.addRow("Υπογραφή:", hb)
+            hs.addWidget(gb)
+            self._sig_set(side, self.sig[side].get("img", ""))
+        wsig = QWidget(); vs = QVBoxLayout(wsig); vs.setContentsMargins(0, 0, 0, 0)
+        vs.addLayout(hs)
+        vs.addWidget(WrapLabel("<small>Μπαίνουν <b>αυτόματα</b> στο ημερήσιο φύλλο / ημερολόγιο έργου (όνομα, ιδιότητα, "
+                               "υπογραφή). Τίτλος/εταιρεία: από Ανάδοχο / Κύριο έργου.</small>"))
+        form.addRow("Υπογραφές:", wsig)
         self.ed_notes = QPlainTextEdit(p.get("notes", "")); self.ed_notes.setFixedHeight(64)
         form.addRow("Σημειώσεις έργου:", self.ed_notes)
-        lay.addLayout(form)
+        body = QWidget(); body.setLayout(form)
+        sc_ = QScrollArea(); sc_.setWidgetResizable(True); sc_.setFrameShape(QFrame.Shape.NoFrame)
+        sc_.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sc_.setWidget(body)
+        lay.addWidget(sc_, 1)
+        ag_ = (QApplication.primaryScreen() or self.screen()).availableGeometry()
+        self.resize(self.width(), min(int(ag_.height() * 0.9), body.sizeHint().height() + 140))
         bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
         self._show_logo()
         self._coord_label()
@@ -9518,6 +9551,25 @@ class ProjectDialog(QDialog):
         full = self.store.photo_path(self.logo_rel) if (self.store and self.logo_rel) else self.logo_rel
         self.logo.show_file(full)
 
+    def _sig_pick(self, side):
+        f, _ = QFileDialog.getOpenFileName(self, "Υπογραφή", "", "Εικόνες (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff)")
+        if not f:
+            return
+        try:
+            self._sig_set(side, prepare_logo(f, self.store, self.p.get("id", "p")) if self.store else f)
+        except Exception as ex:
+            QMessageBox.warning(self, "Υπογραφή", f"Η εικόνα δεν ανοίγει:\n{ex}")
+
+    def _sig_set(self, side, rel):
+        self.sig_img[side] = rel
+        lb = self.sig_lbl[side]
+        pth = (self.store.photo_path(rel) if self.store else rel) if rel else ""
+        if pth and os.path.exists(pth):
+            lb.setPixmap(QPixmap(pth).scaled(lb.width() - 6, lb.height() - 6, Qt.AspectRatioMode.KeepAspectRatio,
+                                             Qt.TransformationMode.SmoothTransformation))
+        else:
+            lb.clear(); lb.setText("χωρίς υπογραφή")
+
     def _set_logo(self, path):
         if not path or not os.path.isfile(path):
             return
@@ -9571,6 +9623,16 @@ class ProjectDialog(QDialog):
         self.p["frost_c"] = self.sp_frost.value()
         self.p["logo"] = self.logo_rel
         self.p["notes"] = self.ed_notes.toPlainText()
+        sig = copy.deepcopy(self.p.get("sig") or {})
+        for side in ("left", "right"):
+            d_ = dict(sig.get(side) or {})
+            d_["name"] = " ".join(self.sig_ed[(side, "name")].text().split())
+            d_["role"] = self.sig_ed[(side, "role")].text().strip()
+            d_["img"] = self.sig_img.get(side, "")
+            sig[side] = d_
+        self.p["sig"] = sig
+        self.p["site_manager"] = sig["left"]["name"] or self.p.get("site_manager", "")
+        self.p["supervisor"] = sig["right"]["name"] or self.p.get("supervisor", "")
         self.accept()
 
 
