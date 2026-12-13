@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.42.1"
+APP_VERSION = "1.42.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -10409,10 +10409,14 @@ class SettingsDialog(QDialog):
         fc.addRow("", self.lbl_test)
         self.ck_ts = QCheckBox("🌍 Tailscale αυτόματα: αν ο server δεν βρίσκεται στο τοπικό δίκτυο, άνοιγμα Tailscale και σύνδεση από παντού")
         self.ck_ts.setChecked(bool(cfg.get("ts_auto", True)))
-        self.ck_ts_off = QCheckBox("Κλείσιμο του Tailscale όταν κλείνει η εφαρμογή (μόνο αν το άνοιξε η εφαρμογή)")
-        self.ck_ts_off.setChecked(bool(cfg.get("ts_auto_off", True)))
+        self.cb_ts_exit = QComboBox()
+        for txt_, v_ in (("❓ Να ρωτάει", "ask"), ("✔ Να κλείνει αυτόματα", "on"), ("✖ Να μένει ανοιχτό", "off")):
+            self.cb_ts_exit.addItem(txt_, v_)
+        self.cb_ts_exit.setCurrentIndex(max(0, self.cb_ts_exit.findData(cfg.get("ts_exit", "ask"))))
+        self.cb_ts_exit.setToolTip("Τι γίνεται με το Tailscale όταν κλείνεις την εφαρμογή σε αυτό το PC")
         fc.addRow("", self.ck_ts)
-        fc.addRow("", self.ck_ts_off)
+        h_te = QHBoxLayout(); h_te.addWidget(QLabel("Tailscale όταν κλείνει η εφαρμογή:")); h_te.addWidget(self.cb_ts_exit, 1)
+        fc.addRow("", h_te)
         b_ts = QPushButton("🌍 Tailscale: λογαριασμός · server στο Tailscale · links κοινής χρήσης…")
         b_ts.clicked.connect(lambda: TailscaleDialog(self.parent()).exec())
         fc.addRow("", b_ts)
@@ -10586,7 +10590,7 @@ class SettingsDialog(QDialog):
                         server_url=norm_url(self.ed_url.text()), server_pin=self.ed_pin.text().strip(),
                         host_port=self.sp_port.value(), host_pin=self.ed_hpin.text().strip(),
                         host_admin=self._adm, host_admin_shell=self.ck_shell.isChecked(),
-                        ts_auto=self.ck_ts.isChecked(), ts_auto_off=self.ck_ts_off.isChecked())
+                        ts_auto=self.ck_ts.isChecked(), ts_exit=self.cb_ts_exit.currentData())
         self.accept()
 
 
@@ -24430,6 +24434,35 @@ class MainWindow(QMainWindow):
             pin = ""                              # χωρίς δικαίωμα: πρόσκληση χωρίς PIN (θα πάρει PIN από τον Site Manager)
         PhoneDialog(self, urls, pin, host, user=user).exec()
 
+    def _ts_on_exit(self):
+        """🌍 Tailscale στο κλείσιμο: ρωτά (με «να το θυμάσαι») ή κλείνει / αφήνει αυτόματα (Ρυθμίσεις)."""
+        mode = self.cfg.get("ts_exit", "ask")
+        if mode == "off" or not ts_cli():
+            return
+        try:
+            running = ts_state() == "Running"
+        except Exception:
+            running = False
+        if not running:
+            return
+        if mode == "ask":
+            box = QMessageBox(self)
+            box.setWindowTitle("🌍 Tailscale")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText("Το Tailscale είναι ανοιχτό.\nΝα κλείσει μαζί με την εφαρμογή;")
+            ck = QCheckBox("Να το θυμάσαι (αλλαγή: Αρχείο → Ρυθμίσεις)")
+            box.setCheckBox(ck)
+            b_yes = box.addButton("✔ Κλείσιμο", QMessageBox.ButtonRole.YesRole)
+            box.addButton("✖ Να μείνει ανοιχτό", QMessageBox.ButtonRole.NoRole)
+            box.setDefaultButton(b_yes)
+            box.exec()
+            yes = box.clickedButton() is b_yes
+            if ck.isChecked():
+                c_ = load_config(); c_["ts_exit"] = "on" if yes else "off"; save_config(c_)
+            if not yes:
+                return
+        threading.Thread(target=ts_down, daemon=False).start()
+
     def closeEvent(self, ev):
         if not getattr(self, "_really_quit", False) and self.cfg.get("tray_close", True) and self._to_tray():
             ev.ignore()                           # ✕ σε PC-server → στο tray (ο server συνεχίζει)
@@ -24444,8 +24477,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._sync_teardown()
-        if getattr(self, "_ts_started", False) and self.cfg.get("ts_auto_off", True):
-            threading.Thread(target=ts_down, daemon=False).start()     # το ανοίξαμε εμείς → το κλείνουμε
+        self._ts_on_exit()
         if not self.readonly:
             remove_lock(self.store.dir, self.me)
         super().closeEvent(ev)

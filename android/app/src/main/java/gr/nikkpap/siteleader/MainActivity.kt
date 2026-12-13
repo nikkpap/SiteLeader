@@ -41,7 +41,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) vm.appBackground()
+        if (!isChangingConfigurations) vm.appBackground(isFinishing)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) vm.appBackground(true)
+        super.onDestroy()
     }
 
     /** siteleader://connect?url=…&pin=… → συνδέεται μόνο του */

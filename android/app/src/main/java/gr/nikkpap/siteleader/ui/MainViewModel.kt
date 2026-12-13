@@ -109,21 +109,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return false
     }
 
-    /** Η εφαρμογή πήγε στο παρασκήνιο: αν άνοιξε εκείνη το Tailscale, το κλείνει σε 30″ (αφού στείλει την ουρά). */
-    fun appBackground() {
-        bgJob?.cancel()
+    /** Η εφαρμογή έκλεισε / πήγε στο παρασκήνιο: αν άνοιξε εκείνη το Tailscale, το κλείνει
+     *  (αμέσως όταν κλείνει η εφαρμογή, σε 30″ όταν απλώς πας σε άλλη εφαρμογή) – αφού στείλει την ουρά.
+     *  Με WorkManager: γίνεται και αν το Android σκοτώσει την εφαρμογή. */
+    fun appBackground(finishing: Boolean = false) {
+        prefs.appVisible = false
         if (!prefs.tsStartedByApp || !prefs.tsOff) return
-        bgJob = viewModelScope.launch {
-            delay(30_000)
-            runCatching { flush() }
-            Net.tsSend(getApplication(), false)
-            prefs.tsStartedByApp = false
-            activeBase = null
-        }
+        gr.nikkpap.siteleader.work.TsOffWorker.schedule(getApplication(), if (finishing) 2 else 30, activeBase, deviceName())
+        if (finishing) activeBase = null
     }
 
     fun appForeground() {
-        bgJob?.cancel(); bgJob = null
+        prefs.appVisible = true
+        gr.nikkpap.siteleader.work.TsOffWorker.cancel(getApplication())
     }
 
     fun openTsStore() = Net.openTsStore(getApplication())
