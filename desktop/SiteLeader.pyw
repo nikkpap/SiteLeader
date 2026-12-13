@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.43.3"
+APP_VERSION = "1.43.4"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -23342,7 +23342,15 @@ class MainWindow(QMainWindow):
         if not d.exec():
             return
         o = d.opts()
-        if o["update"] or (cur.get("_placeholder") and not cur["tasks"]):
+        into = o["update"] or (cur.get("_placeholder") and not cur["tasks"])
+        if not ask(self, "📥 Εισαγωγή χρονοδιαγράμματος",
+                   f"Σίγουρα θέλεις εισαγωγή από:\n{os.path.basename(path)}\n\n"
+                   + (f"→ ενημέρωση του έργου «{' '.join(cur['name'].split())}»\n"
+                      f"(εργασίες, ημερομηνίες, θέσεις – το ημερολόγιο και η πρόοδος μένουν)"
+                      if into else "→ νέο έργο")
+                   + "\n\n↶ Αν δεν σου αρέσει, υπάρχει «Αναίρεση εισαγωγής» (ή Ctrl+Z)."):
+            return
+        if into:
             p = cur
         else:
             p = new_project()
@@ -23368,8 +23376,29 @@ class MainWindow(QMainWindow):
             msg.append(f"⚠ {st['gone']} εργασίες δεν υπάρχουν πια στο χρονοδιάγραμμα (δεν σβήστηκαν – δείτε τις)")
         msg += ["", "Τώρα πατάτε ▶ / ✔ στα πλακίδια όπως πάντα: η καμπύλη S, η καθυστέρηση και η εκτίμηση λήξης "
                     "βγαίνουν αυτόματα από το χρονοδιάγραμμα."]
-        QMessageBox.information(self, "📅 Χρονοδιάγραμμα", "\n".join(x for x in msg if x is not None))
+        mark = len(self.undo_stack)              # ↶ η εισαγωγή = ένα βήμα αναίρεσης (ό,τι ακολουθήσει αναιρείται μαζί)
+        box = QMessageBox(self)
+        box.setWindowTitle("📅 Χρονοδιάγραμμα"); box.setIcon(QMessageBox.Icon.Information)
+        box.setText("\n".join(x for x in msg if x is not None))
+        b_ok = box.addButton("✔ OK", QMessageBox.ButtonRole.AcceptRole)
+        b_un = box.addButton("↶ Αναίρεση εισαγωγής", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(b_ok)
+        box.exec()
+        if box.clickedButton() is b_un:
+            self.undo_import(mark)
+            return
+        self._imp_mark = mark
+        self.statusBar().showMessage("📥 Εισαγωγή χρονοδιαγράμματος έγινε · ↶ Αναίρεση: Ctrl+Z", 12000)
         QTimer.singleShot(400, lambda: self.weather_fetch(True))
+
+    def undo_import(self, mark):
+        """↶ Αναίρεση εισαγωγής: γυρίζει στην κατάσταση πριν από την εισαγωγή (και ό,τι έγινε μετά από αυτήν)."""
+        steps = len(self.undo_stack) - mark + 1
+        if steps < 1 or not self.undo_stack:
+            return
+        self.undo(steps)
+        QMessageBox.information(self, "↶ Αναίρεση", "✔ Η εισαγωγή αναιρέθηκε – το έργο είναι όπως πριν.\n"
+                                                   "(↷ Επανάληψη: Ctrl+Y)")
 
     def import_excel(self):
         if self._ro():
