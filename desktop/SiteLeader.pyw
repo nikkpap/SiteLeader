@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.2"
+APP_VERSION = "1.47.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -26258,7 +26258,7 @@ class Splash(QWidget):
                 "🦺 Φάκελοι H&S με λήξεις και ειδοποιήσεις",
                 "📱 Κινητό, 🌐 web & PC – όλοι στα ίδια δεδομένα, και χωρίς σήμα",
                 "☁ Φωτογραφίες & αρχεία στο OneDrive / Google Drive – αυτόματα",
-                "🍓 Raspberry Pi server 24/7 – ο «ρουφιάνος» του εργοταξίου"]
+                "🍓 Raspberry Pi server 24/7 – ο διαμεσολαβητής του εργοταξίου"]
 
     def finish(self, w, ms=600):
         """Γεμίζει ομαλά ως το 100% (τουλάχιστον MIN_SECONDS συνολικά) και ανοίγει το κεντρικό παράθυρο."""
