@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.43.1"
+APP_VERSION = "1.43.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -20164,25 +20164,25 @@ class MainWindow(QMainWindow):
         self.act_update.setVisible(False)
 
         mb = self.menuBar()
-        m = mb.addMenu("Αρχείο")
+        m = mb.addMenu("📁 Αρχείο")
         self._act(m, "🧙 Νέο έργο (οδηγός)", self.new_project, True)
-        self._act(m, "Νέο κενό έργο (χωρίς οδηγό)", self.new_project_blank, True)
-        self._act(m, "Στοιχεία έργου", self.edit_project, True)
+        self._act(m, "📄 Νέο κενό έργο (χωρίς οδηγό)", self.new_project_blank, True)
+        self._act(m, "📝 Στοιχεία έργου", self.edit_project, True)
         self._act(m, "🏗 Δομή έργου (επίπεδα && εργασίες)…", self.structure_edit, True)
-        self._act(m, "Διπλότυπο έργου", self.duplicate_project, True)
-        self._act(m, "Διαγραφή έργου", self.delete_project, True)
+        self._act(m, "📑 Διπλότυπο έργου", self.duplicate_project, True)
+        self._act(m, "🗑 Διαγραφή έργου", self.delete_project, True)
         m.addSeparator()
         self._act(m, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
         m.addSeparator()
         self._act(m, "⚙ Παράμετροι…", self.settings)
-        self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
+        self._act(m, "📁 Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "🔑 Αλλαγή χρήστη…", self.switch_user)
-        self._act(m, "Έξοδος", self.quit_app)
-        self._menu_export(mb.addMenu("Εξαγωγή"))
-        self._menu_import(mb.addMenu("Εισαγωγή"))
-        self.m_view = mb.addMenu("Προβολή")          # γεμίζει στο τέλος (χρειάζεται τις καρτέλες)
-        me = mb.addMenu("Επεξεργασία")
+        self._act(m, "🚪 Έξοδος", self.quit_app)
+        self._menu_export(mb.addMenu("📤 Εξαγωγή"))
+        self._menu_import(mb.addMenu("📥 Εισαγωγή"))
+        self.m_view = mb.addMenu("👁 Προβολή")          # γεμίζει στο τέλος (χρειάζεται τις καρτέλες)
+        me = mb.addMenu("✏ Επεξεργασία")
         self.m_undo = QAction("↶ Αναίρεση\tCtrl+Z", self); self.m_undo.triggered.connect(lambda: self.undo())
         self.m_redo = QAction("↷ Επανάληψη\tCtrl+Y", self); self.m_redo.triggered.connect(self.redo)
         me.addAction(self.m_undo); me.addAction(self.m_redo)
@@ -20205,11 +20205,11 @@ class MainWindow(QMainWindow):
         self._act(ms, "⚙ Παράμετροι…", self.settings)
         self._act(ms, "👤 Ο ρόλος μου…", self.my_role)
         self._act(ms, "🔑 Αλλαγή χρήστη…", self.switch_user)
-        mh = mb.addMenu("Βοήθεια")
-        self._act(mh, "Οδηγός χρήσης", self.show_help)
+        mh = mb.addMenu("❓ Βοήθεια")
+        self._act(mh, "📖 Οδηγός χρήσης", self.show_help)
         self._act(mh, "🔄 Έλεγχος για ενημερώσεις", lambda: self.check_updates(True))
         self._act(mh, "📱 Σύνδεση κινητού", self.phone_dialog, cap="users")
-        self._act(mh, "Σχετικά", self.show_about)
+        self._act(mh, "ℹ Σχετικά", self.show_about)
 
         cw = QWidget(); self.setCentralWidget(cw)
         v = QVBoxLayout(cw)
@@ -25695,24 +25695,37 @@ _I18N_ROWS = [
     ('📱 Κινητά', '', '📱 Phones', '📱 Telefoane', '📱 Handys', '📱 Téléphones', '📱 Móviles', '📱 Telefoni'),
     ('🔄 Συγχρονισμός', '', '🔄 Sync', '🔄 Sincronizare', '🔄 Synchronisieren', '🔄 Synchroniser', '🔄 Sincronizar', '🔄 Sincronizza'),
     ('❓ Βοήθεια', '', '❓ Help', '❓ Ajutor', '❓ Hilfe', '❓ Aide', '❓ Ayuda', '❓ Aiuto'),
+    ('Βοήθεια', '', 'Help', 'Ajutor', 'Hilfe', 'Aide', 'Ayuda', 'Aiuto'),
     ('🆕 Ενημέρωση', '', '🆕 Update', '🆕 Actualizare', '🆕 Update', '🆕 Mise à jour', '🆕 Actualización', '🆕 Aggiornamento'),
+    ('📁 Αρχείο', '', '📁 File', '📁 Fișier', '📁 Datei', '📁 Fichier', '📁 Archivo', '📁 File'),
     ('Αρχείο', '', 'File', 'Fișier', 'Datei', 'Fichier', 'Archivo', 'File'),
     ('🧙 Νέο έργο (οδηγός)', '', '🧙 New project (wizard)', '🧙 Proiect nou (asistent)', '🧙 Neues Projekt (Assistent)', '🧙 Nouveau projet (assistant)', '🧙 Nuevo proyecto (asistente)', '🧙 Nuovo progetto (guidato)'),
+    ('📄 Νέο κενό έργο (χωρίς οδηγό)', '', '📄 New blank project (no wizard)', '📄 Proiect nou gol (fără asistent)', '📄 Neues leeres Projekt (ohne Assistent)', '📄 Nouveau projet vide (sans assistant)', '📄 Nuevo proyecto vacío (sin asistente)', '📄 Nuovo progetto vuoto (senza procedura)'),
     ('Νέο κενό έργο (χωρίς οδηγό)', '', 'New blank project (no wizard)', 'Proiect nou gol (fără asistent)', 'Neues leeres Projekt (ohne Assistent)', 'Nouveau projet vide (sans assistant)', 'Nuevo proyecto vacío (sin asistente)', 'Nuovo progetto vuoto (senza procedura)'),
+    ('📝 Στοιχεία έργου', '', '📝 Project details', '📝 Detalii proiect', '📝 Projektdaten', '📝 Détails du projet', '📝 Datos del proyecto', '📝 Dati del progetto'),
     ('Στοιχεία έργου', '', 'Project details', 'Detalii proiect', 'Projektdaten', 'Détails du projet', 'Datos del proyecto', 'Dati del progetto'),
+    ('📑 Διπλότυπο έργου', '', '📑 Duplicate project', '📑 Duplicare proiect', '📑 Projekt duplizieren', '📑 Dupliquer le projet', '📑 Duplicar proyecto', '📑 Duplica progetto'),
     ('Διπλότυπο έργου', '', 'Duplicate project', 'Duplicare proiect', 'Projekt duplizieren', 'Dupliquer le projet', 'Duplicar proyecto', 'Duplica progetto'),
+    ('🗑 Διαγραφή έργου', '', '🗑 Delete project', '🗑 Ștergere proiect', '🗑 Projekt löschen', '🗑 Supprimer le projet', '🗑 Eliminar proyecto', '🗑 Elimina progetto'),
     ('Διαγραφή έργου', '', 'Delete project', 'Ștergere proiect', 'Projekt löschen', 'Supprimer le projet', 'Eliminar proyecto', 'Elimina progetto'),
     ('📂 Φάκελος με τις βάσεις των έργων', '', '📂 Folder with the project databases', '📂 Dosarul cu bazele de date ale proiectelor', '📂 Ordner mit den Projektdatenbanken', '📂 Dossier des bases de projets', '📂 Carpeta con las bases de los proyectos', '📂 Cartella con i database dei progetti'),
     ('⚙ Παράμετροι…', '', '⚙ Settings…', '⚙ Setări…', '⚙ Einstellungen…', '⚙ Paramètres…', '⚙ Ajustes…', '⚙ Impostazioni…'),
+    ('📁 Άνοιγμα φακέλου δεδομένων', '', '📁 Open data folder', '📁 Deschide dosarul de date', '📁 Datenordner öffnen', '📁 Ouvrir le dossier de données', '📁 Abrir carpeta de datos', '📁 Apri cartella dati'),
     ('Άνοιγμα φακέλου δεδομένων', '', 'Open data folder', 'Deschide dosarul de date', 'Datenordner öffnen', 'Ouvrir le dossier de données', 'Abrir carpeta de datos', 'Apri cartella dati'),
+    ('🚪 Έξοδος', '', '🚪 Exit', '🚪 Ieșire', '🚪 Beenden', '🚪 Quitter', '🚪 Salir', '🚪 Esci'),
     ('Έξοδος', '', 'Exit', 'Ieșire', 'Beenden', 'Quitter', 'Salir', 'Esci'),
+    ('📤 Εξαγωγή', '', '📤 Export', '📤 Export', '📤 Export', '📤 Exporter', '📤 Exportar', '📤 Esporta'),
     ('Εξαγωγή', '', 'Export', 'Export', 'Export', 'Exporter', 'Exportar', 'Esporta'),
+    ('👁 Προβολή', '', '👁 View', '👁 Vizualizare', '👁 Ansicht', '👁 Affichage', '👁 Ver', '👁 Visualizza'),
     ('Προβολή', '', 'View', 'Vizualizare', 'Ansicht', 'Affichage', 'Ver', 'Visualizza'),
+    ('✏ Επεξεργασία', '', '✏ Edit', '✏ Editare', '✏ Bearbeiten', '✏ Édition', '✏ Editar', '✏ Modifica'),
     ('Επεξεργασία', '', 'Edit', 'Editare', 'Bearbeiten', 'Édition', 'Editar', 'Modifica'),
     ('🕘 Ιστορικό αλλαγών (επιστροφή σε προηγούμενο σημείο)', '', '🕘 Change history (go back to an earlier point)', '🕘 Istoric modificări (revenire la un punct anterior)', '🕘 Änderungsverlauf (zu früherem Stand zurück)', '🕘 Historique des modifications (revenir à un point antérieur)', '🕘 Historial de cambios (volver a un punto anterior)', '🕘 Cronologia modifiche (torna a un punto precedente)'),
-    ('Βοήθεια', '', 'Help', 'Ajutor', 'Hilfe', 'Aide', 'Ayuda', 'Aiuto'),
+    ('❓ Βοήθεια', '', '❓ Help', '❓ Ajutor', '❓ Hilfe', '❓ Aide', '❓ Ayuda', '❓ Aiuto'),
+    ('📖 Οδηγός χρήσης', '', '📖 User guide', '📖 Ghid de utilizare', '📖 Benutzerhandbuch', "📖 Guide d'utilisation", '📖 Guía de uso', "📖 Guida all'uso"),
     ('Οδηγός χρήσης', '', 'User guide', 'Ghid de utilizare', 'Benutzerhandbuch', "Guide d'utilisation", 'Guía de uso', "Guida all'uso"),
     ('🔄 Έλεγχος για ενημερώσεις', '', '🔄 Check for updates', '🔄 Verificare actualizări', '🔄 Nach Updates suchen', '🔄 Rechercher des mises à jour', '🔄 Buscar actualizaciones', '🔄 Controlla aggiornamenti'),
+    ('ℹ Σχετικά', '', 'ℹ About', 'ℹ Despre', 'ℹ Über', 'ℹ À propos', 'ℹ Acerca de', 'ℹ Informazioni'),
     ('Σχετικά', '', 'About', 'Despre', 'Über', 'À propos', 'Acerca de', 'Informazioni'),
     ('Έργο:', '', 'Project:', 'Proiect:', 'Projekt:', 'Projet :', 'Proyecto:', 'Progetto:'),
     ('🏠 Σήμερα', '', '🏠 Today', '🏠 Azi', '🏠 Heute', "🏠 Aujourd'hui", '🏠 Hoy', '🏠 Oggi'),
@@ -25944,6 +25957,7 @@ _I18N_ROWS = [
     ('➕ {0} νέες εργασίες', '', '➕ {0} new tasks', '➕ {0} lucrări noi', '➕ {0} neue Arbeiten', '➕ {0} nouvelles tâches', '➕ {0} tareas nuevas', '➕ {0} nuove attività'),
     ('🔄 {0} ενημερώθηκαν ({1} με νέες ημερομηνίες)', '', '🔄 {0} updated ({1} with new dates)', '🔄 {0} actualizate ({1} cu date noi)', '🔄 {0} aktualisiert ({1} mit neuen Daten)', '🔄 {0} mises à jour ({1} avec nouvelles dates)', '🔄 {0} actualizadas ({1} con fechas nuevas)', '🔄 {0} aggiornate ({1} con nuove date)'),
     ('Εισαγωγή από Excel', '', 'Import from Excel', 'Import din Excel', 'Import aus Excel', 'Importer depuis Excel', 'Importar desde Excel', 'Importa da Excel'),
+    ('📥 Εισαγωγή', '', '📥 Import', '📥 Import', '📥 Import', '📥 Importer', '📥 Importar', '📥 Importa'),
     ('Εισαγωγή', '', 'Import', 'Import', 'Import', 'Importer', 'Importar', 'Importa'),
     ('Εισήχθησαν {0} εργασίες.', '', '{0} tasks imported.', 'S-au importat {0} lucrări.', '{0} Arbeiten importiert.', '{0} tâches importées.', 'Se importaron {0} tareas.', 'Importate {0} attività.'),
     ('Εξαγωγή CSV', '', 'Export CSV', 'Export CSV', 'CSV exportieren', 'Exporter en CSV', 'Exportar CSV', 'Esporta CSV'),
