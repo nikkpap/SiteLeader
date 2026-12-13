@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.42.2"
+APP_VERSION = "1.42.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3568,7 +3568,7 @@ class ServerAdmin:
                 return {"ok": False, "msg": f"Πολλές λάθος προσπάθειες – δοκίμασε σε {int(until - time.time()) // 60 + 1}′"}
         if not self.enabled:
             return {"ok": False, "off": True, "msg": "Ο απομακρυσμένος έλεγχος είναι κλειστός. Όρισε «κωδικό διαχείρισης» "
-                                                     "στη συσκευή του server (PC: Ρυθμίσεις · πλακέτα: siteleader set-admin ΚΩΔΙΚΟΣ)."}
+                                                     "στη συσκευή του server (PC: Παράμετροι · πλακέτα: siteleader set-admin ΚΩΔΙΚΟΣ)."}
         if not admin_check(key, self.rec):
             with self.lock:
                 n += 1
@@ -10299,7 +10299,7 @@ class LibraryItemDialog(QDialog):
                 "checklist": [l.strip() for l in self.ed_chk.toPlainText().splitlines() if l.strip()]}
 
 
-FOLDER_TREE = """📁 <Φάκελος αρχείων>                      ← Ρυθμίσεις → «Φάκελος αρχείων» (π.χ. D:\\Εργοτάξιο)
+FOLDER_TREE = """📁 <Φάκελος αρχείων>                      ← Παράμετροι → «Φάκελος αρχείων» (π.χ. D:\\Εργοτάξιο)
 └── 📁 BESS Αμύνταιο II                     ← ένας φάκελος ανά έργο
     ├── 📄 Report_…pdf · Gantt_…pdf · Weekly_…pdf · <Έργο>.xlsx      ← εξαγωγές
     └── 📁 H&S
@@ -10352,7 +10352,7 @@ def show_folder_tree(parent):
     b = QPushButton("📋 Αντιγραφή"); b.clicked.connect(lambda: QApplication.clipboard().setText(FOLDER_TREE)); h.addWidget(b)
     w_ = parent if hasattr(parent, "hs_mirror") else getattr(parent, "parent", lambda: None)()
     if hasattr(w_, "hs_mirror"):
-        b2 = QPushButton("🔄 Ενημέρωση φακέλου H&S τώρα"); b2.clicked.connect(lambda: w_.hs_mirror(quiet=False)); h.addWidget(b2)
+        b2 = QPushButton("🔄 Ενημέρωση φακέλου H&&S τώρα"); b2.clicked.connect(lambda: w_.hs_mirror(quiet=False)); h.addWidget(b2)
     h.addStretch(1)
     bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(d.reject); h.addWidget(bb)
     v.addLayout(h)
@@ -10362,7 +10362,7 @@ def show_folder_tree(parent):
 class SettingsDialog(QDialog):
     def __init__(self, parent, cfg):
         super().__init__(parent)
-        self.setWindowTitle("Ρυθμίσεις")
+        self.setWindowTitle("⚙ Παράμετροι")
         self.setMinimumWidth(680)
         self.cfg = dict(cfg)
         lay = QVBoxLayout(self)
@@ -16901,7 +16901,7 @@ class TailscaleDialog(QDialog):
             self._auto_done()
             return
         if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
-            self._log("ℹ Δεν έχει ρυθμιστεί server (🖥 Server → 🔌 Σύνδεση με server) – μόνο το PC συνδέθηκε.")
+            self._log("ℹ Δεν έχει ρυθμιστεί server (Αρχείο ή 🖥 Server → ⚙ Παράμετροι) – μόνο το PC συνδέθηκε.")
             self._auto_done()
             return
         alts = [u for u in self.cfg.get("server_alt", []) if is_ts_url(u)]
@@ -17000,7 +17000,7 @@ class TailscaleDialog(QDialog):
         if host_mode:
             return self.join_pc(auto=auto)
         if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
-            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (🖥 Server → 🔌 Σύνδεση με server).")
+            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (Αρχείο ή 🖥 Server → ⚙ Παράμετροι).")
             return self._auto_done() if auto else None
         base = getattr(self.win, "_active_url", None) or norm_url(self.cfg["server_url"])
         pin = self.cfg.get("server_pin", "") if self.win.me_user().get("role") == "admin" else ""
@@ -18365,7 +18365,7 @@ HELP_HTML = f"""
 <h3>Κινητά & server</h3>
 <ul style="line-height:160%">
 <li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>
-<li>Ρυθμίσεις → <b>🔗 Σύνδεση σε server</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>
+<li>⚙ Παράμετροι → <b>🍓 Server σε πλακέτα / Linux</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>
 <li>Χωρίς πλακέτα: <b>🖥 Αυτός ο υπολογιστής είναι ο server</b>.</li>
 <li><b>📱 Κινητά</b> → QR: κατεβάζεις την εφαρμογή και σκανάρεις τη σύνδεση.</li>
 </ul>
@@ -19275,7 +19275,7 @@ class HsPanel(QWidget):
         b.clicked.connect(self.pending_text); h.addWidget(b)
         b = QPushButton("📊 Excel"); b.setToolTip("Αναφορά H&S σε Excel"); b.clicked.connect(self.export_xlsx); h.addWidget(b)
         b = QPushButton("🗂 Φάκελος"); b.setToolTip("Φάκελος H&S με αναγνώσιμη δομή (υπεργολάβος → έγγραφα / προσωπικό / μηχανήματα)\n"
-                                                   "Ρυθμίσεις → «Φάκελος αρχείων»")
+                                                   "⚙ Παράμετροι → «Φάκελος αρχείων»")
         b.clicked.connect(lambda: self.win.hs_mirror(quiet=False) if self.win.cfg.get("files_root") else show_folder_tree(self.win))
         h.addWidget(b)
         v.addLayout(h)
@@ -20015,7 +20015,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "m_server"):
             vis = any(self.can(c) for c in ("server", "users"))
             self.m_server.menuAction().setVisible(True)
-            self.a_srv_hdr.setText("🖥 Server & διαχείριση" if vis else "🖥 Server (μόνο για διαχειριστές)")
+            self.a_srv_hdr.setText("🖥 Server && διαχείριση" if vis else "🖥 Server (μόνο για διαχειριστές)")
         if hasattr(self, "_tab_ids") and "library" in self._tab_ids:
             lib = self._tab_ids["library"]
             if not self.can("plan"):
@@ -20079,7 +20079,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "📂 Φάκελος με τις βάσεις των έργων", lambda: self.open_file(self.store.pdir))
         m.addSeparator()
-        self._act(m, "Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…", self.settings)
+        self._act(m, "⚙ Παράμετροι…", self.settings)
         self._act(m, "Άνοιγμα φακέλου δεδομένων", lambda: self.open_file(self.store.dir))
         m.addSeparator()
         self._act(m, "🔑 Αλλαγή χρήστη…", self.switch_user)
@@ -20097,17 +20097,17 @@ class MainWindow(QMainWindow):
         self.m_hist.aboutToShow.connect(self._fill_history)
         # ── 🖥 Server & διαχείριση (ό,τι αφορά server, χρήστες, κινητά – ο καθένας βλέπει ό,τι επιτρέπει ο ρόλος του)
         ms = self.m_server = mb.addMenu("🖥 Server")
-        self.a_srv_hdr = ms.addAction("🖥 Server & διαχείριση"); self.a_srv_hdr.setEnabled(False)
+        self.a_srv_hdr = ms.addAction("🖥 Server && διαχείριση"); self.a_srv_hdr.setEnabled(False)
         ms.addSeparator()
         self._act(ms, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control, cap="server")
         self._act(ms, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec(), cap="server")
         ms.addSeparator()
-        self._act(ms, "👥 Χρήστες & ρόλοι…", self.users_dialog, cap="users")
-        self._act(ms, "📱 Κινητά & 📨 προσκλήσεις…", self.phone_dialog, cap="users")
-        self._act(ms, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&S)…", self.mail_dialog, cap="users")
+        self._act(ms, "👥 Χρήστες && ρόλοι…", self.users_dialog, cap="users")
+        self._act(ms, "📱 Κινητά && 📨 προσκλήσεις…", self.phone_dialog, cap="users")
+        self._act(ms, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&&S)…", self.mail_dialog, cap="users")
         self._act(ms, "💾 Backup σε PC / NAS · ♻ Επαναφορά…", self.backup_dialog, cap="users")
         ms.addSeparator()
-        self._act(ms, "🔌 Σύνδεση με server (client / server / χωρίς)…", self.settings)
+        self._act(ms, "⚙ Παράμετροι…", self.settings)
         self._act(ms, "👤 Ο ρόλος μου…", self.my_role)
         self._act(ms, "🔑 Αλλαγή χρήστη…", self.switch_user)
         mh = mb.addMenu("Βοήθεια")
@@ -22800,7 +22800,7 @@ class MainWindow(QMainWindow):
         root = self.cfg.get("files_root") or ""
         if not root or not os.path.isdir(root) or not self.cfg.get("hs_mirror", True):
             if not quiet:
-                QMessageBox.information(self, "Φάκελος H&S", "Όρισε πρώτα «Φάκελο αρχείων» στις Ρυθμίσεις.")
+                QMessageBox.information(self, "Φάκελος H&S", "Όρισε πρώτα «Φάκελο αρχείων» στις ⚙ Παραμέτρους.")
             return 0
         p = self.project
         hs = hs_root(p, self.store)
@@ -23380,7 +23380,7 @@ class MainWindow(QMainWindow):
         save_config(new)
         if not self.readonly:
             remove_lock(old_dir, self.me)
-        QMessageBox.information(self, "Ρυθμίσεις", "Η εφαρμογή θα επανεκκινήσει για να εφαρμοστούν οι αλλαγές.")
+        QMessageBox.information(self, "⚙ Παράμετροι", "Η εφαρμογή θα επανεκκινήσει για να εφαρμοστούν οι αλλαγές.")
         subprocess.Popen([sys.executable, os.path.abspath(__file__)])
         self._closing_restart = True
         QApplication.quit()
@@ -23915,7 +23915,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "🔎 Βρέθηκε server",
                                     f"Βρέθηκε αυτόματα server στο δίκτυο:\n\n{kind_label(j)}\n{j.get('host')} · {url}\n\n"
                                     "Αυτός ο υπολογιστής συνδέθηκε ως διαχείριση & καταγραφή.\n"
-                                    "Αλλαγή: Αρχείο → Ρυθμίσεις (μόνο Admin).")
+                                    "Αλλαγή: Αρχείο → ⚙ Παράμετροι (μόνο Admin).")
             self.sync_now()
         self._bg_detect = run_bg(self, discover_servers, done)
 
@@ -24450,7 +24450,7 @@ class MainWindow(QMainWindow):
             box.setWindowTitle("🌍 Tailscale")
             box.setIcon(QMessageBox.Icon.Question)
             box.setText("Το Tailscale είναι ανοιχτό.\nΝα κλείσει μαζί με την εφαρμογή;")
-            ck = QCheckBox("Να το θυμάσαι (αλλαγή: Αρχείο → Ρυθμίσεις)")
+            ck = QCheckBox("Να το θυμάσαι (αλλαγή: Αρχείο → ⚙ Παράμετροι)")
             box.setCheckBox(ck)
             b_yes = box.addButton("✔ Κλείσιμο", QMessageBox.ButtonRole.YesRole)
             box.addButton("✖ Να μείνει ανοιχτό", QMessageBox.ButtonRole.NoRole)
@@ -25594,7 +25594,7 @@ _I18N_ROWS = [
     ('Διπλότυπο έργου', '', 'Duplicate project', 'Duplicare proiect', 'Projekt duplizieren', 'Dupliquer le projet', 'Duplicar proyecto', 'Duplica progetto'),
     ('Διαγραφή έργου', '', 'Delete project', 'Ștergere proiect', 'Projekt löschen', 'Supprimer le projet', 'Eliminar proyecto', 'Elimina progetto'),
     ('📂 Φάκελος με τις βάσεις των έργων', '', '📂 Folder with the project databases', '📂 Dosarul cu bazele de date ale proiectelor', '📂 Ordner mit den Projektdatenbanken', '📂 Dossier des bases de projets', '📂 Carpeta con las bases de los proyectos', '📂 Cartella con i database dei progetti'),
-    ('Ρυθμίσεις (φάκελος / μόνο ανάγνωση)…', '', 'Settings (folder / read only)…', 'Setări (dosar / doar citire)…', 'Einstellungen (Ordner / nur lesen)…', 'Paramètres (dossier / lecture seule)…', 'Ajustes (carpeta / solo lectura)…', 'Impostazioni (cartella / sola lettura)…'),
+    ('⚙ Παράμετροι…', '', '⚙ Settings…', '⚙ Setări…', '⚙ Einstellungen…', '⚙ Paramètres…', '⚙ Ajustes…', '⚙ Impostazioni…'),
     ('Άνοιγμα φακέλου δεδομένων', '', 'Open data folder', 'Deschide dosarul de date', 'Datenordner öffnen', 'Ouvrir le dossier de données', 'Abrir carpeta de datos', 'Apri cartella dati'),
     ('Έξοδος', '', 'Exit', 'Ieșire', 'Beenden', 'Quitter', 'Salir', 'Esci'),
     ('Εξαγωγή', '', 'Export', 'Export', 'Export', 'Exporter', 'Exportar', 'Esporta'),
@@ -25990,7 +25990,7 @@ _I18N_ROWS = [
     ("<h2>5. Έτοιμο!</h2><p style='font-size:14px'>Θα δημιουργηθεί το έργο <b>{0}</b> με <b>{1}</b> θέσεις × <b>{2}</b> εργασίες = <b>{3}</b> εργασίες, με αυτόματο πρόγραμμα από <b>{4}</b>.</p><p style='font-size:14px'>Μετά:<br>• πατάς <b>▶ / ✔</b> στα πλακίδια όταν ξεκινά ή τελειώνει κάτι,<br>• γράφεις <b>📓 τι έγινε</b> (ποσότητες, συνεργείο),<br>• βγάζεις <b>📄 PDF</b> με ένα κλικ.</p>", '', "<h2>5. Ready!</h2><p style='font-size:14px'>Project <b>{0}</b> will be created with <b>{1}</b> foundations × <b>{2}</b> tasks = <b>{3}</b> tasks, with an automatic schedule from <b>{4}</b>.</p><p style='font-size:14px'>Then:<br>• press <b>▶ / ✔</b> on the tiles when something starts or finishes,<br>• log <b>📓 what happened</b> (quantities, crew),<br>• create a <b>📄 PDF</b> with one click.</p>"),
     ('Ο υπολογιστής έχει ανοιχτό παράθυρο – θα ξαναδοκιμάσει σε λίγο', '', 'The computer has a window open – it will retry shortly'),
     ('<h2>📱 Σύνδεση κινητού</h2><b>1.</b> Κατεβάστε την εφαρμογή (QR αριστερά) · <b>2.</b> Στην εφαρμογή «📷 Σκανάρισμα QR» → σκανάρετε το QR δεξιά. Τέλος.', '', '<h2>📱 Connect phone</h2><b>1.</b> Download the app (QR on the left) · <b>2.</b> In the app "📷 Scan QR" → scan the QR on the right. Done.'),
-    ('\n<h2>{0} v{1} – Οδηγός χρήσης</h2>\n<h3>Η καθημερινή δουλειά (καρτέλα 🏠 Σήμερα)</h3>\n<ol style="line-height:160%">\n<li><b>Ξεκινάει κάτι;</b> Πάτα <b>▶</b> στο πλακίδιο του θεμελίου, ή «▶ Ξεκινάει κάτι» και τσέκαρε.</li>\n<li><b>Τελείωσε κάτι;</b> Πάτα <b>✔ Τέλος → επόμενο</b> στο πλακίδιο: κλείνει η εργασία και ξεκινά η επόμενη.\n    Αν έχει λίστα ελέγχου, σου τη δείχνει πρώτα.</li>\n<li><b>📓 Γράψε τι έγινε:</b> ποσότητα (m³, kg…), συνεργείο, άτομα, μηχανήματα. Τα προηγούμενα συνεργεία προτείνονται μόνα τους.</li>\n<li><b>⛔ Δεν δουλέψαμε:</b> βροχή, παγετός, αργία – η μέρα δεν μετράει.</li>\n<li><b>↶ Αναίρεση</b> (Ctrl+Z) / <b>↷ Επανάληψη</b> (Ctrl+Y): κάθε λάθος πάτημα διορθώνεται με ένα κλικ · Επεξεργασία → Ιστορικό αλλαγών για επιστροφή σε προηγούμενο σημείο.</li>\n</ol>\n<p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>\n<h3>Νέο έργο</h3>\n<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσες θέσεις, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>\n<h3>🧩 Ανάλυση εργασίας (καθημερινή δουλειά)</h3>\n<p>Οι εργασίες του χρονοδιαγράμματος (π.χ. <b>ΕΚΣΚΑΦΗ</b>) σπάνε σε υπο-εργασίες με επίπεδα, π.χ.\n<b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.\nΠολλά μαζί με κόμμα: «ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ». Μετά ▶ / ✔ / % σε κάθε υπο-εργασία (ή σε ολόκληρη ομάδα).\nΗ πρόοδος της εργασίας βγαίνει αυτόματα από την ανάλυση · 📋 η ίδια ανάλυση περνάει με ένα κλικ και σε άλλες εργασίες.</p>\n<p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια\nανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,\nδιπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>\n<h3>🗄 Αποθήκευση</h3>\n<p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>\n<h3>📅 Χρονοδιάγραμμα MS Project</h3>\n<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θέσεις/ζώνες,\nημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.\nΒαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει\n<b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.\n(την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>\n<p><b>📅 Καρτέλα «Χρονοδιάγραμμα»</b>: προβολή του .mpp σαν MS Project (δέντρο + Gantt, κρίσιμη διαδρομή, εξαρτήσεις,\nβασικό). Ctrl + ροδέλα = ζουμ · Shift + ροδέλα = οριζόντια κύλιση · 📄 PDF για εκτύπωση.</p>\n<h3>Κινητά & server</h3>\n<ul style="line-height:160%">\n<li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>\n<li>Ρυθμίσεις → <b>🔗 Σύνδεση σε server</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>\n<li>Χωρίς πλακέτα: <b>🖥 Αυτός ο υπολογιστής είναι ο server</b>.</li>\n<li><b>📱 Κινητά</b> → QR: κατεβάζεις την εφαρμογή και σκανάρεις τη σύνδεση.</li>\n</ul>\n<h3>Αναφορές</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Εβδομαδιαία</b> · <b>📊 Excel</b> – με ένα κλικ.</p>\n<h3>Τύπος προόδου</h3>\n<p>Συνολική πρόοδος = Σ(βαρύτητα × πρόοδος) ÷ Σ(βαρύτητα). SPI = πραγματική ÷ προγραμματισμένη (κάτω από 1 = καθυστέρηση).</p>\n<p>🔄 Οι ενημερώσεις έρχονται αυτόματα από το GitHub (Βοήθεια → Έλεγχος για ενημερώσεις).</p>\n<hr><p>{2}<br>{3}</p>\n', 'f', '\n<h2>{0} v{1} – User guide</h2>\n<h3>Daily work (🏠 Today tab)</h3>\n<ol style="line-height:160%">\n<li><b>Something starts?</b> Press <b>▶</b> on the foundation tile, or "▶ Something starts" and tick.</li>\n<li><b>Something finished?</b> Press <b>✔ Finish → next</b> on the tile: the task closes and the next one starts.\n    If it has a checklist, it is shown first.</li>\n<li><b>📓 Log what happened:</b> quantity (m³, kg…), crew, workers, machinery. Previous crews are suggested automatically.</li>\n<li><b>⛔ We did not work:</b> rain, frost, holiday – the day does not count.</li>\n<li><b>↶ Undo</b> (Ctrl+Z) / <b>↷ Redo</b> (Ctrl+Y): every wrong click is fixed with one click · Edit → Change history to go back to an earlier point.</li>\n</ol>\n<p>The yellow bar at the top always tells you <b>the next step</b>. Every start/finish is written to the diary <b>automatically</b>.</p>\n<h3>New project</h3>\n<p><b>🧙 New project</b> → 5 questions (name, how many foundations, which tasks, when you start) → everything ready with a schedule.</p>\n<h3>🧩 Task breakdown (daily work)</h3>\n<p>Schedule tasks (e.g. <b>EXCAVATION</b>) are split into sub-tasks with levels, e.g.\n<b>GATE 830 › BAY 3 › PHASE A</b>. In the <b>📋 Tasks</b> tab choose a task → on the right <b>➕ Breakdown</b>.\nSeveral at once with commas: "PHASE A, PHASE B, PHASE C". Then ▶ / ✔ / % on each sub-task (or on a whole group).\nTask progress is calculated automatically from the breakdown · 📋 the same breakdown can be applied to other tasks with one click.</p>\n<p><b>🧩 Project breakdown</b> (tab): the whole project in one tree · "➕ Breakdown in many tasks" to apply the same\nbreakdown everywhere · "Breakdown ▸ Task" view to see e.g. all of GATE 830 · click the headers = sorting,\ndouble-click the divider = auto width.</p>\n<h3>🗄 Saving</h3>\n<p>Every change is saved <b>immediately</b> (there is no "Save" button). Each project has its <b>own database</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). From "Export / Import → 🗄 Project database" you make a copy or open a database from elsewhere.</p>\n<h3>📅 MS Project schedule</h3>\n<p>Use <b>📥 Import → 📅 Schedule</b> or simply <b>drag the .mpp</b> into the window. Imported automatically: tasks, groups → foundations/zones,\nstart-end dates, dependencies, working days (e.g. Mon–Sat) and the <b>schedule end</b>.\nWeight is set automatically by duration. When the file changes (new revision), the yellow bar offers\n<b>🔄 Update</b>: only the dates change, progress stays. Accepts .mpp, .xml, .mpx, Primavera .xer etc.\n(the first time, whatever is needed is downloaded automatically).</p>\n<p><b>📅 "Schedule" tab</b>: view of the .mpp like MS Project (tree + Gantt, critical path, dependencies,\nbaseline). Ctrl + wheel = zoom · Shift + wheel = horizontal scroll · 📄 PDF for printing.</p>\n<h3>Phones & server</h3>\n<ul style="line-height:160%">\n<li><b>Board</b> (Raspberry Pi Zero 2 W / Luckfox Pico): one install command – see the README on GitHub. It stays on 24/7.</li>\n<li>Settings → <b>🔗 Connect to a server</b> → "🔍 Find automatically". Sync happens by itself every 30″.</li>\n<li>Without a board: <b>🖥 This computer is the server</b>.</li>\n<li><b>📱 Phones</b> → QR: download the app and scan the connection.</li>\n</ul>\n<h3>Reports</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Weekly</b> · <b>📊 Excel</b> – with one click (reports are in Greek).</p>\n<h3>Progress formula</h3>\n<p>Overall progress = Σ(weight × progress) ÷ Σ(weight). SPI = actual ÷ planned (below 1 = delay).</p>\n<p>🔄 Updates come automatically from GitHub (Help → Check for updates).</p>\n<hr><p>{2}<br>{3}</p>\n'),
+    ('\n<h2>{0} v{1} – Οδηγός χρήσης</h2>\n<h3>Η καθημερινή δουλειά (καρτέλα 🏠 Σήμερα)</h3>\n<ol style="line-height:160%">\n<li><b>Ξεκινάει κάτι;</b> Πάτα <b>▶</b> στο πλακίδιο του θεμελίου, ή «▶ Ξεκινάει κάτι» και τσέκαρε.</li>\n<li><b>Τελείωσε κάτι;</b> Πάτα <b>✔ Τέλος → επόμενο</b> στο πλακίδιο: κλείνει η εργασία και ξεκινά η επόμενη.\n    Αν έχει λίστα ελέγχου, σου τη δείχνει πρώτα.</li>\n<li><b>📓 Γράψε τι έγινε:</b> ποσότητα (m³, kg…), συνεργείο, άτομα, μηχανήματα. Τα προηγούμενα συνεργεία προτείνονται μόνα τους.</li>\n<li><b>⛔ Δεν δουλέψαμε:</b> βροχή, παγετός, αργία – η μέρα δεν μετράει.</li>\n<li><b>↶ Αναίρεση</b> (Ctrl+Z) / <b>↷ Επανάληψη</b> (Ctrl+Y): κάθε λάθος πάτημα διορθώνεται με ένα κλικ · Επεξεργασία → Ιστορικό αλλαγών για επιστροφή σε προηγούμενο σημείο.</li>\n</ol>\n<p>Η κίτρινη μπάρα πάνω-πάνω σου λέει πάντα <b>το επόμενο βήμα</b>. Κάθε έναρξη/ολοκλήρωση γράφεται <b>αυτόματα</b> στο ημερολόγιο.</p>\n<h3>Νέο έργο</h3>\n<p><b>🧙 Νέο έργο</b> → 5 ερωτήσεις (όνομα, πόσες θέσεις, ποιες εργασίες, πότε ξεκινάτε) → όλα έτοιμα με πρόγραμμα.</p>\n<h3>🧩 Ανάλυση εργασίας (καθημερινή δουλειά)</h3>\n<p>Οι εργασίες του χρονοδιαγράμματος (π.χ. <b>ΕΚΣΚΑΦΗ</b>) σπάνε σε υπο-εργασίες με επίπεδα, π.χ.\n<b>ΠΥΛΗ 830 › ΖΥΓΟΣ 3 › ΦΑΣΗ Α</b>. Στην καρτέλα <b>📋 Εργασίες</b> διαλέξτε εργασία → δεξιά <b>➕ Ανάλυση</b>.\nΠολλά μαζί με κόμμα: «ΦΑΣΗ Α, ΦΑΣΗ Β, ΦΑΣΗ Γ». Μετά ▶ / ✔ / % σε κάθε υπο-εργασία (ή σε ολόκληρη ομάδα).\nΗ πρόοδος της εργασίας βγαίνει αυτόματα από την ανάλυση · 📋 η ίδια ανάλυση περνάει με ένα κλικ και σε άλλες εργασίες.</p>\n<p><b>🧩 Ανάλυση έργου</b> (καρτέλα): όλο το έργο σε ένα δέντρο · «➕ Ανάλυση σε πολλές εργασίες» για να μπει η ίδια\nανάλυση παντού · προβολή «Ανάλυση ▸ Εργασία» για να δείτε π.χ. όλη την ΠΥΛΗ 830 · κλικ στους τίτλους = ταξινόμηση,\nδιπλό κλικ στο διαχωριστικό = αυτόματο πλάτος.</p>\n<h3>🗄 Αποθήκευση</h3>\n<p>Κάθε αλλαγή σώζεται <b>αμέσως</b> (δεν υπάρχει κουμπί «Αποθήκευση»). Κάθε έργο έχει τη <b>δική του βάση</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). Από «Αρχείο → 🗄 Βάση έργου» βγάζετε αντίγραφο ή ανοίγετε βάση από αλλού.</p>\n<h3>📅 Χρονοδιάγραμμα MS Project</h3>\n<p>Πάτα <b>📅 MS Project</b> ή απλώς <b>σύρε το .mpp</b> μέσα στο παράθυρο. Περνούν αυτόματα: εργασίες, ομάδες → θέσεις/ζώνες,\nημερομηνίες έναρξης-λήξης, εξαρτήσεις, ημέρες εργασίας (π.χ. Δευ–Σαβ) και η <b>λήξη του χρονοδιαγράμματος</b>.\nΒαρύτητα αυτόματα ανάλογα με τη διάρκεια. Όταν αλλάξει το αρχείο (νέα αναθεώρηση), η κίτρινη μπάρα προτείνει\n<b>🔄 Ενημέρωση</b>: αλλάζουν μόνο οι ημερομηνίες, η πρόοδος μένει. Δέχεται .mpp, .xml, .mpx, Primavera .xer κ.ά.\n(την 1η φορά κατεβαίνει μόνο του ό,τι χρειάζεται).</p>\n<p><b>📅 Καρτέλα «Χρονοδιάγραμμα»</b>: προβολή του .mpp σαν MS Project (δέντρο + Gantt, κρίσιμη διαδρομή, εξαρτήσεις,\nβασικό). Ctrl + ροδέλα = ζουμ · Shift + ροδέλα = οριζόντια κύλιση · 📄 PDF για εκτύπωση.</p>\n<h3>Κινητά & server</h3>\n<ul style="line-height:160%">\n<li><b>Πλακέτα</b> (Raspberry Pi Zero 2 W / Luckfox Pico): μία εντολή εγκατάστασης – δες το README στο GitHub. Μένει ανοιχτή 24/7.</li>\n<li>⚙ Παράμετροι → <b>🍓 Server σε πλακέτα / Linux</b> → «🔍 Εύρεση αυτόματα». Ο συγχρονισμός γίνεται μόνος του κάθε 30″.</li>\n<li>Χωρίς πλακέτα: <b>🖥 Αυτός ο υπολογιστής είναι ο server</b>.</li>\n<li><b>📱 Κινητά</b> → QR: κατεβάζεις την εφαρμογή και σκανάρεις τη σύνδεση.</li>\n</ul>\n<h3>Αναφορές</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Εβδομαδιαία</b> · <b>📊 Excel</b> – με ένα κλικ.</p>\n<h3>Τύπος προόδου</h3>\n<p>Συνολική πρόοδος = Σ(βαρύτητα × πρόοδος) ÷ Σ(βαρύτητα). SPI = πραγματική ÷ προγραμματισμένη (κάτω από 1 = καθυστέρηση).</p>\n<p>🔄 Οι ενημερώσεις έρχονται αυτόματα από το GitHub (Βοήθεια → Έλεγχος για ενημερώσεις).</p>\n<hr><p>{2}<br>{3}</p>\n', 'f', '\n<h2>{0} v{1} – User guide</h2>\n<h3>Daily work (🏠 Today tab)</h3>\n<ol style="line-height:160%">\n<li><b>Something starts?</b> Press <b>▶</b> on the foundation tile, or "▶ Something starts" and tick.</li>\n<li><b>Something finished?</b> Press <b>✔ Finish → next</b> on the tile: the task closes and the next one starts.\n    If it has a checklist, it is shown first.</li>\n<li><b>📓 Log what happened:</b> quantity (m³, kg…), crew, workers, machinery. Previous crews are suggested automatically.</li>\n<li><b>⛔ We did not work:</b> rain, frost, holiday – the day does not count.</li>\n<li><b>↶ Undo</b> (Ctrl+Z) / <b>↷ Redo</b> (Ctrl+Y): every wrong click is fixed with one click · Edit → Change history to go back to an earlier point.</li>\n</ol>\n<p>The yellow bar at the top always tells you <b>the next step</b>. Every start/finish is written to the diary <b>automatically</b>.</p>\n<h3>New project</h3>\n<p><b>🧙 New project</b> → 5 questions (name, how many foundations, which tasks, when you start) → everything ready with a schedule.</p>\n<h3>🧩 Task breakdown (daily work)</h3>\n<p>Schedule tasks (e.g. <b>EXCAVATION</b>) are split into sub-tasks with levels, e.g.\n<b>GATE 830 › BAY 3 › PHASE A</b>. In the <b>📋 Tasks</b> tab choose a task → on the right <b>➕ Breakdown</b>.\nSeveral at once with commas: "PHASE A, PHASE B, PHASE C". Then ▶ / ✔ / % on each sub-task (or on a whole group).\nTask progress is calculated automatically from the breakdown · 📋 the same breakdown can be applied to other tasks with one click.</p>\n<p><b>🧩 Project breakdown</b> (tab): the whole project in one tree · "➕ Breakdown in many tasks" to apply the same\nbreakdown everywhere · "Breakdown ▸ Task" view to see e.g. all of GATE 830 · click the headers = sorting,\ndouble-click the divider = auto width.</p>\n<h3>🗄 Saving</h3>\n<p>Every change is saved <b>immediately</b> (there is no "Save" button). Each project has its <b>own database</b>\n(<code>projects/&lt;id&gt;.sqlite</code>). From "Export / Import → 🗄 Project database" you make a copy or open a database from elsewhere.</p>\n<h3>📅 MS Project schedule</h3>\n<p>Use <b>📥 Import → 📅 Schedule</b> or simply <b>drag the .mpp</b> into the window. Imported automatically: tasks, groups → foundations/zones,\nstart-end dates, dependencies, working days (e.g. Mon–Sat) and the <b>schedule end</b>.\nWeight is set automatically by duration. When the file changes (new revision), the yellow bar offers\n<b>🔄 Update</b>: only the dates change, progress stays. Accepts .mpp, .xml, .mpx, Primavera .xer etc.\n(the first time, whatever is needed is downloaded automatically).</p>\n<p><b>📅 "Schedule" tab</b>: view of the .mpp like MS Project (tree + Gantt, critical path, dependencies,\nbaseline). Ctrl + wheel = zoom · Shift + wheel = horizontal scroll · 📄 PDF for printing.</p>\n<h3>Phones & server</h3>\n<ul style="line-height:160%">\n<li><b>Board</b> (Raspberry Pi Zero 2 W / Luckfox Pico): one install command – see the README on GitHub. It stays on 24/7.</li>\n<li>Settings → <b>🔗 Connect to a server</b> → "🔍 Find automatically". Sync happens by itself every 30″.</li>\n<li>Without a board: <b>🖥 This computer is the server</b>.</li>\n<li><b>📱 Phones</b> → QR: download the app and scan the connection.</li>\n</ul>\n<h3>Reports</h3>\n<p><b>📄 PDF Report</b> · <b>📅 Weekly</b> · <b>📊 Excel</b> – with one click (reports are in Greek).</p>\n<h3>Progress formula</h3>\n<p>Overall progress = Σ(weight × progress) ÷ Σ(weight). SPI = actual ÷ planned (below 1 = delay).</p>\n<p>🔄 Updates come automatically from GitHub (Help → Check for updates).</p>\n<hr><p>{2}<br>{3}</p>\n'),
     ('Σφάλμα διαγράμματος:\n{0}', '', 'Chart error:\n{0}'),
     ('Τα δεδομένα είναι {0}.\n\nΑνοίξατε σε λειτουργία ΜΟΝΟ ΑΝΑΓΝΩΣΗΣ – η οθόνη ανανεώνεται αυτόματα με τις αλλαγές.', '', 'The data is {0}.\n\nYou opened in READ-ONLY mode – the screen refreshes automatically with the changes.'),
     ('Γίνεται και μόνο του (κάθε 20″, όταν γυρίζεις στο παράθυρο και σε κάθε αλλαγή):\nαποθήκευση · server/κινητά · αλλαγές από άλλο PC · καιρός · ημερολόγιο → εργασίες · χρονοδιάγραμμα', '', 'It also happens by itself (every 20″, when you return to the window and on every change):\nsave · server/phones · changes from another PC · weather · diary → tasks · schedule'),
