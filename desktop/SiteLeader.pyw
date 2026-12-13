@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.46.0"
+APP_VERSION = "1.47.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -843,8 +843,14 @@ class Store:
                 self.save()
             self.sig = self._disk_sig()
 
-    def save(self, stamp_changes=True):
+    def save(self, stamp_changes=True, audit=True):
         with self.lock:
+            cb = getattr(self, "audit_cb", None)
+            if cb and audit and stamp_changes:      # 💻 αλλαγές από το ίδιο το PC-server → ιστορικό
+                try:
+                    cb(self.snapshot, self.data)
+                except Exception:
+                    pass
             if stamp_changes:
                 stamp(self.snapshot, self.data)
             for p in self.data.get("projects", []):
@@ -2850,11 +2856,23 @@ def local_ips():
     return seen
 
 
+def device_id():
+    """📱 Σταθερό ID αυτού του υπολογιστή (για το μητρώο συσκευών του server)."""
+    import hashlib
+    try:
+        u = getpass.getuser()
+    except Exception:
+        u = ""
+    return "pc-" + hashlib.sha256(f"{socket.gethostname()}|{u}".encode("utf-8", "replace")).hexdigest()[:14]
+
+
 def http_call(url, method="GET", body=None, pin="", device="", timeout=25, ctype="application/json"):
     data = body if isinstance(body, (bytes, type(None))) else json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}", "X-PIN": pin or "",
-                                          "X-Device": device or "", "Content-Type": ctype})
+                                          "X-Device": urllib.parse.quote(f"💻 {socket.gethostname()}" + (f" · {device}" if device else "")),
+                                          "X-Device-Id": device_id(), "X-Device-Kind": "pc", "X-App": f"{APP_NAME}-PC/{APP_VERSION}",
+                                          "Content-Type": ctype})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
     return raw
@@ -4849,6 +4867,362 @@ class CloudSync:
         return {"ok": True, "msg": "☁ Το cloud σταμάτησε – τα νέα αρχεία μένουν στον server"}
 
 
+# ════════════════════════════════════════════════════════════════════
+#  🕵 ΤΑΥΤΟΤΗΤΑ & ΙΣΤΟΡΙΚΟ – ποιος (χρήστης + συσκευή) έκανε τι στον server
+#  • είσοδος: όνομα + προσωπικό PIN → κλειδί συνεδρίας (token) ανά συσκευή (ακυρώνεται από τον Admin)
+#  • μητρώο συσκευών · ποιος είναι online · κλείδωμα μετά από 5 λάθη PIN
+#  • ιστορικό ενεργειών (audit/ΕΕΕΕ-ΜΜ.jsonl): κάθε αλλαγή με χρήστη, συσκευή, IP, ώρα
+# ════════════════════════════════════════════════════════════════════
+_ENT_SKIP = ("_u", "_by")
+
+
+def _sfold(s):
+    s = unicodedata.normalize("NFD", str(s or "").lower())
+    return " ".join("".join(ch for ch in s if not unicodedata.combining(ch)).split())
+
+
+def _sig_nb(obj):
+    return json.dumps({k: v for k, v in obj.items() if k not in _ENT_SKIP}, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _ent_label(key, e, data):
+    """Ανθρώπινη περιγραφή οντότητας για το ιστορικό."""
+    kind = key.split(":", 1)[0]
+    if kind == "task":
+        return f"🧱 «{e.get('name', '')}»"
+    if kind == "log":
+        _p, t = find_task(data, e.get("task"))
+        return f"📓 καταγραφή {fmt_date(e.get('date'))} · «{(t or {}).get('name', '')}»"
+    if kind == "unit":
+        return f"📍 θέση «{e.get('name', '')}»"
+    if kind == "project":
+        return f"🏗 έργο «{e.get('name', '')}»"
+    if kind == "stop":
+        return f"⛔ διακοπή {fmt_date(e.get('date'))}"
+    if kind == "user":
+        return f"👥 χρήστης «{e.get('name', '')}»"
+    if kind == "cfg":
+        return "⚙ ρυθμίσεις " + key.split(":", 1)[1]
+    return key
+
+
+_TASK_FIELDS = (("progress", "πρόοδος", "%"), ("start", "έναρξη", ""), ("end", "λήξη", ""), ("qty_total", "ποσότητα", ""),
+                ("plan_start", "πρόγρ. έναρξη", ""), ("plan_end", "πρόγρ. λήξη", ""), ("name", "όνομα", ""),
+                ("weight", "βάρος", ""), ("notes", "σημειώσεις", ""))
+
+
+def _task_delta(a, b):
+    out = []
+    for k, lb, suf in _TASK_FIELDS:
+        va, vb = a.get(k), b.get(k)
+        if (va or "") != (vb or "") and not (va in (None, "", 0) and vb in (None, "", 0)):
+            f = (lambda v: fmt_date(v) if k in ("start", "end", "plan_start", "plan_end") and v else (v if v not in (None, "") else "—"))
+            out.append(f"{lb} {f(va)}{suf}→{f(vb)}{suf}" if k != "notes" else "σημειώσεις")
+    pa, pb = len(a.get("photos") or []), len(b.get("photos") or [])
+    if pb > pa:
+        out.append(f"+{pb - pa} 📷")
+    ca = sum(1 for c in a.get("checklist") or [] if c.get("done"))
+    cb = sum(1 for c in b.get("checklist") or [] if c.get("done"))
+    if ca != cb:
+        out.append(f"λίστα ελέγχου {ca}→{cb}")
+    return ", ".join(out) or "αλλαγή"
+
+
+def attribute(old, new, actor):
+    """Συγκρίνει δύο εκδοχές δεδομένων: σημειώνει «_by» (ποιος/πότε) σε ό,τι άλλαξε/προστέθηκε από τον actor
+    και επιστρέφει [(έργο, περιγραφή)] για το ιστορικό."""
+    actor = actor or {}
+    by = {"u": actor.get("id", ""), "n": actor.get("name", "") or actor.get("_dev", ""), "d": actor.get("_dev", ""), "t": now_ms()}
+    om = {}
+    proj_of = {}
+    for p in (old or {}).get("projects", []):
+        for k, e, s in _iter_entities({"projects": [p]}):
+            proj_of[k] = p.get("name", "")
+    for k, e, s in _iter_entities(old or {}):
+        om[k] = (e, _sig_nb(s))
+    out, seen = [], set()
+    pname = {}
+    for p in new.get("projects", []):
+        for k, e, s in _iter_entities({"projects": [p]}):
+            pname[k] = p.get("name", "")
+    for k, e, s in _iter_entities(new):
+        seen.add(k)
+        prev = om.get(k)
+        if prev and prev[1] == _sig_nb(s):
+            continue
+        if k.startswith("lib:"):
+            continue
+        e["_by"] = dict(by)
+        lab = _ent_label(k, e, new)
+        if prev is None:
+            if k.startswith("log:"):
+                q = e.get("qty")
+                lab += (f" · {q:g}" if isinstance(q, (int, float)) and q else "") + (f" · {e.get('pct')}%" if e.get("pct") not in (None, "", -1) else "")
+            out.append((pname.get(k, ""), "➕ " + lab))
+        elif k.startswith("task:"):
+            out.append((pname.get(k, ""), f"✏ {lab}: {_task_delta(prev[0], e)}"))
+        elif k.startswith("project:"):
+            out.append((pname.get(k, ""), f"✏ {lab}: στοιχεία έργου"))
+        else:
+            out.append((pname.get(k, ""), "✏ " + lab))
+    for k, (e, _s) in om.items():
+        if k not in seen and not k.startswith("lib:"):
+            out.append((proj_of.get(k, ""), "🗑 " + _ent_label(k, e, old)))
+    return out
+
+
+class Security:
+    FAIL_MAX, FAIL_WIN, LOCK_S, ONLINE_S = 5, 600, 300, 150
+
+    def __init__(self, srv):
+        self.srv = srv
+        self.dir = srv.store.dir
+        self.fn = os.path.join(self.dir, "security.json")
+        self.adir = os.path.join(self.dir, "audit")
+        self.lock = threading.RLock()
+        self.fails, self.locked, self.seen = {}, {}, {}
+        self._flush_t = 0
+        try:
+            with open(self.fn, "r", encoding="utf-8") as f:
+                self.db = json.load(f)
+        except Exception:
+            self.db = {}
+        self.db.setdefault("devices", {})
+        self.tok = {d["th"]: k for k, d in self.db["devices"].items() if d.get("th") and not d.get("revoked")}
+
+    def _save(self):
+        with self.lock:
+            tmp = self.fn + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.db, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.fn)
+            if os.name != "nt":
+                try:
+                    os.chmod(self.fn, 0o600)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _h(tok):
+        import hashlib
+        return hashlib.sha256(str(tok).encode()).hexdigest()
+
+    # ── 🛡 λάθη PIN
+    def locked_for(self, ip):
+        t = self.locked.get(ip, 0) - time.time()
+        return int(t) if t > 0 else 0
+
+    def fail(self, ip, who=""):
+        now = time.time()
+        with self.lock:
+            L = [x for x in self.fails.get(ip, []) if now - x < self.FAIL_WIN] + [now]
+            self.fails[ip] = L
+            self.log(None, ip, "login_fail", m=f"λάθος PIN{(' · ' + who) if who else ''} ({len(L)}/{self.FAIL_MAX})")
+            if len(L) >= self.FAIL_MAX:
+                self.locked[ip] = now + self.LOCK_S
+                self.fails[ip] = []
+                self.log(None, ip, "lock", m=f"🛡 {self.FAIL_MAX} λάθη PIN → κλείδωμα {self.LOCK_S // 60}΄")
+                self.srv.emit("🛡 Λάθος PIN", f"{self.FAIL_MAX} λάθη PIN από {ip}{(' (' + who + ')') if who else ''} – κλείδωμα {self.LOCK_S // 60}΄")
+
+    def ok(self, ip):
+        self.fails.pop(ip, None)
+
+    # ── 📱 συσκευές
+    def touch(self, dev_id, user, ip, info=None):
+        if not dev_id:
+            return
+        now = int(time.time())
+        self.seen[dev_id] = now
+        with self.lock:
+            d = self.db["devices"].get(dev_id)
+            new = d is None
+            if new:
+                d = self.db["devices"][dev_id] = {"id": dev_id, "first": now, "th": ""}
+            for k, v in (info or {}).items():
+                if v:
+                    d[k] = str(v)[:80]
+            d.update(user=(user or {}).get("id", ""), uname=(user or {}).get("name", ""), ip=ip)
+            if new or now - self._flush_t > 120:
+                d["last"] = now
+                for k_, t_ in self.seen.items():
+                    if k_ in self.db["devices"]:
+                        self.db["devices"][k_]["last"] = t_
+                self._flush_t = now
+                self._save()
+
+    def revoked(self, dev_id):
+        return bool(dev_id and (self.db["devices"].get(dev_id) or {}).get("revoked"))
+
+    def login(self, ident, pin, info, ip):
+        """όνομα/ID + PIN → (token, user) ή (None, μήνυμα)"""
+        import secrets as _s
+        if self.locked_for(ip):
+            return None, f"🛡 Πολλά λάθη PIN – δοκίμασε ξανά σε {self.locked_for(ip) // 60 + 1}΄"
+        users = users_active(self.srv.store.data)
+        ident = str(ident or "").strip()
+        cand = [u for u in users if u.get("id") == ident or _sfold(u.get("name")) == _sfold(ident)] if ident else users
+        u = next((x for x in cand if pin_ok(x, pin)), None)
+        if not u:
+            self.fail(ip, next((x.get("name", "") for x in users if x.get("id") == ident), ident))
+            return None, "🔑 Λάθος όνομα ή PIN"
+        self.ok(ip)
+        dev_id = str((info or {}).get("id") or _s.token_hex(8))[:40]
+        if self.revoked(dev_id):
+            return None, "⛔ Αυτή η συσκευή έχει ακυρωθεί από τον Admin"
+        tok = _s.token_urlsafe(32)
+        with self.lock:
+            d = self.db["devices"].setdefault(dev_id, {"id": dev_id, "first": int(time.time())})
+            if d.get("th"):
+                self.tok.pop(d["th"], None)
+            d["th"] = self._h(tok)
+            d["login"] = int(time.time())
+            self.tok[d["th"]] = dev_id
+        self.touch(dev_id, u, ip, info)
+        self._save()
+        self.log(dict(u, _dev=(info or {}).get("name", ""), _dev_id=dev_id), ip, "login",
+                 m=f"είσοδος από {(info or {}).get('kind', '')} {(info or {}).get('name', '')}".strip())
+        return tok, dict(u, _dev_id=dev_id)
+
+    def by_token(self, tok, ip):
+        dev_id = self.tok.get(self._h(tok))
+        if not dev_id:
+            return None
+        d = self.db["devices"].get(dev_id) or {}
+        if d.get("revoked"):
+            return None
+        u = next((x for x in users_active(self.srv.store.data) if x.get("id") == d.get("user")), None)
+        if not u:
+            return None
+        self.touch(dev_id, u, ip)
+        return dict(u, _dev=d.get("name", ""), _dev_id=dev_id)
+
+    def logout(self, dev_id, user, ip):
+        with self.lock:
+            d = self.db["devices"].get(dev_id)
+            if d and d.get("th"):
+                self.tok.pop(d["th"], None)
+                d["th"] = ""
+                self._save()
+        self.log(user, ip, "logout", m="έξοδος")
+
+    def revoke(self, dev_id, on, user, ip):
+        with self.lock:
+            d = self.db["devices"].get(dev_id)
+            if not d:
+                return {"ok": False, "msg": "Δεν βρέθηκε η συσκευή"}
+            d["revoked"] = bool(on)
+            if on and d.get("th"):
+                self.tok.pop(d["th"], None)
+                d["th"] = ""
+            self._save()
+        self.log(user, ip, "revoke" if on else "unrevoke", m=f"{'⛔ ακύρωση' if on else '✔ επαναφορά'} συσκευής «{d.get('name') or dev_id}» ({d.get('uname', '')})")
+        return {"ok": True, "msg": ("⛔ Η συσκευή ακυρώθηκε – πρέπει να ξανακάνει είσοδο" if on else "✔ Η συσκευή επανήλθε")}
+
+    def devices(self):
+        now = time.time()
+        out = []
+        for k, d in self.db["devices"].items():
+            last = max(int(d.get("last", 0) or 0), self.seen.get(k, 0))
+            out.append({"id": k, "name": d.get("name", ""), "model": d.get("model", ""), "kind": d.get("kind", ""),
+                        "app": d.get("app", ""), "user": d.get("uname", ""), "user_id": d.get("user", ""), "ip": d.get("ip", ""),
+                        "first": d.get("first", 0), "last": last, "online": now - last < self.ONLINE_S,
+                        "revoked": bool(d.get("revoked")), "token": bool(d.get("th"))})
+        return sorted(out, key=lambda x: -x["last"])
+
+    def online(self):
+        seen = {}
+        for d in self.devices():
+            if d["online"] and not d["revoked"]:
+                seen.setdefault(d["user"] or "?", []).append(d["name"] or d["kind"] or "συσκευή")
+        return [{"user": u, "devices": v} for u, v in seen.items()]
+
+    # ── 📜 ιστορικό
+    def log(self, user, ip, act, p="", x=None, m=""):
+        user = user or {}
+        e = {"t": dt.datetime.now().isoformat(timespec="seconds"), "a": act, "u": user.get("id", ""),
+             "n": user.get("name", "") or ("κοινό PIN" if user.get("shared") else "👑 Admin (PC)" if user.get("owner") else ""),
+             "r": user.get("role", ""),
+             "d": user.get("_dev", ""), "di": user.get("_dev_id", ""), "ip": ip or ""}
+        if p:
+            e["p"] = p
+        if x:
+            e["x"] = list(x)[:60]
+        if m:
+            e["m"] = m
+        try:
+            os.makedirs(self.adir, exist_ok=True)
+            with self.lock, open(os.path.join(self.adir, f"{dt.date.today():%Y-%m}.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        except Exception as ex:
+            print("audit:", ex, flush=True)
+        return e
+
+    def log_changes(self, user, ip, act, changes, m=""):
+        """changes: [(έργο, περιγραφή)] → μία εγγραφή ανά έργο."""
+        by = {}
+        for p, t in changes:
+            by.setdefault(p, []).append(t)
+        for p, xs in by.items():
+            self.log(user, ip, act, p=p, x=xs, m=m)
+
+    def query(self, d_from="", d_to="", user="", project="", q="", limit=500):
+        fs = sorted(f for f in os.listdir(self.adir) if f.endswith(".jsonl")) if os.path.isdir(self.adir) else []
+        if d_from:
+            fs = [f for f in fs if f[:7] >= d_from[:7]]
+        if d_to:
+            fs = [f for f in fs if f[:7] <= d_to[:7]]
+        out = []
+        qf = _sfold(q)
+        for f in reversed(fs):
+            try:
+                with open(os.path.join(self.adir, f), "r", encoding="utf-8") as fh:
+                    lines = fh.readlines()
+            except OSError:
+                continue
+            for ln in reversed(lines):
+                try:
+                    e = json.loads(ln)
+                except Exception:
+                    continue
+                day = e.get("t", "")[:10]
+                if (d_from and day < d_from) or (d_to and day > d_to):
+                    continue
+                if user and user not in (e.get("u"), e.get("n")):
+                    continue
+                if project and e.get("p") and project != e.get("p"):
+                    continue
+                if qf and qf not in _sfold(json.dumps(e, ensure_ascii=False)):
+                    continue
+                out.append(e)
+                if len(out) >= limit:
+                    return out
+        return out
+
+
+ACT_LABEL = {"login": "🔑 Είσοδος", "login_fail": "✖ Λάθος PIN", "lock": "🛡 Κλείδωμα", "logout": "🚪 Έξοδος",
+             "revoke": "⛔ Ακύρωση συσκευής", "unrevoke": "✔ Επαναφορά συσκευής", "sync": "🔄 Αλλαγές", "ops": "📱 Ενέργειες",
+             "photo": "📷 Φωτογραφία", "file": "📎 Αρχείο", "cloud": "☁ Cloud", "pc": "💻 Αλλαγές στο PC-server"}
+
+
+def activity_html(entries, day):
+    """📧 Ημερήσια σύνοψη «ποιος έγραψε τι»."""
+    import html as _h
+    by = {}
+    for e in reversed(entries):
+        by.setdefault(e.get("n") or e.get("d") or e.get("ip") or "—", []).append(e)
+    rows = []
+    for who, es in by.items():
+        items = []
+        for e in es:
+            xs = e.get("x") or ([e["m"]] if e.get("m") else [])
+            items.append(f"<li><b>{e['t'][11:16]}</b> {ACT_LABEL.get(e['a'], e['a'])}"
+                         f"{(' · ' + _h.escape(e['p'])) if e.get('p') else ''}{(' · 📱 ' + _h.escape(e['d'])) if e.get('d') else ''}"
+                         + (("<ul>" + "".join(f"<li>{_h.escape(x)}</li>" for x in xs[:20]) + "</ul>") if xs else "") + "</li>")
+        rows.append(f"<h3>👤 {_h.escape(who)} <small>({len(es)})</small></h3><ul>{''.join(items)}</ul>")
+    return (f"<h2>📜 SiteLeader – ποιος έκανε τι · {fmt_date(day)}</h2>" + ("".join(rows) or "<p>Καμία ενέργεια σήμερα.</p>") +
+            f"<p style='color:#888;font-size:11px'>{APP_NAME} v{APP_VERSION} · {CREDIT} · {TEAM}</p>")
+
+
 class SiteServer:
     """HTTP API για κινητά και υπολογιστές.
     run(fn): εκτελεί fn() με ασφάλεια (κλείδωμα στην πλακέτα · στο κύριο νήμα στο PC)."""
@@ -4868,6 +5242,7 @@ class SiteServer:
         self.notify_cb = None          # 🔔 ειδοποιήσεις (π.χ. tray στο PC-server): fn(τίτλος, κείμενο)
         self.admin = ServerAdmin(self)
         self.cloud = CloudSync(self)          # ☁ αρχεία → OneDrive / Google Drive
+        self.sec = Security(self)             # 🕵 ταυτότητα · συσκευές · ιστορικό
         try:
             if users_secure(self.store.data):
                 self.store.save()
@@ -4879,39 +5254,60 @@ class SiteServer:
         with self.lock:
             return fn()
 
-    def who_is(self, given, cookie=""):
-        """Ποιος καλεί: χρήστης (από το PIN του) · κοινό PIN · ή None (λάθος PIN)."""
+    def who_is(self, given, cookie="", ip="", dev=None):
+        """Ποιος καλεί: χρήστης (token συσκευής ή προσωπικό PIN) · ή None.
+        Με χρήστες το κοινό PIN ΔΕΝ δίνει πρόσβαση στα δεδομένα (μόνο αν το επιτρέψει ρητά ο Admin)."""
         users = users_active(self.store.data)
         given = (given or "").strip()
         if not given and cookie:
             import re
             m = re.search(r"slpin=([^;\s]+)", cookie)
             given = urllib.parse.unquote(m.group(1)) if m else ""
+        if given.startswith("tok:"):                  # 🔑 κλειδί συνεδρίας συσκευής
+            return self.sec.by_token(given[4:], ip)
+        dev = dev or {}
         if not users:                                 # χωρίς χρήστες: όπως πριν
             if self.pin and given != self.pin:
                 return None
-            return dict(OWNER, owner=False, legacy=True)
+            return dict(OWNER, owner=False, legacy=True, _dev=dev.get("name", ""), _dev_id=dev.get("id", ""))
         u = user_by_pin(self.store.data, given)
         if u:
+            u = dict(u, _dev=dev.get("name", ""), _dev_id=dev.get("id", ""))
+            if u["_dev_id"]:
+                if self.sec.revoked(u["_dev_id"]):
+                    return None
+                self.sec.touch(u["_dev_id"], u, ip, dev)
             return u
-        if self.pin and given == self.pin:           # κοινό PIN (παλιά κινητά)
-            return {"name": "", "role": shared_role(self.store.data), "shared": True}
-        if not self.pin and not given:
-            return {"name": "", "role": shared_role(self.store.data), "shared": True}
+        if (self.store.data.get("site_cfg") or {}).get("shared_access") == "on" and self.pin and given == self.pin:
+            return {"name": "", "role": shared_role(self.store.data), "shared": True, "_dev": dev.get("name", ""),
+                    "_dev_id": dev.get("id", "")}
         return None
 
     # ── δεδομένα ──
-    def changed(self):
+    def changed(self, actor=None, ip="", act="", m=""):
         self.rev += 1
-        self.store.save()
+        if actor is not None:                       # ✍ ποιος: «_by» στις αλλαγές + ιστορικό
+            try:
+                ch = attribute(self.store.snapshot, self.store.data, actor)
+                if ch or m:
+                    self.sec.log_changes(actor, ip, act or "ops", ch, m=m) if ch else self.sec.log(actor, ip, act, m=m)
+            except Exception as ex:
+                print("audit:", ex, flush=True)
+        self.store.save(audit=False)
         if self.on_change:
             self.on_change()
 
-    def do_sync(self, client, user=None):
+    def do_sync(self, client, user=None, ip=""):
         def fn():
             merged = merge(self.store.data, client)
             merged, undone = restrict_merge(copy.deepcopy(self.store.data), merged, user)
             users_secure(merged)                  # 🔐 ποτέ απλό PIN στη βάση
+            try:                                  # ✍ ποιος άλλαξε τι (μόνο ό,τι έφερε αυτός ο συγχρονισμός)
+                ch_ = attribute(self.store.data, merged, user or {})
+                if ch_:
+                    self.sec.log_changes(user, ip, "sync", ch_)
+            except Exception as ex:
+                print("audit:", ex, flush=True)
             if undone:
                 print(f"🔒 {(user or {}).get('name')}: δεν επιτρέπεται → {', '.join(undone)}", flush=True)
             before = json.dumps(self.store.data, sort_keys=True, default=str)
@@ -4948,8 +5344,29 @@ class SiteServer:
             pass
         return r_
 
+    def activity_mail(self, now=None, force=False):
+        """📧 Ημερήσια σύνοψη «ποιος έγραψε τι» (μία φορά τη μέρα, μετά την ώρα που ορίστηκε)."""
+        now = now or dt.datetime.now()
+        cfg = mail_cfg(self.run(lambda: copy.deepcopy(self.store.data)))
+        to = cfg.get("activity_to") or cfg.get("weekly_to")
+        day = now.date().isoformat()
+        if not force and (not cfg.get("activity_on") or not to or not cfg.get("host") or now.hour < int(cfg.get("activity_hour", 20))
+                          or self.sec.db.get("mail_day") == day):
+            return None
+        es = self.sec.query(day, day, limit=3000)
+        es = [e for e in es if e.get("a") not in ("login_fail",)] if not force else es
+        send_mail(cfg, to, f"📜 SiteLeader – ποιος έκανε τι · {fmt_date(day)}", activity_html(es, day))
+        self.sec.db["mail_day"] = day
+        self.sec._save()
+        print(f"📧 ημερήσια σύνοψη ενεργειών: στάλθηκε ({len(es)})", flush=True)
+        return len(es)
+
     def _nightly(self, now):
         """💾 Κάθε βράδυ (μετά τις 02:00) αυτόματο backup στον φάκελο backups του server."""
+        try:
+            self.activity_mail(now)
+        except Exception as ex:
+            print("📧 σύνοψη ενεργειών:", ex, flush=True)
         day = now.date().isoformat()
         if now.hour < 2 or getattr(self, "_bk_day", None) == day:
             return
@@ -4994,7 +5411,7 @@ class SiteServer:
                 pass
         return {"ok": True, "file": os.path.basename(fn)}
 
-    def do_ops(self, ops, who, user=None):
+    def do_ops(self, ops, who, user=None, ip=""):
         notes_ = []
 
         def fn():
@@ -5026,7 +5443,7 @@ class SiteServer:
                         self.ops_done.append(oid)
             self.ops_done = self.ops_done[-3000:]
             if changed:
-                self.changed()
+                self.changed(actor=user or {"name": who}, ip=ip, act="ops")
             return {"ok": True, "rev": self.rev, "results": res}
         out = self.run(fn, True)
         if notes_:
@@ -5066,7 +5483,7 @@ class SiteServer:
             self.emit("✍ Ημερολόγιο", f"{name or who} γράφει τώρα στο ημερολόγιο")
         return out
 
-    def do_photo(self, pid, tid, body, caption, date):
+    def do_photo(self, pid, tid, body, caption, date, user=None, ip=""):
         def fn():
             p, t = find_task(self.store.data, tid)
             if not t:
@@ -5077,7 +5494,7 @@ class SiteServer:
                 f.write(body)
             t.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "date": date or today_iso(),
                                                "caption": caption or ""})
-            self.changed()
+            self.changed(actor=user or {}, ip=ip, act="photo")
             return {"ok": True, "file": f"photos/{p['id']}/{name}", "_t": t.get("name", "")}
         r_ = self.run(fn, True)
         if r_.get("ok"):
@@ -5130,9 +5547,29 @@ class SiteServer:
                 u = urllib.parse.urlparse(self.path)
                 return u.path, {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
 
+            def _dev(self):
+                return {"id": (self.headers.get("X-Device-Id") or "")[:40],
+                        "name": urllib.parse.unquote(self.headers.get("X-Device") or "")[:60],
+                        "kind": self.headers.get("X-Device-Kind") or "", "model": self.headers.get("X-Device-Model") or "",
+                        "app": (self.headers.get("X-App") or self.headers.get("User-Agent") or "")[:60]}
+
             def _auth(self, q):
-                self.user = srv.who_is(self.headers.get("X-PIN") or q.get("pin") or "", self.headers.get("Cookie") or "")
+                ip = self._ip()
+                self._lock_s = srv.sec.locked_for(ip)
+                if self._lock_s:
+                    self.user = None
+                    return False
+                given = self.headers.get("X-PIN") or q.get("pin") or ""
+                self.user = srv.who_is(given, self.headers.get("Cookie") or "", ip, self._dev())
+                if self.user is None and given:
+                    srv.sec.fail(ip, self.headers.get("X-Device") or "")       # 🛡 μετρά τα λάθη
                 return self.user is not None
+
+            def _denied(self):
+                if getattr(self, "_lock_s", 0):
+                    return self._send(429, {"ok": False, "msg": f"🛡 Πολλά λάθη PIN – δοκίμασε ξανά σε {self._lock_s // 60 + 1}΄",
+                                            "locked": self._lock_s})
+                return self._send(401, {"ok": False, "msg": "🔑 Λάθος PIN ή η συσκευή χρειάζεται νέα είσοδο", "login": True})
 
             def _who(self):
                 """Όνομα για το «ποιος το έγραψε»: ο χρήστης, αλλιώς η συσκευή."""
@@ -5202,10 +5639,9 @@ class SiteServer:
                     r_ = srv.admin.login(key_, self._ip())
                     if not r_.get("ok") and key_ and "Πολλές" not in str(r_.get("msg")):
                         u_ = srv.who_is(key_)        # 🔑 PIN του Admin · ή PIN του server χωρίς ακόμα χρήστες
-                        if u_ and ((u_.get("role") == "admin" and u_.get("name") and not u_.get("legacy")
-                                    and not u_.get("shared"))
-                                   or (srv.pin and key_ == srv.pin)):      # 🔑 το PIN του server (siteleader set-pin)
-                            r_ = srv.admin.pin_login(self._ip(), u_.get("name") or "PIN server")
+                        if (u_ and u_.get("role") == "admin" and u_.get("name") and not u_.get("legacy")
+                                and not u_.get("shared")) or (srv.pin and key_ == srv.pin):   # 🔑 Admin · ή PIN του server
+                            r_ = srv.admin.pin_login(self._ip(), (u_ or {}).get("name") or "PIN server")
                         elif u_:
                             r_["msg"] = f"✖ Αυτό το PIN ({role_label(u_.get('role'))}) δεν έχει δικαίωμα ελέγχου server – μόνο ο Admin."
                         elif r_.get("off"):
@@ -5264,6 +5700,10 @@ class SiteServer:
                                       "text/html; charset=utf-8")
                 if path == "/api/status":
                     return self._send(200, srv.status())
+                if path == "/api/users/list":            # 🔑 ονόματα για την οθόνη εισόδου (χωρίς PIN/ρόλους)
+                    us = srv.run(lambda: [{"id": u.get("id", ""), "name": u.get("name", "")}
+                                          for u in users_active(srv.store.data)])
+                    return self._send(200, {"ok": True, "users": us, "login": bool(us)})
                 if path in ("/", "/index.html"):
                     if not self._auth(q):
                         return self._send(200, web_login_page(), "text/html; charset=utf-8")
@@ -5271,7 +5711,17 @@ class SiteServer:
                     return self._send(200, srv.run(lambda: web_page(srv, q.get("project"))),
                                       "text/html; charset=utf-8", ck)
                 if not self._auth(q):
-                    return self._send(401, {"ok": False, "msg": "Λάθος PIN"})
+                    return self._denied()
+                if path == "/api/online":
+                    return self._send(200, {"ok": True, "online": srv.sec.online()})
+                if path in ("/api/audit", "/api/devices"):
+                    if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
+                        return self._send(403, {"ok": False, "msg": "⛔ Μόνο Admin / Site Manager"})
+                    if path == "/api/devices":
+                        return self._send(200, {"ok": True, "devices": srv.sec.devices(), "online": srv.sec.online()})
+                    return self._send(200, {"ok": True, "entries": srv.sec.query(q.get("from", ""), q.get("to", ""), q.get("user", ""),
+                                                                                   q.get("project", ""), q.get("q", ""),
+                                                                                   min(5000, int(q.get("limit") or 500)))})
                 if path == "/api/data":
                     return self._send(200, srv.run(lambda: {"ok": True, "rev": srv.rev, "me": me_info(self.user),
                                                             "data": strip_secrets(srv.store.data, self.user)}))
@@ -5335,18 +5785,29 @@ class SiteServer:
                     except Exception as ex:
                         return self._send(500, {"ok": False, "msg": f"σφάλμα: {ex}"})
                 srv.admin.seen(self.headers.get("X-Device"), self._ip(), path)
+                if path == "/api/login":                 # 🔑 όνομα + PIN → token συσκευής
+                    j = self._json() or {}
+                    ip = self._ip()
+                    if not users_active(srv.store.data):
+                        return self._send(200, {"ok": False, "nousers": True,
+                                                "msg": "Ο server δεν έχει ακόμα χρήστες – φτιάξε τους από το PC (👥 Χρήστες & ρόλοι)"})
+                    dev = dict(self._dev(), **{k: str(v)[:80] for k, v in (j.get("device") or {}).items() if v})
+                    tok, u = srv.sec.login(j.get("user", ""), j.get("pin", ""), dev, ip)
+                    if not tok:
+                        return self._send(429 if srv.sec.locked_for(ip) else 401, {"ok": False, "msg": u})
+                    return self._send(200, {"ok": True, "token": "tok:" + tok, "device_id": u["_dev_id"], "me": me_info(u)})
                 if not self._auth(q):
-                    return self._send(401, {"ok": False, "msg": "Λάθος PIN"})
+                    return self._denied()
                 who = self.headers.get("X-Device") or self.client_address[0]
                 try:
                     if path == "/api/sync":
                         j = self._json()
                         if not j or "data" not in j:
                             return self._send(400, {"ok": False, "msg": "χωρίς δεδομένα"})
-                        return self._send(200, srv.do_sync(j["data"], self.user))
+                        return self._send(200, srv.do_sync(j["data"], self.user, self._ip()))
                     if path == "/api/ops":
                         j = self._json() or {}
-                        return self._send(200, srv.do_ops(j.get("ops", []), self._who(), self.user))
+                        return self._send(200, srv.do_ops(j.get("ops", []), self._who(), self.user, self._ip()))
                     if path == "/api/lock":
                         j = self._json() or {}
                         if j.get("action", "acquire") != "release" and not user_can(self.user, "diary"):
@@ -5356,6 +5817,14 @@ class SiteServer:
                                                               j.get("name", "") or (self.user or {}).get("name", "")))
                     if path == "/api/report":
                         return self._send(200, srv.save_report(self._body(), self._who(), self.user))
+                    if path == "/api/logout":
+                        srv.sec.logout((self.user or {}).get("_dev_id", ""), self.user, self._ip())
+                        return self._send(200, {"ok": True})
+                    if path == "/api/devices/revoke":
+                        if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο Admin / Site Manager"})
+                        j = self._json() or {}
+                        return self._send(200, srv.sec.revoke(j.get("id", ""), j.get("on", True), self.user, self._ip()))
                     if path == "/api/cloud/done":           # 📱 ποια από τα αρχεία μου έφτασαν στο cloud → σβήνονται από το κινητό
                         j = self._json() or {}
                         fs = [str(x) for x in (j.get("files") or [])][:500]
@@ -5379,7 +5848,7 @@ class SiteServer:
                         if not body:
                             return self._send(400, {"ok": False, "msg": "κενή φωτογραφία"})
                         return self._send(200, srv.do_photo(q.get("project"), q.get("task"), body,
-                                                            q.get("caption", ""), q.get("date", "")))
+                                                            q.get("caption", ""), q.get("date", ""), self.user, self._ip()))
                     if path == "/api/file":
                         rel = q.get("path", "")
                         if not rel.startswith("photos/") or ".." in rel:
@@ -5388,6 +5857,7 @@ class SiteServer:
                         os.makedirs(os.path.dirname(full), exist_ok=True)
                         with open(full, "wb") as f:
                             f.write(self._body())
+                        srv.sec.log(self.user, self._ip(), "file", m=rel)
                         return self._send(200, {"ok": True})
                 except RuntimeError as ex:      # π.χ. το PC έχει ανοιχτό παράθυρο → ξαναδοκίμασε
                     return self._send(503, {"ok": False, "msg": str(ex), "retry": True})
@@ -18563,6 +19033,194 @@ class CloudDialog(QDialog):
         super().done(r)
 
 
+class AuditDialog(QDialog):
+    """🕵 Ποιος έκανε τι: ιστορικό ενεργειών, συσκευές (ακύρωση), ποιος είναι online, ημερήσιο email."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.cfg = win, win.cfg
+        self.workers = []
+        self.setWindowTitle("🕵 Ιστορικό ενεργειών & συσκευές")
+        ag_ = (QApplication.primaryScreen() or self.screen()).availableGeometry()
+        self.resize(min(1100, int(ag_.width() * 0.92)), min(720, int(ag_.height() * 0.88)))
+        lay = QVBoxLayout(self)
+        self.lbl_on = WrapLabel("🟢 …")
+        lay.addWidget(self.lbl_on)
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+        # ── 📜 ιστορικό
+        w1 = QWidget(); v1 = QVBoxLayout(w1)
+        h = FlowLayout()
+        self.d_from = QDateEdit(QDate.currentDate().addDays(-7)); self.d_from.setCalendarPopup(True)
+        self.d_to = QDateEdit(QDate.currentDate()); self.d_to.setCalendarPopup(True)
+        self.cb_user = QComboBox(); self.cb_user.addItem("👥 Όλοι", ""); self.cb_user.setMinimumWidth(150)
+        for u in users_active(self.win.store.data):
+            self.cb_user.addItem("👤 " + u.get("name", ""), u.get("id", ""))
+        self.ed_q = QLineEdit(); self.ed_q.setPlaceholderText("🔎 αναζήτηση (εργασία, συσκευή, IP…)")
+        self.ed_q.setMinimumWidth(220)
+        b = QPushButton("🔄 Εμφάνιση"); b.clicked.connect(self.load)
+        bx = QPushButton("📤 Excel"); bx.clicked.connect(self.export)
+        for x_, t_ in ((None, "Από:"), (self.d_from, None), (None, "Έως:"), (self.d_to, None), (self.cb_user, None),
+                       (self.ed_q, None), (b, None), (bx, None)):
+            h.addWidget(QLabel(t_) if x_ is None else x_)
+        hw = QWidget(); hw.setLayout(h); v1.addWidget(hw)
+        self.tbl = QTableWidget(0, 4)
+        self.tbl.setHorizontalHeaderLabels(["Ώρα", "Χρήστης · συσκευή", "Ενέργεια", "Έργο · τι άλλαξε"])
+        self.tbl.horizontalHeader().setStretchLastSection(True)
+        self.tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl.setWordWrap(True)
+        self.tbl.verticalHeader().setVisible(False)
+        v1.addWidget(self.tbl, 1)
+        tabs.addTab(w1, "📜 Ιστορικό")
+        # ── 📱 συσκευές
+        w2 = QWidget(); v2 = QVBoxLayout(w2)
+        v2.addWidget(WrapLabel("<small>Κάθε κινητό, PC και browser που μπαίνει στον server. <b>⛔ Ακύρωση</b> = η συσκευή "
+                               "βγαίνει αμέσως και χρειάζεται νέα είσοδο με όνομα + PIN (π.χ. χαμένο κινητό).</small>"))
+        self.tdev = QTableWidget(0, 7)
+        self.tdev.setHorizontalHeaderLabels(["", "Συσκευή", "Χρήστης", "Τύπος / εφαρμογή", "Τελευταία φορά", "IP", "Κατάσταση"])
+        self.tdev.horizontalHeader().setStretchLastSection(True)
+        self.tdev.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tdev.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tdev.verticalHeader().setVisible(False)
+        v2.addWidget(self.tdev, 1)
+        hb = QHBoxLayout()
+        b1 = QPushButton("⛔ Ακύρωση συσκευής"); b1.clicked.connect(lambda: self.revoke(True))
+        b2 = QPushButton("✔ Επαναφορά"); b2.clicked.connect(lambda: self.revoke(False))
+        b3 = QPushButton("🔄 Ανανέωση"); b3.clicked.connect(self.load_dev)
+        for x_ in (b1, b2, b3):
+            hb.addWidget(x_)
+        hb.addStretch(1); v2.addLayout(hb)
+        tabs.addTab(w2, "📱 Συσκευές")
+        # ── 📧 ημερήσια σύνοψη
+        w3 = QWidget(); f3 = QFormLayout(w3)
+        mc = mail_cfg(self.win.store.data)
+        self.ck_mail = QCheckBox("📧 Κάθε μέρα email «ποιος έκανε τι σήμερα»")
+        self.ck_mail.setChecked(bool(mc.get("activity_on")))
+        self.sp_hour = QSpinBox(); self.sp_hour.setRange(6, 23); self.sp_hour.setValue(int(mc.get("activity_hour", 20)))
+        self.sp_hour.setSuffix(":00")
+        self.ed_to = QLineEdit(mc.get("activity_to", "")); self.ed_to.setPlaceholderText(mc.get("weekly_to") or "email1@…, email2@…")
+        f3.addRow("", self.ck_mail); f3.addRow("Ώρα αποστολής:", self.sp_hour); f3.addRow("Προς:", self.ed_to)
+        bs = QPushButton("💾 Αποθήκευση"); bs.clicked.connect(self.save_mail); f3.addRow("", bs)
+        f3.addRow("", WrapLabel("<small>Χρησιμοποιεί τις ρυθμίσεις email του SiteLeader (⚙ Ρυθμίσεις → 📧 Αυτόματα email). "
+                                "Κενό «Προς» = οι παραλήπτες της εβδομαδιαίας αναφοράς.</small>"))
+        tabs.addTab(w3, "📧 Ημερήσια σύνοψη")
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.entries = []
+        self.load(); self.load_dev()
+
+    def _call(self, path, body=None):
+        host = getattr(self.win, "host", None)
+        if host:                                         # PC-server: απευθείας
+            sec = host.sec
+            if path.startswith("/api/audit"):
+                q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(path).query))
+                return {"ok": True, "entries": sec.query(q.get("from", ""), q.get("to", ""), q.get("user", ""), "", q.get("q", ""), 3000)}
+            if path == "/api/devices":
+                return {"ok": True, "devices": sec.devices(), "online": sec.online()}
+            if path == "/api/devices/revoke":
+                return sec.revoke(body["id"], body["on"], dict(self.win.me_user(), _dev=socket.gethostname()), "PC")
+        if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
+            raise RuntimeError("📴 Το ιστορικό κρατιέται στον server – σύνδεσε πρώτα το PC σε server (ή κάν' το server).")
+        url = getattr(self.win, "_active_url", None) or norm_url(self.cfg["server_url"])
+        pin = self.cfg.get("server_pin", "") or _SESSION["pin"]
+        try:
+            return json.loads(http_call(url + path, "POST" if body is not None else "GET", body, pin, timeout=30).decode("utf-8"))
+        except urllib.error.HTTPError as ex:
+            raise RuntimeError("⛔ Μόνο Admin / Site Manager" if ex.code == 403 else f"Σφάλμα server ({ex.code})")
+        except Exception:
+            raise RuntimeError("📡 Ο server δεν απαντά – δοκίμασε ξανά σε λίγο")
+
+    def _bg(self, fn, cb):
+        self.workers.append(run_bg(self, fn, cb))
+
+    def load(self):
+        qs = urllib.parse.urlencode({"from": self.d_from.date().toString("yyyy-MM-dd"), "to": self.d_to.date().toString("yyyy-MM-dd"),
+                                     "user": self.cb_user.currentData() or "", "q": self.ed_q.text().strip(), "limit": 3000})
+
+        def cb(r, err):
+            if err:
+                self.lbl_on.setText(f"<b>{html.escape(str(err))}</b>"); return
+            self.entries = r.get("entries", [])
+            self.tbl.setRowCount(len(self.entries))
+            for i, e in enumerate(self.entries):
+                xs = e.get("x") or ([e["m"]] if e.get("m") else [])
+                vals = [e.get("t", "").replace("T", " ")[:16].replace(" ", "\n"),
+                        (e.get("n") or "—") + "\n" + (e.get("d") or e.get("ip", "")),
+                        ACT_LABEL.get(e.get("a"), e.get("a", "")),
+                        ((f"🏗 {e['p']}\n" if e.get("p") else "") + "\n".join(xs))]
+                for c, v in enumerate(vals):
+                    it = QTableWidgetItem(str(v))
+                    if e.get("a") in ("login_fail", "lock", "revoke"):
+                        it.setForeground(QColor("#c0392b"))
+                    self.tbl.setItem(i, c, it)
+            hh = self.tbl.horizontalHeader()
+            for c, w_ in enumerate((92, 160, 150)):
+                hh.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
+                self.tbl.setColumnWidth(c, w_)
+            hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+            self.tbl.resizeRowsToContents()
+        self._bg(lambda: self._call("/api/audit?" + qs), cb)
+
+    def load_dev(self):
+        def cb(r, err):
+            if err:
+                self.lbl_on.setText(f"<b>{html.escape(str(err))}</b>"); return
+            self.devs = r.get("devices", [])
+            on = r.get("online", [])
+            self.lbl_on.setText("🟢 <b>Online τώρα:</b> " + (" · ".join(f"{html.escape(o['user'])} ({html.escape(', '.join(o['devices']))})"
+                                                                         for o in on) or "κανείς"))
+            self.tdev.setRowCount(len(self.devs))
+            for i, d in enumerate(self.devs):
+                last = dt.datetime.fromtimestamp(d["last"]).strftime("%d/%m %H:%M") if d.get("last") else "—"
+                st = "⛔ ακυρωμένη" if d["revoked"] else ("🔑 με είσοδο" if d["token"] else "PIN")
+                vals = ["🟢" if d["online"] else "⚪", d.get("name") or d["id"], d.get("user", ""),
+                        " · ".join(x for x in (d.get("kind"), d.get("model"), d.get("app")) if x), last, d.get("ip", ""), st]
+                for c, v in enumerate(vals):
+                    it = QTableWidgetItem(str(v))
+                    if d["revoked"]:
+                        it.setForeground(QColor("#c0392b"))
+                    self.tdev.setItem(i, c, it)
+            self.tdev.resizeColumnsToContents()
+        self._bg(lambda: self._call("/api/devices"), cb)
+
+    def revoke(self, on):
+        r = self.tdev.currentRow()
+        if r < 0 or r >= len(getattr(self, "devs", [])):
+            QMessageBox.information(self, "Συσκευές", "Διάλεξε πρώτα μια συσκευή."); return
+        d = self.devs[r]
+        if on and not ask(self, "⛔ Ακύρωση", f"Να ακυρωθεί η συσκευή «{d.get('name') or d['id']}» ({d.get('user', '')});\n\n"
+                                           "Βγαίνει αμέσως και χρειάζεται νέα είσοδο με όνομα + PIN."):
+            return
+        self._bg(lambda: self._call("/api/devices/revoke", {"id": d["id"], "on": on}),
+                 lambda r_, e: (QMessageBox.information(self, "Συσκευές", str(e) if e else r_.get("msg", "")), self.load_dev()))
+
+    def save_mail(self):
+        m = self.win.store.data.setdefault("mail", {})
+        m.update(activity_on=self.ck_mail.isChecked(), activity_hour=self.sp_hour.value(), activity_to=self.ed_to.text().strip())
+        self.win._save()
+        if self.ck_mail.isChecked() and not mail_cfg(self.win.store.data).get("host"):
+            QMessageBox.information(self, "📧", "Αποθηκεύτηκε. Για να φεύγει το email, βάλε πρώτα τις ρυθμίσεις SMTP "
+                                               "(⚙ Ρυθμίσεις → 📧 Αυτόματα email).")
+        else:
+            self.win.statusBar().showMessage("📧 Ημερήσια σύνοψη: αποθηκεύτηκε", 6000)
+
+    def export(self):
+        if not self.entries:
+            return
+        fn, _ = QFileDialog.getSaveFileName(self, "Ιστορικό σε Excel", os.path.expanduser(f"~/SiteLeader_ιστορικό_{today_iso()}.csv"),
+                                            "CSV (*.csv)")
+        if not fn:
+            return
+        with open(fn, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(["Ώρα", "Χρήστης", "Συσκευή", "IP", "Ενέργεια", "Έργο", "Τι άλλαξε"])
+            for e in self.entries:
+                w.writerow([e.get("t", "").replace("T", " "), e.get("n", ""), e.get("d", ""), e.get("ip", ""),
+                            ACT_LABEL.get(e.get("a"), e.get("a", "")), e.get("p", ""), " | ".join(e.get("x") or [e.get("m", "")])])
+        self.win.open_file(fn)
+
+
 class BackupDialog(QDialog):
     """💾 Backup σε PC / NAS + ♻ επαναφορά."""
 
@@ -21008,6 +21666,7 @@ class MainWindow(QMainWindow):
         self._act(ms, "📱 Κινητά && 📨 προσκλήσεις…", self.phone_dialog, cap="users")
         self._act(ms, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&&S)…", self.mail_dialog, cap="users")
         self._act(ms, "☁ Cloud αρχείων (OneDrive / Google Drive)…", self.cloud_dialog, cap="users")
+        self._act(ms, "🕵 Ιστορικό ενεργειών && συσκευές (ποιος έκανε τι)…", self.audit_dialog, cap="users")
         self._act(ms, "💾 Backup (PC · NAS · ☁ Google Drive / OneDrive) · ♻ Επαναφορά…", self.backup_dialog, cap="users")
         ms.addSeparator()
         self._act(ms, "⚙ Παράμετροι…", self.settings)
@@ -24865,6 +25524,7 @@ class MainWindow(QMainWindow):
             self.sync_debounce.timeout.connect(self.sync_now)
         self.sync_timer.stop()
         self.store.fetch_cb = None
+        self.store.audit_cb = None
         if mode == "client" and self.cfg.get("server_url"):
             self.store.fetch_cb = self._fetch_remote          # ☁ αρχεία που είναι μόνο στο server/cloud
             self.sync_timer.start(15000)
@@ -24881,6 +25541,10 @@ class MainWindow(QMainWindow):
             self.host.notify_cb = lambda t_, x_: self.bridge.sig.emit(
                 (lambda: self.tray_notify(t_, x_), False, {}, threading.Event()))
             self.store.fetch_cb = self.host.cloud.fetch           # ☁ PC-server: αρχεία μόνο στο cloud
+            sec_ = self.host.sec
+            self.store.audit_cb = lambda old, new: sec_.log_changes(               # 🕵 αλλαγές από αυτό το PC-server
+                dict(self.me_user(), _dev=f"💻 {socket.gethostname()}", _dev_id=device_id()), "PC", "pc", attribute(old, new, dict(
+                    self.me_user(), _dev=f"💻 {socket.gethostname()}")))
             try:
                 self.host.serve(background=True)
                 self._sync_label(f"📡 Server: {', '.join(local_ips()[:1]) or 'localhost'}:{port}", "#27ae60")
@@ -25296,6 +25960,10 @@ class MainWindow(QMainWindow):
             self.btn_role.setText(f"{role_label(u.get('role'))}" + (f" · {u.get('name')}" if u.get("name") else ""))
             self.btn_role.setToolTip("Τι επιτρέπει ο ρόλος σου:\n" + "\n".join(
                 f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
+
+    def audit_dialog(self):
+        if self.need("users"):
+            AuditDialog(self).exec()
 
     def cloud_dialog(self):
         if self.need("users"):

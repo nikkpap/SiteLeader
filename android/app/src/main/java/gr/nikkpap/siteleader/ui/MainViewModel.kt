@@ -543,6 +543,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 👤 Ονόματα χρηστών του server (για την είσοδο). null = δεν απαντά */
+    suspend fun users(url: String): List<Pair<String, String>>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val a = Api(url, "", deviceName()).get("/api/users/list", 5000).optJSONArray("users")
+            if (a == null) emptyList() else (0 until a.length()).map { a.getJSONObject(it).let { o -> o.optString("id") to o.optString("name") } }
+        }.getOrNull()
+    }
+
+    /** 🔑 όνομα + PIN → κλειδί συσκευής «tok:…» · null αν ο server δεν υποστηρίζει είσοδο (παλιός / χωρίς χρήστες) */
+    suspend fun login(url: String, user: String, pin: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("user", user).put("pin", pin).put("device", JSONObject().put("id", Api.devId)
+                .put("name", "📱 " + deviceName()).put("kind", "android").put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                .put("app", "SiteLeader-Android/${gr.nikkpap.siteleader.BuildConfig.VERSION_NAME}"))
+            val r = Api(url, "", deviceName()).post("/api/login", body.toString().toByteArray(Charsets.UTF_8), timeout = 15000)
+            if (r.optBoolean("ok")) r.optString("token").ifBlank { null } else null
+        } catch (e: HttpError) {
+            if (e.code == 404) null else throw e
+        }
+    }
+
+    var loginUser by mutableStateOf("")
+
+    /** Σύνδεση με είσοδο χρήστη: το κινητό κρατά μόνο το κλειδί της συσκευής (όχι το PIN). */
+    fun connectLogin(url: String, pin: String, ts: List<String> = emptyList()) = viewModelScope.launch {
+        val tok = try { login(url, loginUser, pin) } catch (e: Exception) {
+            message = UiMsg("✖ " + (e.message ?: "Λάθος όνομα ή PIN")); return@launch
+        }
+        prefs.lastUser = loginUser
+        connect(url, tok ?: pin, ts)
+    }
+
     fun connect(url: String, pin: String, ts: List<String> = emptyList()) {
         if (ts.isNotEmpty()) prefs.alts = (prefs.alts + ts).distinct()
         activeBase = null

@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.45.0";
+const APP_VER = "1.47.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -330,11 +330,12 @@ async function api(path, body) {
   try {
     const r = await fetch(serverUrl() + path, {
       method: body ? "POST" : "GET", signal: ctl.signal, cache: "no-store",
-      headers: { "X-PIN": S.cfg.pin || "", "X-Device": "web " + (S.cfg.device || ""), ...(body ? { "Content-Type": "application/json" } : {}) },
+      headers: { "X-PIN": S.cfg.pin || "", ...devHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
     let j = null; try { j = await r.json(); } catch (e) { }
-    if (r.status === 401) throw new Error("🔑 Λάθος PIN");
+    if (r.status === 401) { if (j && j.login && /^tok:/.test(S.cfg.pin || "")) S.needLogin = true; throw new Error((j && j.msg) || "🔑 Λάθος PIN"); }
+    if (r.status === 429) throw new Error((j && j.msg) || "🛡 Πολλά λάθη PIN – περίμενε λίγο");
     if (!r.ok || !j) throw new Error((j && j.msg) || `Σφάλμα server (${r.status})`);
     return j;
   } catch (e) {
@@ -344,6 +345,46 @@ async function api(path, body) {
   } finally { clearTimeout(tm); }
 }
 const mixedContent = () => location.protocol === "https:" && /^http:/i.test(serverUrl()) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(serverUrl());
+/** 📱 Ποια συσκευή είμαι (για το μητρώο συσκευών του server) */
+function devHeaders() {
+  if (!S.cfg.devId) { S.cfg.devId = "web-" + newId(); saveLS(LS.cfg, S.cfg); }
+  return { "X-Device": encodeURIComponent("🌐 " + (S.cfg.device || "Browser")), "X-Device-Id": S.cfg.devId, "X-Device-Kind": "web",
+    "X-Device-Model": encodeURIComponent((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ""), "X-App": "SiteLeader-web/" + APP_VER };
+}
+/** 🔑 Όνομα + PIN → κλειδί συσκευής (token). Server χωρίς χρήστες → απλό PIN. */
+async function loginTo(url, user, pin) {
+  const base = url.replace(/\/+$/, "");
+  devHeaders();
+  const r = await fetch(base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json", ...devHeaders() },
+    body: JSON.stringify({ user, pin, device: { id: S.cfg.devId, name: "🌐 " + (S.cfg.device || "Browser"), kind: "web", app: "SiteLeader-web/" + APP_VER } }) })
+    .catch(() => { throw new Error(mixedContent() ? "🔒 Η σελίδα είναι https: ο server θέλει https διεύθυνση" : "📡 Ο server δεν βρέθηκε – έλεγξε τη διεύθυνση / Tailscale / Wi-Fi"); });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 404) return connect(base, pin);                 // παλιός server
+  if (j.nousers) return connect(base, pin);
+  if (!j.ok) throw new Error(j.msg || "🔑 Λάθος όνομα ή PIN");
+  return connect(base, j.token);
+}
+async function userList(url) {
+  try { const r = await fetch(url.replace(/\/+$/, "") + "/api/users/list", { cache: "no-store" }); if (!r.ok) return []; const j = await r.json(); return j.users || []; }
+  catch (e) { return null; }
+}
+/** Παράθυρο εισόδου: όνομα (λίστα από τον server) + PIN */
+async function loginDialog(url) {
+  const us = await userList(url);
+  if (us === null) { toast(mixedContent() ? "🔒 Χρειάζεται https διεύθυνση" : "📡 Ο server δεν βρέθηκε – έλεγξε τη διεύθυνση / Tailscale / Wi-Fi"); return; }
+  modal(`<h2>🔑 Είσοδος</h2><p class="muted small">${esc(url)}</p><div class="form">
+    ${us.length ? fld("👤 Ποιος είσαι;", `<select name="u">${us.map(u => opt(u.id, u.name, u.id === S.cfg.lastUser)).join("")}</select>`, true) : ""}
+    ${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'), true)}</div>
+    <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="go">➜ Μπες</button></div>`, b => {
+    const go = async () => {
+      const bt = $("#go", b); bt.disabled = true; bt.textContent = "⏳ …";
+      try { const u = fv(b, "u"); S.cfg.lastUser = u; await loginTo(url, u, fv(b, "pin")); closeModal(); render(); }
+      catch (e) { toast(e.message); bt.disabled = false; bt.textContent = "➜ Μπες"; }
+    };
+    $("#go", b).onclick = go; $('[name="pin"]', b).onkeydown = e => { if (e.key === "Enter") go(); };
+    setTimeout(() => $('[name="pin"]', b).focus(), 50);
+  });
+}
 function setDot(cls, title) { const d = $("#syncDot"); if (!d) return; d.className = "sync-dot " + (cls || ""); d.title = title; }
 function queueSync(ms = 1000) { clearTimeout(S.syncTimer); S.syncTimer = setTimeout(syncNow, ms); }
 async function syncNow(manual) {
@@ -363,6 +404,10 @@ async function syncNow(manual) {
     if (j.undone && j.undone.length) toast("🔒 Ο ρόλος σου δεν επιτρέπει: " + j.undone.join(", "));
     banner();
   } catch (e) {
+    if (S.needLogin) {                                         // 🔑 το κλειδί της συσκευής ακυρώθηκε / έληξε
+      S.needLogin = false; S.cfg.pin = ""; S.cfg.connected = false; persist(); banner();
+      toast("🔑 Χρειάζεται νέα είσοδος (η συσκευή αποσυνδέθηκε από τον Admin;)"); render(); return;
+    }
     S.fails = (S.fails || 0) + 1;
     if (/PIN/.test(e.message)) { setDot("err", e.message); toast(e.message); }
     else { offlineState(e.message); if (manual || S.fails === 1) toast(e.message + " – οι αλλαγές σου κρατιούνται εδώ και θα σταλούν αυτόματα"); }
@@ -424,7 +469,7 @@ async function flushPhotos(report) {
     for (const o of q) {
       try {
         const r = await fetch(serverUrl() + `/api/photo?project=${encodeURIComponent(o.project)}&task=${encodeURIComponent(o.task)}&caption=${encodeURIComponent(o.caption)}&date=${encodeURIComponent(o.date)}`,
-          { method: "POST", headers: { "X-PIN": S.cfg.pin || "", "X-Device": "web " + (S.cfg.device || ""), "Content-Type": "image/jpeg" }, body: o.blob });
+          { method: "POST", headers: { "X-PIN": S.cfg.pin || "", ...devHeaders(), "Content-Type": "image/jpeg" }, body: o.blob });
         const j = await r.json().catch(() => ({}));
         if (r.status === 401 || r.status === 403) { toast(j.msg || "⛔ Δεν επιτρέπεται"); break; }
         if (!r.ok) break;
@@ -509,11 +554,12 @@ const bar = v => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v
 /* ───────────────────────── πλοήγηση */
 const NAV = [
   ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
-  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["project", "🏗", "Έργο"], ["settings", "⚙", "Ρυθμίσεις"]
+  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["project", "🏗", "Έργο"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
 ];
+const navVisible = k => k !== "audit" || (isServer() && can("users"));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {
-  $("#side").innerHTML = NAV.map(([k, i, l], n) => (n === 7 ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
+  $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (n === 7 ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
     + `<div class="sep"></div><div class="faint small" style="padding:6px 12px">SiteLeader web v${APP_VER}<br>Nikolaos K. Paridis (aka nikkpap)<br>ALU DEV TEAM</div>`;
   $("#bottom").innerHTML = BOTTOM.map(k => { const [, i, l] = NAV.find(x => x[0] === k); return `<a href="#${k}" class="${S.view === k ? "active" : ""}"><b>${i}</b>${l}</a>`; }).join("");
 }
@@ -530,7 +576,8 @@ function render() {
   renderNav(); renderTop(); $("#side").classList.remove("open");
   const v = $("#view"); const p = P();
   if (ON_SERVER && !S.cfg.connected) { v.innerHTML = viewPin(); bindPin(); return; }
-  const needP = !["settings"].includes(S.view);
+  if (S.view === "audit" && !navVisible("audit")) S.view = "settings";
+  const needP = !["settings", "audit"].includes(S.view);
   if (needP && !p) { v.innerHTML = viewWelcome(); bindWelcome(); return; }
   const fn = VIEWS[S.view]; v.innerHTML = fn.html(p); if (fn.bind) fn.bind(p, v);
 }
@@ -539,15 +586,19 @@ function render() {
 function viewPin() {
   return `<div class="card" style="max-width:440px;margin:8vh auto 0"><h1>🔑 Είσοδος</h1>
    <p class="muted">Server: <b>${esc(location.host)}</b></p>
-   <div class="form">${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password" placeholder="π.χ. 1234"'), true)}</div>
+   <div class="form"><label class="field full" id="uWrap" hidden><span>👤 Ποιος είσαι;</span><select name="u"></select></label>
+   ${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'), true)}</div>
    <button class="btn primary big" id="pinGo" style="width:100%;margin-top:14px">➜ Μπες</button>
    <p class="faint small" style="margin-top:12px">Ξέχασες το PIN; Ρώτα τον Admin (ή στο Pi: <code>siteleader reset-pin "ΟΝΟΜΑ" 1234</code>).</p></div>`;
 }
 function bindPin() {
   const f = $('[name="pin"]'), b = $("#pinGo"); f.focus();
+  userList(location.origin).then(us => {
+    if (us && us.length) { const sel = $('[name="u"]'); sel.innerHTML = us.map(u => opt(u.id, u.name, u.id === S.cfg.lastUser)).join(""); $("#uWrap").hidden = false; }
+  });
   const goPin = async () => {
     b.disabled = true; b.textContent = "⏳ …";
-    try { await connect(location.origin, f.value.trim()); render(); }
+    try { const sel = $('[name="u"]'); const u = sel && !$("#uWrap").hidden ? sel.value : ""; S.cfg.lastUser = u; await loginTo(location.origin, u, f.value.trim()); render(); }
     catch (e) { toast(e.message); b.disabled = false; b.textContent = "➜ Μπες"; f.select(); }
   };
   b.onclick = goPin; f.onkeydown = e => { if (e.key === "Enter") goPin(); };
@@ -1157,6 +1208,55 @@ function printProgress(p) {
    <div style="margin-top:8mm;font-size:8pt;color:#666;text-align:center">SiteLeader web · Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM</div></div>`);
 }
 
+/* ───────────────────────── 🕵 Ιστορικό ενεργειών & συσκευές (Admin / Site Manager) */
+const ACT = { login: "🔑 Είσοδος", login_fail: "✖ Λάθος PIN", lock: "🛡 Κλείδωμα", logout: "🚪 Έξοδος", revoke: "⛔ Ακύρωση συσκευής",
+  unrevoke: "✔ Επαναφορά συσκευής", sync: "🔄 Αλλαγές", ops: "📱 Ενέργειες", photo: "📷 Φωτογραφία", file: "📎 Αρχείο", pc: "💻 PC-server" };
+VIEWS.audit = {
+  html() {
+    S.au = S.au || { from: iso(addDays(new Date(), -7)), to: today(), user: "", q: "" };
+    return `<div class="row between"><h1>🕵 Ποιος έκανε τι</h1><span id="onl" class="muted small"></span></div>
+     <div class="row" style="margin:8px 0"><label class="row small">Από <input type="date" id="aF" value="${S.au.from}" style="width:auto"></label>
+      <label class="row small">Έως <input type="date" id="aT" value="${S.au.to}" style="width:auto"></label>
+      <select id="aU" style="width:auto"><option value="">👥 Όλοι</option>${(S.data.users || []).filter(u => u.name && u.active !== false).map(u => opt(u.id, "👤 " + u.name, u.id === S.au.user)).join("")}</select>
+      <input type="text" id="aQ" placeholder="🔎 εργασία, συσκευή…" value="${esc(S.au.q)}" style="max-width:240px"><button class="btn primary" id="aGo">🔄 Εμφάνιση</button></div>
+     <div class="grid cols-2"><div class="card" style="grid-column:1/-1"><h2>📜 Ιστορικό</h2><div id="aList" class="stack"><div class="empty">⏳</div></div></div>
+     <div class="card" style="grid-column:1/-1"><h2>📱 Συσκευές</h2><p class="faint small">⛔ Ακύρωση = η συσκευή βγαίνει αμέσως και θέλει νέα είσοδο (π.χ. χαμένο κινητό).</p><div id="aDev"><div class="empty">⏳</div></div></div></div>`;
+  },
+  bind(p, v) {
+    const load = async () => {
+      S.au = { from: $("#aF", v).value, to: $("#aT", v).value, user: $("#aU", v).value, q: $("#aQ", v).value.trim() };
+      const box = $("#aList", v);
+      try {
+        const j = await api("/api/audit?" + new URLSearchParams({ ...S.au, limit: 800 }));
+        box.innerHTML = j.entries.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Ώρα</th><th>Ποιος · συσκευή</th><th>Ενέργεια</th><th>Έργο · τι άλλαξε</th></tr>${j.entries.map(e => {
+          const xs = e.x || (e.m ? [e.m] : []); const bad = ["login_fail", "lock", "revoke"].includes(e.a);
+          return `<tr${bad ? ' style="color:var(--bad)"' : ""}><td class="nowrap">${esc(e.t.slice(5, 16).replace("T", " "))}</td><td><b>${esc(e.n || "—")}</b><div class="small muted">${esc(e.d || e.ip || "")}</div></td>
+            <td class="nowrap">${ACT[e.a] || esc(e.a)}</td><td>${e.p ? `<div class="small muted">🏗 ${esc(e.p)}</div>` : ""}${xs.map(x => `<div class="small">${esc(x)}</div>`).join("")}</td></tr>`; }).join("")}</table></div>`
+          : `<div class="empty">Καμία ενέργεια σε αυτό το διάστημα.</div>`;
+      } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    };
+    const loadDev = async () => {
+      const box = $("#aDev", v);
+      try {
+        const j = await api("/api/devices");
+        $("#onl", v).textContent = "🟢 Online: " + (j.online.map(o => `${o.user} (${o.devices.join(", ")})`).join(" · ") || "κανείς");
+        box.innerHTML = `<div class="tbl-wrap"><table class="tbl"><tr><th></th><th>Συσκευή</th><th>Χρήστης</th><th>Τελευταία φορά</th><th></th></tr>${j.devices.map(d => `<tr${d.revoked ? ' style="opacity:.55"' : ""}>
+          <td>${d.online ? "🟢" : "⚪"}</td><td><b>${esc(d.name || d.id)}</b><div class="small muted">${esc([d.kind, d.model, d.ip].filter(Boolean).join(" · "))}</div></td><td>${esc(d.user || "")}</td>
+          <td class="nowrap small">${d.last ? new Date(d.last * 1000).toLocaleString("el-GR", { dateStyle: "short", timeStyle: "short" }) : "—"}</td>
+          <td>${d.id === S.cfg.devId ? '<span class="chip">αυτή</span>' : `<button class="btn small ${d.revoked ? "" : "danger"}" data-rv="${esc(d.id)}" data-on="${d.revoked ? 0 : 1}">${d.revoked ? "✔ Επαναφορά" : "⛔ Ακύρωση"}</button>`}</td></tr>`).join("")}</table></div>`;
+        $$("[data-rv]", box).forEach(b => b.onclick = async () => {
+          const on = b.dataset.on === "1";
+          if (on && !await ask("⛔ Ακύρωση συσκευής", "Η συσκευή βγαίνει αμέσως και θέλει νέα είσοδο με όνομα + PIN.", "⛔ Ακύρωση", "Άκυρο", true)) return;
+          try { const r = await api("/api/devices/revoke", { id: b.dataset.rv, on }); toast(r.msg); } catch (e) { toast(e.message); }
+          loadDev();
+        });
+      } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    };
+    $("#aGo", v).onclick = load; $("#aQ", v).onkeydown = e => { if (e.key === "Enter") load(); };
+    load(); loadDev();
+  }
+};
+
 /* ───────────────────────── 📤 / 📥 αρχεία */
 function download(name, text, type = "application/json") {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click();
@@ -1195,7 +1295,7 @@ VIEWS.settings = {
       ${srv ? `<p>Server: <b>${esc(serverUrl())}</b><br>Χρήστης: <b>${esc((S.me && S.me.name) || "—")}</b> · ${esc((S.me && S.me.label) || "")}</p>
         <div id="cloudBox" class="hint" style="margin:10px 0">☁ …</div>
         <div class="row"><button class="btn primary" id="sNow">🔄 Συγχρονισμός τώρα</button><button class="btn danger" id="sOff">${ON_SERVER ? "🚪 Έξοδος" : "⏏ Αποσύνδεση"}</button></div>`
-      : `<div class="form">${fld("Διεύθυνση server", inp("url", S.cfg.server || "", "url", 'placeholder="https://siteleader-1.xxxx.ts.net"'), true)}${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'))}${fld("Όνομα συσκευής", inp("dev", S.cfg.device || ""))}</div>
+      : `<div class="form">${fld("Διεύθυνση server", inp("url", S.cfg.server || "", "url", 'placeholder="https://siteleader-1.xxxx.ts.net"'), true)}${fld("Όνομα συσκευής (π.χ. Laptop γραφείου)", inp("dev", S.cfg.device || ""), true)}</div>
         <div class="row" style="margin-top:10px"><button class="btn primary" id="sCon">🔗 Σύνδεση</button></div>
         <div class="hint" style="margin-top:12px"><b>Πιο εύκολα:</b> γράψε τη διεύθυνση του Pi (π.χ. <code>192.168.1.32:8766</code>) και πάτα 🔗 –
         θα σου ανοίξει την εφαρμογή <b>απευθείας από τον server</b> (<code>http://IP:8766/app/</code>).<br>
@@ -1215,13 +1315,13 @@ VIEWS.settings = {
   bind(p, v) {
     const on = (id, fn) => { const b = $("#" + id, v); if (b) b.onclick = fn; };
     on("sCon", async () => {
-      let url = fv(v, "url"), pin = fv(v, "pin"); if (!url) return toast("✍ Βάλε διεύθυνση server");
+      let url = fv(v, "url"); if (!url) return toast("✍ Βάλε διεύθυνση server");
       if (!/^https?:\/\//i.test(url)) url = (/\.ts\.net/i.test(url) ? "https://" : "http://") + url;
       url = url.replace(/\/+$/, "").replace(/\/app$/, "");
       if (!/:\d+/.test(url.replace(/^https?:\/\//i, "")) && /^http:/i.test(url) && /^http:\/\/[\d.]+\/?$/.test(url)) url = url.replace(/\/?$/, ":8766");
       if (location.protocol === "https:" && /^http:/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)) return openOnServer(url);
       S.cfg.device = fv(v, "dev"); const b = $("#sCon", v); b.disabled = true; b.textContent = "⏳ Σύνδεση…";
-      try { await connect(url, pin); render(); } catch (e) { toast(e.message); b.disabled = false; b.textContent = "🔗 Σύνδεση"; }
+      persist(); await loginDialog(url); b.disabled = false; b.textContent = "🔗 Σύνδεση";
     });
     on("sNow", () => syncNow(true));
     const cb = $("#cloudBox", v);
@@ -1234,8 +1334,8 @@ VIEWS.settings = {
       });
     }
     on("sOff", async () => {
-      if (ON_SERVER) { if (await ask("🚪 Έξοδος", "Να βγεις; Θα ζητηθεί ξανά PIN.", "🚪 Έξοδος")) { S.cfg.pin = ""; S.data = { projects: [], _deleted: {} }; S.snap = null; S.pid = null; disconnect(); } return; }
-      if (await ask("⏏ Αποσύνδεση", "Η συσκευή σταματά να συγχρονίζει. Τα δεδομένα μένουν εδώ ως τοπικό αντίγραφο.", "⏏ Αποσύνδεση")) disconnect();
+      if (ON_SERVER) { if (await ask("🚪 Έξοδος", "Να βγεις; Θα ζητηθεί ξανά PIN.", "🚪 Έξοδος")) { try { await api("/api/logout", {}); } catch (e) { } S.cfg.pin = ""; S.data = { projects: [], _deleted: {} }; S.snap = null; S.pid = null; disconnect(); } return; }
+      if (await ask("⏏ Αποσύνδεση", "Η συσκευή σταματά να συγχρονίζει. Τα δεδομένα μένουν εδώ ως τοπικό αντίγραφο.", "⏏ Αποσύνδεση")) { try { await api("/api/logout", {}); } catch (e) { } S.cfg.pin = ""; disconnect(); }
     });
     on("exp", exportJson); on("imp", importJson); on("demo", loadDemo);
     on("undo", async () => { if (!await ask("↺ Επαναφορά", "Να γυρίσουν τα δεδομένα στην κατάσταση πριν την τελευταία εισαγωγή/σύνδεση;", "↺ Επαναφορά")) return; const prev = loadLS(LS.prev, null); saveLS(LS.prev, S.data); S.data = prev; S.data.projects.forEach(migrateProject); S.pid = (S.data.projects[0] || {}).id; commit("↺ Έγινε επαναφορά"); });

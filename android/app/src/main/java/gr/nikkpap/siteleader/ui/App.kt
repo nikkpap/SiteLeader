@@ -154,6 +154,15 @@ fun ConnectScreen(vm: MainViewModel) {
     var invName by remember { mutableStateOf("") }
     var clipInv by remember { mutableStateOf<gr.nikkpap.siteleader.data.Invite.Inv?>(null) }
     val Net = gr.nikkpap.siteleader.data.Net
+    val names = remember { mutableStateListOf<Pair<String, String>>() }
+    if (vm.loginUser.isBlank()) vm.loginUser = vm.prefs.lastUser
+    LaunchedEffect(url) {                          // 👤 τα ονόματα του server για την είσοδο
+        if (url.isBlank()) { names.clear(); return@LaunchedEffect }
+        kotlinx.coroutines.delay(700)
+        val l = vm.users(url) ?: return@LaunchedEffect
+        names.clear(); names.addAll(l)
+        if (l.none { it.first == vm.loginUser }) vm.loginUser = if (l.size == 1) l[0].first else ""
+    }
 
     /** Ονόματα για αναζήτηση στο Tailscale: ό,τι γράφτηκε + η πλακέτα «siteleader» + γνωστά */
     fun tsCands(u: String): List<String> {
@@ -169,7 +178,7 @@ fun ConnectScreen(vm: MainViewModel) {
         tsHelp = if (r.state == "ok") "" else r.state
         if (r.url != null && vm.test(r.url, p) == null) {
             busy = false
-            vm.connect(if (u.isNotBlank() && Net.hostOf(u) == Net.hostOf(r.url)) u else r.url, p, tsList + listOf(r.url))
+            vm.connectLogin(if (u.isNotBlank() && Net.hostOf(u) == Net.hostOf(r.url)) u else r.url, p, tsList + listOf(r.url))
             return true
         }
         status = when (r.state) {
@@ -185,14 +194,14 @@ fun ConnectScreen(vm: MainViewModel) {
         busy = true; status = "… δοκιμή σύνδεσης"; tsHelp = ""
         scope.launch {
             val err = vm.test(u, p)
-            if (err == null) { busy = false; vm.connect(u, p, tsList); return@launch }
+            if (err == null) { busy = false; vm.connectLogin(u, p, tsList); return@launch }
             if (err.contains("PIN")) { status = "✖ $err"; busy = false; return@launch }
             // ίδιος server σε άλλη IP στο WiFi; (από το όνομά του)
             val hn = invHost.ifBlank { vm.prefs.serverHost }
             if (hn.isNotBlank() && gr.nikkpap.siteleader.data.Discovery.myIps().isNotEmpty()) {
                 status = "🔍 Ψάχνω τον server στο WiFi…"
                 val f = gr.nikkpap.siteleader.data.Discovery.findHost(hn, Net.portOf(u.ifBlank { "x" }))
-                if (f != null && vm.test(f, p) == null) { busy = false; vm.connect(f, p, tsList); return@launch }
+                if (f != null && vm.test(f, p) == null) { busy = false; vm.connectLogin(f, p, tsList); return@launch }
             }
             // όχι στο ίδιο WiFi → αυτόματα μέσω Tailscale (το ανοίγει μόνο του)
             if (!viaTs(u, p) && status.isBlank()) status = "✖ $err"
@@ -294,7 +303,15 @@ fun ConnectScreen(vm: MainViewModel) {
             Text("Εκτός WiFi; Γράψε το όνομα του server στο Tailscale (π.χ. siteleader ή το όνομα του υπολογιστή) " +
                 "ή την IP 100.x.x.x — το Tailscale ανοίγει μόνο του.", fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("PIN (αν υπάρχει)") }, singleLine = true,
+            if (names.isNotEmpty()) {
+                Text("👤 Ποιος είσαι;", fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(names) { (id, nm) ->
+                        FilterChip(selected = vm.loginUser == id, onClick = { vm.loginUser = id }, label = { Text(nm) })
+                    }
+                }
+            }
+            OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("PIN") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
             BigButton("✔ Σύνδεση", Green, Modifier.fillMaxWidth(), enabled = url.isNotBlank() && !busy) { tryConnect(url, pin) }

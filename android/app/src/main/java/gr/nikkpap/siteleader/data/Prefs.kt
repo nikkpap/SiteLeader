@@ -83,6 +83,14 @@ class Prefs(ctx: Context) {
         sp.edit().putString("queue", a.toString()).apply()
     }
 
+    /** 📱 Μόνιμο ID αυτής της συσκευής (μητρώο συσκευών του server) */
+    val deviceId: String
+        get() = sp.getString("device_id", null) ?: ("and-" + java.util.UUID.randomUUID().toString().replace("-", "").take(14))
+            .also { sp.edit().putString("device_id", it).apply() }
+    var lastUser: String
+        get() = sp.getString("last_user", "") ?: ""
+        set(v) = sp.edit().putString("last_user", v).apply()
+
     @Synchronized
     fun enqueue(op: JSONObject) {
         val q = queue(); q.add(op); saveQueue(q)

@@ -23,6 +23,8 @@ class Api(base: String, private val pin: String, private val device: String) {
             return s
         }
         fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+        /** 📱 ID συσκευής (ορίζεται στην εκκίνηση της εφαρμογής) */
+        @Volatile var devId: String = ""
     }
 
     private fun open(path: String, method: String, timeout: Int): HttpURLConnection =
@@ -31,7 +33,11 @@ class Api(base: String, private val pin: String, private val device: String) {
             connectTimeout = timeout; readTimeout = timeout + 10000
             setRequestProperty("User-Agent", "SiteLeader-Android/${BuildConfig.VERSION_NAME}")
             setRequestProperty("X-PIN", pin)
-            setRequestProperty("X-Device", device)
+            setRequestProperty("X-Device", enc("📱 $device").replace("+", "%20"))
+            setRequestProperty("X-Device-Id", devId)
+            setRequestProperty("X-Device-Kind", "android")
+            setRequestProperty("X-Device-Model", enc("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}").replace("+", "%20"))
+            setRequestProperty("X-App", "SiteLeader-Android/${BuildConfig.VERSION_NAME}")
         }
 
     private fun read(c: HttpURLConnection): ByteArray {
