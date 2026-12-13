@@ -3,7 +3,9 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.44.0";
+const APP_VER = "1.44.1";
+/** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
+const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
 const DAY_MODES = ["Ημερολογιακές ημέρες", "Χωρίς Κυριακές (Δευ–Σαβ)", "Μόνο εργάσιμες (Δευ–Παρ)"];
 const TRADES = ["Σιδεράδες", "Καλουπατζήδες", "Μπετατζήδες", "Χειριστές μηχανημάτων", "Οδηγοί φορτηγών", "Εργάτες",
@@ -322,7 +324,7 @@ function wxLine(p, ds) {
 }
 
 /* ───────────────────────── server */
-function serverUrl() { return String(S.cfg.server || "").trim().replace(/\/+$/, ""); }
+function serverUrl() { return ON_SERVER ? location.origin : String(S.cfg.server || "").trim().replace(/\/+$/, ""); }
 async function api(path, body) {
   const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 25000);
   try {
@@ -418,7 +420,7 @@ function renderNav() {
 function renderTop() {
   const sel = $("#projSel"); const ps = S.data.projects || [];
   sel.innerHTML = ps.length ? ps.map(p => opt(p.id, (p.site_code ? p.site_code + " · " : "") + p.name, p.id === S.pid)).join("") + opt("__new", "➕ Νέο έργο…") : opt("__new", "➕ Δημιούργησε το πρώτο έργο");
-  $("#meBadge").textContent = isServer() && S.me ? `${S.me.name || ""} · ${S.me.label || ""}` : "📱 Τοπικά";
+  $("#meBadge").textContent = isServer() && S.me ? [S.me.name, S.me.label].filter(Boolean).join(" · ") : "📱 Τοπικά";
   if (!isServer()) setDot("", "Χωρίς server – τα δεδομένα μένουν σε αυτή τη συσκευή");
 }
 function go(v) { if (location.hash !== "#" + v) location.hash = v; else { S.view = v; render(); } }
@@ -427,9 +429,40 @@ function render() {
   if (!NAV.some(n => n[0] === S.view)) S.view = "today";
   renderNav(); renderTop(); $("#side").classList.remove("open");
   const v = $("#view"); const p = P();
+  if (ON_SERVER && !S.cfg.connected) { v.innerHTML = viewPin(); bindPin(); return; }
   const needP = !["settings"].includes(S.view);
   if (needP && !p) { v.innerHTML = viewWelcome(); bindWelcome(); return; }
   const fn = VIEWS[S.view]; v.innerHTML = fn.html(p); if (fn.bind) fn.bind(p, v);
+}
+
+/* ───────────────────────── 🔑 είσοδος (όταν η σελίδα έρχεται από τον server) */
+function viewPin() {
+  return `<div class="card" style="max-width:440px;margin:8vh auto 0"><h1>🔑 Είσοδος</h1>
+   <p class="muted">Server: <b>${esc(location.host)}</b></p>
+   <div class="form">${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password" placeholder="π.χ. 1234"'), true)}</div>
+   <button class="btn primary big" id="pinGo" style="width:100%;margin-top:14px">➜ Μπες</button>
+   <p class="faint small" style="margin-top:12px">Ξέχασες το PIN; Ρώτα τον Admin (ή στο Pi: <code>siteleader reset-pin "ΟΝΟΜΑ" 1234</code>).</p></div>`;
+}
+function bindPin() {
+  const f = $('[name="pin"]'), b = $("#pinGo"); f.focus();
+  const goPin = async () => {
+    b.disabled = true; b.textContent = "⏳ …";
+    try { await connect(location.origin, f.value.trim()); render(); }
+    catch (e) { toast(e.message); b.disabled = false; b.textContent = "➜ Μπες"; f.select(); }
+  };
+  b.onclick = goPin; f.onkeydown = e => { if (e.key === "Enter") goPin(); };
+}
+
+/** github.io (https) + server με http://IP → άνοιξε την εφαρμογή απευθείας από τον server (ίδια διεύθυνση, χωρίς μπλοκάρισμα). */
+async function openOnServer(url) {
+  const app = url.replace(/\/+$/, "") + "/app/";
+  modal(`<h2>🔗 Σύνδεση με ${esc(url)}</h2>
+   <p>Αυτή η σελίδα είναι <b>https</b> και ο browser δεν την αφήνει να μιλήσει με διεύθυνση <b>http</b>.</p>
+   <p><b>Λύση με ένα πάτημα:</b> άνοιξε την ίδια εφαρμογή απευθείας από τον server σου:</p>
+   <p><a class="btn primary big" href="${esc(app)}" style="width:100%">🚀 Άνοιξε ${esc(app)}</a></p>
+   <p class="faint small">Βάλε το PIN σου εκεί και πρόσθεσέ τη στην αρχική οθόνη. Δουλεύει στο ίδιο Wi-Fi ή μέσα από Tailscale
+   (π.χ. <code>http://100.x.x.x:8766/app/</code>).<br>Εναλλακτικά: στο Pi <code>siteleader tailscale https</code> και βάλε εδώ τη διεύθυνση <code>https://…ts.net</code>.</p>
+   <div class="acts"><button class="btn" onclick="closeModal()">Κλείσιμο</button></div>`);
 }
 
 /* ───────────────────────── 👋 πρώτη φορά */
@@ -445,7 +478,8 @@ function viewWelcome() {
   <div class="card"><h2>🔗 Έχεις ήδη SiteLeader;</h2>
    <div class="stack"><button class="btn" id="wSrv">🖥 Σύνδεση με τον server (Pi / PC)</button>
    <button class="btn" id="wImp">📥 Άνοιγμα αρχείου siteleader_data.json</button>
-   <p class="hint">Χωρίς server όλα μένουν <b>σε αυτή τη συσκευή</b> (λειτουργεί και χωρίς internet). Με server βλέπουν όλοι τα ίδια.</p></div>
+   <p class="hint">Έχεις Raspberry Pi; Άνοιξε <b>http://IP-του-Pi:8766/app/</b> (π.χ. από το QR / στο ίδιο Wi-Fi ή Tailscale) – μπαίνεις κατευθείαν με PIN.<br>
+   Χωρίς server όλα μένουν <b>σε αυτή τη συσκευή</b> (λειτουργεί και χωρίς internet). Με server βλέπουν όλοι τα ίδια.</p></div>
   </div></div>`;
 }
 function bindWelcome() {
@@ -1052,11 +1086,12 @@ VIEWS.settings = {
     return `<h1>⚙ Ρυθμίσεις</h1><div class="grid cols-2">
      <div class="card"><h2>🖥 Σύνδεση με server ${srv ? '<span class="chip ok">✔ Συνδεδεμένο</span>' : '<span class="chip">📱 Τοπικά</span>'}</h2>
       ${srv ? `<p>Server: <b>${esc(serverUrl())}</b><br>Χρήστης: <b>${esc((S.me && S.me.name) || "—")}</b> · ${esc((S.me && S.me.label) || "")}</p>
-        <div class="row"><button class="btn primary" id="sNow">🔄 Συγχρονισμός τώρα</button><button class="btn danger" id="sOff">⏏ Αποσύνδεση</button></div>`
+        <div class="row"><button class="btn primary" id="sNow">🔄 Συγχρονισμός τώρα</button><button class="btn danger" id="sOff">${ON_SERVER ? "🚪 Έξοδος" : "⏏ Αποσύνδεση"}</button></div>`
       : `<div class="form">${fld("Διεύθυνση server", inp("url", S.cfg.server || "", "url", 'placeholder="https://siteleader-1.xxxx.ts.net"'), true)}${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'))}${fld("Όνομα συσκευής", inp("dev", S.cfg.device || ""))}</div>
         <div class="row" style="margin-top:10px"><button class="btn primary" id="sCon">🔗 Σύνδεση</button></div>
-        <div class="hint" style="margin-top:12px"><b>Πώς:</b> στο Raspberry Pi γράψε <code>siteleader tailscale https</code> – δίνει μια διεύθυνση <code>https://…ts.net</code>. Βάλ' την εδώ με το PIN σου.
-        Το κινητό/PC πρέπει να είναι στο ίδιο Tailscale. ${location.protocol === "https:" ? "Απλές διευθύνσεις <code>http://192.168…</code> δεν επιτρέπονται από τη σελίδα https." : ""}</div>`}
+        <div class="hint" style="margin-top:12px"><b>Πιο εύκολα:</b> γράψε τη διεύθυνση του Pi (π.χ. <code>192.168.1.32:8766</code>) και πάτα 🔗 –
+        θα σου ανοίξει την εφαρμογή <b>απευθείας από τον server</b> (<code>http://IP:8766/app/</code>).<br>
+        Ή με https: στο Pi <code>siteleader tailscale https</code> → διεύθυνση <code>https://…ts.net</code>.</div>`}
      </div>
      <div class="card"><h2>💾 Δεδομένα</h2><div class="stack">
       <button class="btn" id="exp">📤 Εξαγωγή όλων (siteleader_data.json)</button><button class="btn" id="imp">📥 Εισαγωγή από αρχείο</button>
@@ -1074,11 +1109,17 @@ VIEWS.settings = {
     on("sCon", async () => {
       let url = fv(v, "url"), pin = fv(v, "pin"); if (!url) return toast("✍ Βάλε διεύθυνση server");
       if (!/^https?:\/\//i.test(url)) url = (/\.ts\.net/i.test(url) ? "https://" : "http://") + url;
+      url = url.replace(/\/+$/, "").replace(/\/app$/, "");
+      if (!/:\d+/.test(url.replace(/^https?:\/\//i, "")) && /^http:/i.test(url) && /^http:\/\/[\d.]+\/?$/.test(url)) url = url.replace(/\/?$/, ":8766");
+      if (location.protocol === "https:" && /^http:/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)) return openOnServer(url);
       S.cfg.device = fv(v, "dev"); const b = $("#sCon", v); b.disabled = true; b.textContent = "⏳ Σύνδεση…";
       try { await connect(url, pin); render(); } catch (e) { toast(e.message); b.disabled = false; b.textContent = "🔗 Σύνδεση"; }
     });
     on("sNow", () => syncNow(true));
-    on("sOff", async () => { if (await ask("⏏ Αποσύνδεση", "Η συσκευή σταματά να συγχρονίζει. Τα δεδομένα μένουν εδώ ως τοπικό αντίγραφο.", "⏏ Αποσύνδεση")) disconnect(); });
+    on("sOff", async () => {
+      if (ON_SERVER) { if (await ask("🚪 Έξοδος", "Να βγεις; Θα ζητηθεί ξανά PIN.", "🚪 Έξοδος")) { S.cfg.pin = ""; S.data = { projects: [], _deleted: {} }; S.snap = null; S.pid = null; disconnect(); } return; }
+      if (await ask("⏏ Αποσύνδεση", "Η συσκευή σταματά να συγχρονίζει. Τα δεδομένα μένουν εδώ ως τοπικό αντίγραφο.", "⏏ Αποσύνδεση")) disconnect();
+    });
     on("exp", exportJson); on("imp", importJson); on("demo", loadDemo);
     on("undo", async () => { if (!await ask("↺ Επαναφορά", "Να γυρίσουν τα δεδομένα στην κατάσταση πριν την τελευταία εισαγωγή/σύνδεση;", "↺ Επαναφορά")) return; const prev = loadLS(LS.prev, null); saveLS(LS.prev, S.data); S.data = prev; S.data.projects.forEach(migrateProject); S.pid = (S.data.projects[0] || {}).id; commit("↺ Έγινε επαναφορά"); });
     on("wipe", async () => { if (!await ask("🗑 Σβήσιμο όλων", "Θα σβηστούν <b>όλα</b> τα έργα από αυτή τη συσκευή. Κάνε πρώτα 📤 Εξαγωγή!", "🗑 Σβήσ' τα", "Άκυρο", true)) return; saveLS(LS.prev, S.data); S.data = { projects: [], _deleted: {} }; S.snap = null; S.pid = null; commit("🗑 Σβήστηκαν"); });

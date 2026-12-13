@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.44.0"
+APP_VERSION = "1.44.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4791,6 +4791,16 @@ class SiteServer:
                         return self._admin_get(path, q)
                     except Exception as ex:
                         return self._send(500, {"ok": False, "msg": f"σφάλμα: {ex}"})
+                if path == "/app":
+                    return self._send(302, "", "text/plain", {"Location": "/app/"})
+                if path.startswith("/app/"):
+                    r_ = webapp_file(srv.store.dir, path[5:])
+                    if r_:
+                        return self._send(200, r_[0], r_[1])
+                    return self._send(503 if path[5:] in ("", "index.html") else 404,
+                                      "<meta charset=utf-8><h2>🌐 Η web εφαρμογή δεν έχει κατέβει ακόμα</h2>"
+                                      "Ο server χρειάζεται internet μία φορά για να την κατεβάσει. Δοκίμασε ξανά σε λίγο.",
+                                      "text/html; charset=utf-8")
                 if path == "/api/status":
                     return self._send(200, srv.status())
                 if path in ("/", "/index.html"):
@@ -4927,6 +4937,46 @@ class SiteServer:
 
 def _h(s):
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+
+
+# 🌐 Web εφαρμογή (HTML5) σερβίρεται ΚΑΙ από τον ίδιο τον server: http://IP:8766/app/
+#    ίδια διεύθυνση με τα δεδομένα → κανένα πρόβλημα http/https. Τα αρχεία έρχονται από το GitHub Pages
+#    και κρατιούνται στο <δεδομένα>/webapp (δουλεύει και χωρίς internet μετά την πρώτη φορά).
+WEBAPP_URL = "https://nikkpap.github.io/SiteLeader/"
+_WEB_MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+             ".webmanifest": "application/manifest+json", ".png": "image/png", ".json": "application/json", ".svg": "image/svg+xml"}
+
+
+def webapp_file(data_dir, rel):
+    """→ (bytes, mime) ή None. Ανανέωση από το GitHub κάθε 1 ώρα· αλλιώς ό,τι υπάρχει στην cache."""
+    import re
+    rel = (rel or "").strip("/") or "index.html"
+    if ".." in rel.split("/") or not re.fullmatch(r"[A-Za-z0-9_.\-/]+", rel):
+        return None
+    ext = os.path.splitext(rel)[1].lower()
+    if ext not in _WEB_MIME:
+        return None
+    fn = os.path.join(data_dir, "webapp", *rel.split("/"))
+    if not (os.path.isfile(fn) and time.time() - os.path.getmtime(fn) < 3600):
+        try:
+            req = urllib.request.Request(WEBAPP_URL + rel, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                body = r.read()
+            if body:
+                os.makedirs(os.path.dirname(fn), exist_ok=True)
+                with open(fn + ".tmp", "wb") as f:
+                    f.write(body)
+                os.replace(fn + ".tmp", fn)
+        except Exception:
+            if os.path.isfile(fn):
+                try:
+                    os.utime(fn, None)        # χωρίς internet: μην ξαναδοκιμάζεις σε κάθε αίτημα
+                except Exception:
+                    pass
+    if not os.path.isfile(fn):
+        return None
+    with open(fn, "rb") as f:
+        return f.read(), _WEB_MIME[ext]
 
 
 def web_login_page():

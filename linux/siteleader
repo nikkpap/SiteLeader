@@ -45,6 +45,7 @@ case "${1:-status}" in
     sec "Network"
     IP=$(ip_); GW=$(ip route | awk '/^default/{print $3; exit}')
     [ -n "$IP" ] && okk "local IP" "$IP  →  http://$IP:8766  ·  http://$(hostname).local:8766" || bad "local IP" "no IP (Ethernet cable?)"
+    [ -n "$IP" ] && okk "web app" "http://$IP:8766/app/  (PIN → όλη η εφαρμογή στον browser)"
     IFC=$(ip -o link | awk -F': ' '/link\/ether/{print $2; exit}' | cut -d@ -f1)
     MACNOW=$(cat /sys/class/net/$IFC/address 2>/dev/null)
     if [ -f /etc/systemd/network/10-siteleader-mac.link ]; then
@@ -109,6 +110,7 @@ case "${1:-status}" in
     [ $PROBLEMS = 0 ] && printf "${G}✔ All good${N}\n" || printf "${R}✖ %d problem(s) above${N} — details: ${B}siteleader logs${N}\n" $PROBLEMS ;;
   qr)       command -v qrencode >/dev/null || sudo apt-get install -y -qq qrencode
             echo "🏠 http://$(ip_):8766"; qrencode -t ANSIUTF8 "http://$(ip_):8766"
+            echo "🌐 Web app: http://$(ip_):8766/app/"; qrencode -t ANSIUTF8 "http://$(ip_):8766/app/"
             if tailscale ip -4 >/dev/null 2>&1; then T="http://$(tailscale ip -4 | head -1):8766"; echo "🌍 $T"; qrencode -t ANSIUTF8 "$T"
               TDN=$(tailscale status --peers=false --json 2>/dev/null | grep -m1 -oE '"DNSName": *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/; s/\.$//'); [ -n "$TDN" ] && echo "🌍 MagicDNS: http://$TDN:8766"; fi ;;
   logs)     sudo journalctl -u siteleader-boot -n 60 --no-pager; echo; sudo tail -n 30 $DATA/boot.log
