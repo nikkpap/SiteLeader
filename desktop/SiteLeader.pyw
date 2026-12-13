@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.45.0"
+APP_VERSION = "1.45.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -25443,16 +25443,27 @@ class Splash(QWidget):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen |
                          Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(620, 380)
+        self.setFixedSize(620, 420)
         self.v, self.target, self.text, self.note = 0.0, 0.0, tr("Εκκίνηση…"), tr(note)
         self.logo = logo_pixmap(132)
         scr = QApplication.primaryScreen().availableGeometry()
-        self.move(scr.center().x() - 310, scr.center().y() - 190)
+        self.move(scr.center().x() - 310, scr.center().y() - 210)
         self._t = QTimer(self)
         self._t.timeout.connect(self._tick)
         self._t.start(16)
         self._shine = 0
         self._t0 = time.time()
+        self._skip = False
+        try:
+            self.MIN_SECONDS = max(2.0, min(20.0, float(load_config().get("splash_secs", self.MIN_SECONDS))))
+        except Exception:
+            pass
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tr("Κλικ για παράλειψη"))
+
+    def mousePressEvent(self, e):
+        if time.time() - self._t0 > 2.5:           # 👆 κλικ → παράλειψη (μετά τα πρώτα 2,5΄΄)
+            self._skip = True
 
     def step(self, v, text):
         self.target, self.text = v, tr(text)
@@ -25466,7 +25477,15 @@ class Splash(QWidget):
         self._shine = (self._shine + 8) % 700
         self.update()
 
-    MIN_SECONDS = 3.5                   # η οθόνη εκκίνησης φαίνεται τουλάχιστον τόσο
+    MIN_SECONDS = 8.0                   # η οθόνη εκκίνησης φαίνεται τουλάχιστον τόσο (βιτρίνα: δείχνει τι κάνει η εφαρμογή)
+    FEATURES = ["📊 Πρόοδος & καμπύλη S – πρόγραμμα vs πραγματικό, με μια ματιά",
+                "📓 Ημερολόγιο έργου με υπογραφές – PDF με ένα κλικ",
+                "📅 Gantt & χρονοδιάγραμμα MS Project – εισαγωγή σε δευτερόλεπτα",
+                "👷 Υπεργολάβοι, προσωπικό & μηχανήματα – ⛽ καύσιμα αυτόματα",
+                "🦺 Φάκελοι H&S με λήξεις και ειδοποιήσεις",
+                "📱 Κινητό, 🌐 web & PC – όλοι στα ίδια δεδομένα, και χωρίς σήμα",
+                "☁ Φωτογραφίες & αρχεία στο OneDrive / Google Drive – αυτόματα",
+                "🍓 Raspberry Pi server 24/7 – ο «ρουφιάνος» του εργοταξίου"]
 
     def finish(self, w, ms=600):
         """Γεμίζει ομαλά ως το 100% (τουλάχιστον MIN_SECONDS συνολικά) και ανοίγει το κεντρικό παράθυρο."""
@@ -25475,7 +25494,7 @@ class Splash(QWidget):
         left = max(1.0, self.MIN_SECONDS - (time.time() - self._t0))
         start_v, t0 = self.v, time.time()
         while True:
-            f = min(1.0, (time.time() - t0) / left)
+            f = 1.0 if self._skip else min(1.0, (time.time() - t0) / left)
             ease = 1 - (1 - f) ** 2
             self.target = start_v + (1.0 - start_v) * ease
             self.text = next((m for lim, m in msgs if self.target <= lim + 1e-9), msgs[-1][1])
@@ -25511,10 +25530,24 @@ class Splash(QWidget):
         txt(206, 70, APP_NAME, 30, "#ffffff", True)
         txt(208, 114, "Πρόοδος εργασιών εργοταξίου", 13, "#9fc5e8")
         txt(208, 142, f"έκδοση {APP_VERSION}", 10, "#6c8db0")
-        txt(44, 216, self.text, 11, "#e8f1fb", True)
+        # 🎞 βιτρίνα: εναλλασσόμενα χαρακτηριστικά (σβήσιμο/εμφάνιση)
+        per = 1.6
+        el = time.time() - self._t0
+        k = int(el / per) % len(self.FEATURES)
+        ph = (el % per) / per
+        a = min(1.0, ph / 0.18, (1 - ph) / 0.18)
+        col = QColor("#ffd479"); col.setAlpha(int(255 * max(0.0, a)))
+        f_ = QFont("Segoe UI", 11); f_.setBold(True); pn.setFont(f_); pn.setPen(col)
+        pn.drawText(QRectF(208, 172, W - 208 - 30, 46), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter |
+                    Qt.TextFlag.TextWordWrap, tr(self.FEATURES[k]))
+        dx = 208
+        for i in range(len(self.FEATURES)):           # τελείες «σελίδων»
+            pn.setBrush(QColor("#ffd479" if i == k else "#2b4566")); pn.setPen(Qt.PenStyle.NoPen)
+            pn.drawEllipse(QRectF(dx + i * 12, 226, 6, 6))
+        txt(44, 250, self.text, 11, "#e8f1fb", True)
         if self.note:
-            txt(44, 238, self.note, 9, "#8fa9c4")
-        bx, by, bw, bh = 44, 278, W - 88, 18
+            txt(44, 274, self.note, 9, "#8fa9c4")
+        bx, by, bw, bh = 44, 312, W - 88, 18
         trk = QPainterPath(); trk.addRoundedRect(QRectF(bx, by, bw, bh), 9, 9)
         pn.fillPath(trk, QColor("#1d2f45"))
         v = max(0.0, min(1.0, self.v))
@@ -25528,8 +25561,8 @@ class Splash(QWidget):
             c0 = QColor(255, 255, 255, 0); c1 = QColor(255, 255, 255, 90)
             sh.setColorAt(0, c0); sh.setColorAt(0.5, c1); sh.setColorAt(1, c0)
             pn.save(); pn.setClipPath(fill); pn.fillRect(QRectF(sx - 40, by, 80, bh), sh); pn.restore()
-        txt(44, 300, "Nikolaos K. Paridis (aka nikkpap)  ·  ALU DEV TEAM", 9, "#6c8db0")
-        txt(44, 300, f"{int(v * 100)}%", 10, "#e8f1fb", True, Qt.AlignmentFlag.AlignRight)
+        txt(44, 336, "Nikolaos K. Paridis (aka nikkpap)  ·  ALU DEV TEAM", 9, "#6c8db0")
+        txt(44, 336, f"{int(v * 100)}%", 10, "#e8f1fb", True, Qt.AlignmentFlag.AlignRight)
         pn.end()
 
 
