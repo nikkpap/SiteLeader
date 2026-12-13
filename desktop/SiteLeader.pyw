@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.43.2"
+APP_VERSION = "1.43.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -20108,9 +20108,7 @@ class MainWindow(QMainWindow):
             except RuntimeError:
                 pass
         if hasattr(self, "m_server"):
-            vis = any(self.can(c) for c in ("server", "users"))
             self.m_server.menuAction().setVisible(True)
-            self.a_srv_hdr.setText("⚙ Ρυθμίσεις && διαχείριση" if vis else "⚙ Ρυθμίσεις (λίγες – ανάλογα με τον ρόλο)")
         if hasattr(self, "_tab_ids") and "library" in self._tab_ids:
             lib = self._tab_ids["library"]
             if not self.can("plan"):
@@ -20192,8 +20190,6 @@ class MainWindow(QMainWindow):
         self.m_hist.aboutToShow.connect(self._fill_history)
         # ── 🖥 Server & διαχείριση (ό,τι αφορά server, χρήστες, κινητά – ο καθένας βλέπει ό,τι επιτρέπει ο ρόλος του)
         ms = self.m_server = mb.addMenu("⚙ Ρυθμίσεις")
-        self.a_srv_hdr = ms.addAction("⚙ Ρυθμίσεις && διαχείριση"); self.a_srv_hdr.setEnabled(False)
-        ms.addSeparator()
         self._act(ms, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control, cap="server")
         self._act(ms, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec(), cap="server")
         ms.addSeparator()
