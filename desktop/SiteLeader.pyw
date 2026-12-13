@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.45.2"
+APP_VERSION = "1.45.3"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -18472,54 +18472,52 @@ class CloudDialog(QDialog):
             b = rclone_bin(base, install=True)
             if not b:
                 raise RuntimeError("📡 Δεν κατέβηκε το rclone (χωρίς internet;) – δοκίμασε ξανά")
-            tmp = os.path.join(base, "bin", "rclone_login.conf")
+            # «κρεμασμένο» rclone από προηγούμενη προσπάθεια κρατά τη θύρα 53682 του login → κλείσιμο
             try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            args = [b, "--config", tmp, "config", "create", "sl", kind]
-            if kind == "drive":
-                args += ["scope", "drive"]
-            self._step = "⏳ 2/3 · Κάνε login στον browser και πάτα «Accept / Αποδοχή»…"
-            pr = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_NOWIN)
-            out = []
-            threading.Thread(target=lambda: out.append(pr.stdout.read()), daemon=True).start()
-            try:
-                pr.stdin.write(b"\n" * 40); pr.stdin.flush(); pr.stdin.close()
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/F", "/T", "/IM", "rclone.exe"], capture_output=True, timeout=10, **_NOWIN)
+                else:
+                    subprocess.run(["pkill", "-f", "rclone.*(authorize|config create)"], capture_output=True, timeout=10)
             except Exception:
                 pass
-            # Περιμένουμε: τέλος του rclone Ή να γραφτεί το token (μετά το «All done» του browser δεν μένουμε «κρεμασμένοι»)
-            t0, txt, seen = time.time(), "", 0.0
-            while time.time() - t0 < 600:
-                if os.path.isfile(tmp):
-                    try:
-                        with open(tmp, "r", encoding="utf-8") as f:
-                            txt = f.read()
-                    except OSError:
-                        txt = ""
-                ready = "token" in txt and (kind != "onedrive" or "drive_id" in txt)
-                if ready and not seen:
-                    seen = time.time()
-                    self._step = "✔ Login OK · ⏳ 3/3 · Έλεγχος με τον server…"
-                if pr.poll() is not None or (seen and time.time() - seen > 3):
-                    break
-                time.sleep(0.4)
-            if pr.poll() is None:
+            # 🔑 Μόνο το login (rclone authorize): ανοίγει τον browser, τυπώνει το token και ΤΕΛΕΙΩΝΕΙ – χωρίς ερωτήσεις
+            self._step = "⏳ 2/3 · Κάνε login στον browser και πάτα «Accept / Αποδοχή»…"
+            pr = subprocess.Popen([b, "authorize", kind], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, **_NOWIN)
+            self._proc = pr
+            try:
+                raw, _ = pr.communicate(timeout=600)
+            except subprocess.TimeoutExpired:
                 pr.kill()
-            if os.path.isfile(tmp):
-                with open(tmp, "r", encoding="utf-8") as f:
-                    txt = f.read()
-                os.remove(tmp)
-            if "token" not in txt:
-                err = (out[0] if out else b"").decode("utf-8", "replace")
-                raise RuntimeError(cloud_err_text(err) if "error" in err.lower() or "fail" in err.lower()
-                                   else "✖ Δεν ολοκληρώθηκε το login στον browser (έκλεισε ή άργησε;) – πάτα ξανά «Σύνδεση»")
-            if kind == "onedrive" and "drive_id" not in txt:
-                raise RuntimeError("✖ Το login έγινε αλλά δεν βρέθηκε ο χώρος OneDrive του λογαριασμού – δοκίμασε ξανά")
-            self._step = "✔ Login OK · ⏳ 3/3 · Ο server ελέγχει τη σύνδεση και γράφει δοκιμαστικό αρχείο (έως 2΄)…"
+                raise RuntimeError("⏱ Δεν ολοκληρώθηκε το login μέσα σε 10΄ – πάτα ξανά «Σύνδεση»")
+            out = (raw or b"").decode("utf-8", "replace")
             import re
-            dtype = (re.search(r"^drive_type\s*=\s*(\S+)", txt, re.M) or [None, ""])[1]
+            m = re.search(r"--->\s*(\{.*?\})\s*<---", out, re.S) or re.search(r"(\{\s*\"access_token\".*?\})\s*$", out, re.S | re.M)
+            if not m:
+                raise RuntimeError(cloud_err_text(out) if ("error" in out.lower() or "fail" in out.lower())
+                                   else "✖ Δεν ολοκληρώθηκε το login στον browser (έκλεισε ή άργησε;) – πάτα ξανά «Σύνδεση»")
+            token = " ".join(m.group(1).split())
+            tok = json.loads(token)
+            self._step = "✔ Login OK · ⏳ Βρίσκω τον χώρο του λογαριασμού…"
+            if kind == "onedrive":
+                try:
+                    rq = urllib.request.Request("https://graph.microsoft.com/v1.0/me/drive",
+                                                headers={"Authorization": "Bearer " + tok["access_token"]})
+                    with urllib.request.urlopen(rq, timeout=30) as r_:
+                        dj = json.loads(r_.read().decode("utf-8"))
+                except Exception as ex:
+                    raise RuntimeError("✖ Το login έγινε αλλά ο λογαριασμός δεν έχει χώρο OneDrive (ή δεν απάντησε το Microsoft): "
+                                       + str(ex)[:120])
+                dtype = dj.get("driveType", "personal")
+                txt = (f"[sl]\ntype = onedrive\ntoken = {token}\ndrive_id = {dj['id']}\ndrive_type = {dtype}\n")
+                who = ((dj.get("owner") or {}).get("user") or {}).get("displayName", "")
+            else:
+                dtype, who = "", ""
+                txt = f"[sl]\ntype = drive\nscope = drive\ntoken = {token}\n"
+            self._step = "✔ Login OK · ⏳ 3/3 · Ο server ελέγχει τη σύνδεση και γράφει δοκιμαστικό αρχείο (έως 2΄)…"
             acc = {"personal": "OneDrive προσωπικό", "business": "OneDrive εταιρικό", "documentLibrary": "SharePoint"}.get(dtype, "")
+            if who:
+                acc = f"{acc} · {who}" if acc else who
             r = self._do("setup", {"kind": kind, "conf_text": txt, "root": root, "account": acc})
             return dict(r or {}, _acc=acc)
 
@@ -18556,6 +18554,12 @@ class CloudDialog(QDialog):
 
     def done(self, r):
         self.timer.stop()
+        pr = getattr(self, "_proc", None)
+        if pr is not None and pr.poll() is None:            # κλείσιμο παραθύρου → τέλος και το login που περίμενε
+            try:
+                pr.kill()
+            except Exception:
+                pass
         super().done(r)
 
 
