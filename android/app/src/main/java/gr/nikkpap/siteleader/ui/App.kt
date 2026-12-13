@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -55,6 +56,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarDuration
@@ -114,6 +124,8 @@ sealed class Scr {
     data object Settings : Scr()
     data object HsS : Scr()
     data object PlanS : Scr()
+    data object TasksS : Scr()
+    data object DiaryS : Scr()
     data class HsItemS(val id: String) : Scr()
 }
 
@@ -302,9 +314,13 @@ fun Main(vm: MainViewModel) {
     var stopDlg by remember { mutableStateOf(false) }
     var checkFor by remember { mutableStateOf<Pair<TaskV, (List<Boolean>) -> Unit>?>(null) }
     val top = stack.last()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val navScope = rememberCoroutineScope()
     fun go(s: Scr) { stack.add(s) }
+    /** Κύριες ενότητες (κάτω μπάρα / πλαϊνό μενού): ξεκινούν «καθαρά», χωρίς ιστορικό πίσω */
+    fun root(s: Scr) { stack.clear(); stack.add(s); navScope.launch { drawer.close() } }
     fun back() { if (stack.size > 1) stack.removeAt(stack.size - 1) }
-    BackHandler(enabled = stack.size > 1) { back() }
+    BackHandler(enabled = stack.size > 1 || drawer.isOpen) { if (drawer.isOpen) navScope.launch { drawer.close() } else back() }
 
     LaunchedEffect(vm.message) {
         val m = vm.message ?: return@LaunchedEffect
@@ -335,6 +351,60 @@ fun Main(vm: MainViewModel) {
         plan = { go(Scr.PlanS) },
     )
 
+    val p0 = vm.project
+    // ☰ ενότητες: (οθόνη, εικονίδιο, όνομα, εμφανίζεται;)
+    val sections = listOf(
+        Triple(Scr.Home as Scr, "🏠", "Σήμερα") to true,
+        Triple(Scr.TasksS as Scr, "🧱", "Εργασίες") to true,
+        Triple(Scr.DiaryS as Scr, "📓", "Ημερολόγιο") to true,
+        Triple(Scr.PlanS as Scr, "🗺", "Κάτοψη") to (p0?.plan != null),
+        Triple(Scr.HsS as Scr, "🦺", "H&S") to (p0?.hs?.isNotEmpty() == true || vm.can("hs")),
+    ).filter { it.second }.map { it.first }
+    val bottom = listOf(Scr.Home, Scr.TasksS, Scr.DiaryS) +
+        (if (p0?.hs?.isNotEmpty() == true || vm.can("hs")) listOf(Scr.HsS) else if (p0?.plan != null) listOf(Scr.PlanS) else emptyList()) +
+        listOf(Scr.Settings)
+    val rootOf = stack.first()
+    val navCol = NavigationDrawerItemDefaults.colors(
+        selectedContainerColor = Blue, selectedTextColor = Color.White, selectedIconColor = Color.White)
+
+    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+        ModalDrawerSheet(Modifier.width(300.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
+                    Text("🏗", fontSize = 30.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("SiteLeader", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                        Text(p0?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                sections.forEach { (s, ic, nm) ->
+                    NavigationDrawerItem(label = { Text(nm, fontSize = 17.sp) }, icon = { Text(ic, fontSize = 20.sp) },
+                        selected = rootOf == s, onClick = { root(s) }, colors = navCol,
+                        modifier = Modifier.padding(vertical = 2.dp))
+                }
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                val projs = vm.view?.projects ?: emptyList()
+                if (projs.size > 1) {
+                    Text("Έργα", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, bottom = 4.dp))
+                    projs.forEach { (id, name) ->
+                        NavigationDrawerItem(label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            icon = { Text("🏗", fontSize = 18.sp) }, selected = id == p0?.id, colors = navCol,
+                            onClick = { vm.selectProject(id); root(Scr.Home) })
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                }
+                NavigationDrawerItem(label = { Text("Ρυθμίσεις", fontSize = 17.sp) }, icon = { Text("⚙", fontSize = 20.sp) },
+                    selected = rootOf == Scr.Settings, onClick = { root(Scr.Settings) }, colors = navCol)
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Text("SiteLeader v${BuildConfig.VERSION_NAME}\nNikolaos K. Paridis (aka nikkpap)\nALU DEV TEAM",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+            }
+        }
+    }) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -342,22 +412,40 @@ fun Main(vm: MainViewModel) {
                 navigationIcon = {
                     if (stack.size > 1) IconButton(onClick = { back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Πίσω")
+                    } else IconButton(onClick = { navScope.launch { drawer.open() } }) {
+                        Icon(Icons.Default.Menu, "Μενού")
                     }
                 },
                 actions = {
                     SyncChip(vm)
                     IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Ανανέωση") }
-                    if (top !is Scr.Settings) IconButton(onClick = { go(Scr.Settings) }) { Icon(Icons.Default.Settings, "Ρυθμίσεις") }
+
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
         },
         snackbarHost = { SnackbarHost(snack) },
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+                bottom.forEach { s ->
+                    val (ic, nm) = when (s) {
+                        Scr.Home -> "🏠" to "Σήμερα"; Scr.TasksS -> "🧱" to "Εργασίες"; Scr.DiaryS -> "📓" to "Ημερολόγιο"
+                        Scr.HsS -> "🦺" to "H&S"; Scr.PlanS -> "🗺" to "Κάτοψη"; else -> "⚙" to "Ρυθμίσεις"
+                    }
+                    NavigationBarItem(selected = rootOf == s, onClick = { root(s) },
+                        icon = { Text(ic, fontSize = 22.sp) },
+                        label = { Text(nm, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        colors = NavigationBarItemDefaults.colors(selectedTextColor = Blue, indicatorColor = Blue.copy(alpha = 0.18f)))
+                }
+            }
+        },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             val p = vm.project
             when (top) {
                 Scr.Home -> HomeScreen(vm, p, actions)
+                Scr.TasksS -> if (p != null) TasksScreen(vm, p, actions) else Empty("Χωρίς έργο")
+                Scr.DiaryS -> if (p != null) DiaryScreen(vm, p, actions) else Empty("Χωρίς έργο")
                 is Scr.UnitS -> p?.units?.firstOrNull { it.id == top.id }?.let { UnitScreen(it, actions) } ?: Empty("Η θέση δεν βρέθηκε")
                 is Scr.TaskS -> p?.task(top.id)?.let { (u, t) -> TaskScreen(vm, u, t, actions) } ?: Empty("Η εργασία δεν βρέθηκε")
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
@@ -368,6 +456,7 @@ fun Main(vm: MainViewModel) {
                 is Scr.HsItemS -> p?.hs?.firstOrNull { it.id == top.id }?.let { HsItemScreen(vm, p, it) } ?: Empty("Δεν βρέθηκε")
             }
         }
+    }
     }
 
     if (stopDlg) StopDialog(onPick = { vm.stop(it); stopDlg = false }, onDismiss = { stopDlg = false })
@@ -392,6 +481,8 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         is Scr.LogS -> "📓 Τι έγινε σήμερα"
         is Scr.Pick -> if (top.start) "▶ Τι ξεκινάει;" else "✔ Τι τελείωσε;"
         Scr.Settings -> "⚙ Ρυθμίσεις"
+        Scr.TasksS -> "🧱 Εργασίες"
+        Scr.DiaryS -> "📓 Ημερολόγιο"
         Scr.HsS -> "🦺 H&S"
         Scr.PlanS -> "🗺 Κάτοψη προόδου"
         is Scr.HsItemS -> "🦺 " + (vm.project?.hs?.firstOrNull { it.id == top.id }?.name ?: "")
@@ -648,6 +739,60 @@ fun BigButton(text: String, color: Color, modifier: Modifier = Modifier, enabled
 }
 
 // ════════════════════════════ ΘΕΜΕΛΙΟ ════════════════════════════
+// ════════════════════════════ 🧱 ΕΡΓΑΣΙΕΣ (όλες, ανά θέση) ════════════════════════════
+@Composable
+fun TasksScreen(vm: MainViewModel, p: ProjectV, a: Actions) {
+    var filter by remember { mutableStateOf("all") }
+    val flt = listOf("all" to "Όλες", "progress" to "▶ Σε εξέλιξη", "todo" to "⏳ Αναμονή", "done" to "✔ Τέλος", "late" to "🔴 Εκπρόθεσμες")
+    fun ok(t: TaskV) = when (filter) { "all" -> true; "late" -> t.late; else -> t.status == filter }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(flt) { (k, l) -> FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(l) }) }
+            }
+        }
+        if (p.units.isEmpty()) item { GuideCard("👋 Το έργο δεν έχει ακόμα θέσεις/εργασίες. Στον υπολογιστή: «🧙 Νέο έργο».") }
+        p.units.forEach { u ->
+            val ts = u.tasks.filter { ok(it) }
+            if (ts.isEmpty() && filter != "all") return@forEach
+            item(key = "u_" + u.id) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
+                    .clickable { a.openUnit(u) }.padding(top = 10.dp, bottom = 2.dp)) {
+                    Text("📍 ${u.name}", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${u.pct.toInt()}%  ›", fontWeight = FontWeight.Bold, color = Blue)
+                }
+                LinearProgressIndicator(progress = { (u.pct / 100).toFloat() }, Modifier.fillMaxWidth())
+            }
+            items(ts, key = { it.id }) { t -> TaskRow(t, t.id == u.current, a) }
+        }
+        item { Spacer(Modifier.height(30.dp)) }
+    }
+}
+
+// ════════════════════════════ 📓 ΗΜΕΡΟΛΟΓΙΟ ════════════════════════════
+@Composable
+fun DiaryScreen(vm: MainViewModel, p: ProjectV, a: Actions) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("📅 " + java.text.SimpleDateFormat("EEEE dd/MM/yyyy", java.util.Locale("el")).format(java.util.Date()) +
+            (p.weatherToday?.let { " · $it" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        if (p.stopToday) GuideCard("⛔ Σήμερα είναι καταχωρισμένη ημέρα διακοπής.", Color(0xFFFDECEA))
+        if (vm.can("diary")) {
+            BigButton("📓 Γράψε τι έγινε σήμερα", Navy, Modifier.fillMaxWidth()) { a.log(null) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BigButton("▶ Ξεκινάει κάτι", Blue, Modifier.weight(1f)) { a.pick(true) }
+                BigButton("✔ Τελείωσε κάτι", Green, Modifier.weight(1f)) { a.pick(false) }
+            }
+            BigButton("⛔ Δεν δουλέψαμε σήμερα", Red, Modifier.fillMaxWidth()) { a.stop() }
+        } else GuideCard("👁 Ο ρόλος σου βλέπει το ημερολόγιο αλλά δεν γράφει σε αυτό.")
+        val pl = vm.pendingLogs()
+        if (pl.isNotEmpty()) GuideCard("⏳ Περιμένουν να σταλούν:" + pl.take(8).joinToString("") { "\n   📓 $it" }, Color(0xFFE8EAF6))
+        TodayCard(p)
+        Spacer(Modifier.height(30.dp))
+    }
+}
+
 @Composable
 fun UnitScreen(u: UnitV, a: Actions) {
     Column(Modifier.fillMaxSize()) {
