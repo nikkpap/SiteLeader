@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.0"
+APP_VERSION = "1.47.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -24522,6 +24522,23 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=k: self._set_lang(k))
             grp3.addAction(a)
             mlg.addAction(a)
+        msp = m.addMenu("🎞 Οθόνη εκκίνησης (διάρκεια)")
+        grp4 = QActionGroup(self)
+        cur_s = int(float(cfg.get("splash_secs", SPLASH_DEFAULT)))
+        opts_ = [3, 5, 8, 10, 15, 20, 30, 45, 60]
+        for sec_ in opts_:
+            a = QAction(f"{sec_} δευτ." + ("  (προεπιλογή)" if sec_ == SPLASH_DEFAULT else ""), self, checkable=True)
+            a.setChecked(sec_ == cur_s)
+            a.triggered.connect(lambda _=False, v=sec_: self._set_splash(v))
+            grp4.addAction(a)
+            msp.addAction(a)
+        msp.addSeparator()
+        a = QAction(f"✏ Άλλο…  (τώρα: {cur_s} δευτ.)" if cur_s not in opts_ else "✏ Άλλο…", self, checkable=cur_s not in opts_)
+        if cur_s not in opts_:
+            a.setChecked(True)
+            grp4.addAction(a)
+        a.triggered.connect(lambda _=False: self._set_splash(None))
+        msp.addAction(a)
         m.addSeparator()
         _ui0 = getattr(QApplication.instance(), "_uistate", None)
         chk(m, "🔔 Ειδοποιήσεις (συγχρονισμός, εγγραφές κινητών…)", bool(cfg.get("notify", True)),
@@ -24583,6 +24600,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, "parts"):
             ui.put("parts_on", self.parts.isVisible())
         ui.flush()
+
+    def _set_splash(self, v):
+        """🎞 Διάρκεια οθόνης εκκίνησης (μεταβλητή, 1–60 δευτ.)."""
+        if v is None:
+            cur = int(float(self.cfg.get("splash_secs", SPLASH_DEFAULT)))
+            v, ok = QInputDialog.getInt(self, "🎞 Οθόνη εκκίνησης", "Πόσα δευτερόλεπτα να φαίνεται;\n(κλικ πάνω της = παράλειψη)",
+                                        cur, 1, SPLASH_MAX, 1)
+            if not ok:
+                return
+        self.cfg["splash_secs"] = int(v)
+        cfg = load_config(); cfg["splash_secs"] = int(v); save_config(cfg)
+        self.statusBar().showMessage(f"🎞 Οθόνη εκκίνησης: {int(v)} δευτ. (από την επόμενη εκκίνηση)", 6000)
 
     def _view_set(self, key, on, fn):
         fn(on)
@@ -26176,6 +26205,10 @@ def logo_pixmap(size=128):
     return pm
 
 
+SPLASH_DEFAULT = 20          # δευτ. οθόνης εκκίνησης (προεπιλογή) – μεταβλητό: Προβολή → 🎞 Οθόνη εκκίνησης
+SPLASH_MAX = 60
+
+
 class Splash(QWidget):
     """🎨 Οθόνη εκκίνησης με λογότυπο και μπάρα προόδου (κάθε άνοιγμα, μέχρι να ετοιμαστεί το παράθυρο)."""
 
@@ -26195,7 +26228,7 @@ class Splash(QWidget):
         self._t0 = time.time()
         self._skip = False
         try:
-            self.MIN_SECONDS = max(2.0, min(20.0, float(load_config().get("splash_secs", self.MIN_SECONDS))))
+            self.MIN_SECONDS = max(1.0, min(SPLASH_MAX, float(load_config().get("splash_secs", self.MIN_SECONDS))))
         except Exception:
             pass
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -26217,7 +26250,7 @@ class Splash(QWidget):
         self._shine = (self._shine + 8) % 700
         self.update()
 
-    MIN_SECONDS = 8.0                   # η οθόνη εκκίνησης φαίνεται τουλάχιστον τόσο (βιτρίνα: δείχνει τι κάνει η εφαρμογή)
+    MIN_SECONDS = float(SPLASH_DEFAULT)  # η οθόνη εκκίνησης φαίνεται τουλάχιστον τόσο (βιτρίνα) · αλλάζει: Προβολή → 🎞
     FEATURES = ["📊 Πρόοδος & καμπύλη S – πρόγραμμα vs πραγματικό, με μια ματιά",
                 "📓 Ημερολόγιο έργου με υπογραφές – PDF με ένα κλικ",
                 "📅 Gantt & χρονοδιάγραμμα MS Project – εισαγωγή σε δευτερόλεπτα",
