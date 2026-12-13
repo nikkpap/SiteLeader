@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.43.0"
+APP_VERSION = "1.43.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -16959,7 +16959,7 @@ class TailscaleDialog(QDialog):
             self._auto_done()
             return
         if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
-            self._log("ℹ Δεν έχει ρυθμιστεί server (Αρχείο ή 🖥 Server → ⚙ Παράμετροι) – μόνο το PC συνδέθηκε.")
+            self._log("ℹ Δεν έχει ρυθμιστεί server (⚙ Ρυθμίσεις → ⚙ Παράμετροι) – μόνο το PC συνδέθηκε.")
             self._auto_done()
             return
         alts = [u for u in self.cfg.get("server_alt", []) if is_ts_url(u)]
@@ -17058,7 +17058,7 @@ class TailscaleDialog(QDialog):
         if host_mode:
             return self.join_pc(auto=auto)
         if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
-            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (Αρχείο ή 🖥 Server → ⚙ Παράμετροι).")
+            QMessageBox.information(self, "Server", "Δεν έχει ρυθμιστεί server (⚙ Ρυθμίσεις → ⚙ Παράμετροι).")
             return self._auto_done() if auto else None
         base = getattr(self.win, "_active_url", None) or norm_url(self.cfg["server_url"])
         pin = self.cfg.get("server_pin", "") if self.win.me_user().get("role") == "admin" else ""
@@ -17266,7 +17266,7 @@ class LoginDialog(QDialog):
         self.msg = QLabel(); self.msg.setStyleSheet("color:#c0392b"); self.msg.setWordWrap(True)
         self.msg.hide()
         lay.addWidget(self.msg)
-        lay.addWidget(WrapLabel("<small>Ξέχασες το PIN; Ο Admin / Site Manager το βλέπει στο «🖥 Server → 👥 Χρήστες & ρόλοι».</small>"))
+        lay.addWidget(WrapLabel("<small>Ξέχασες το PIN; Ο Admin / Site Manager το βλέπει στο «⚙ Ρυθμίσεις → 👥 Χρήστες & ρόλοι».</small>"))
         bb = QDialogButtonBox()
         b_ok = bb.addButton("✔ Είσοδος", QDialogButtonBox.ButtonRole.AcceptRole)
         b_ok.clicked.connect(self.try_login)
@@ -20110,7 +20110,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "m_server"):
             vis = any(self.can(c) for c in ("server", "users"))
             self.m_server.menuAction().setVisible(True)
-            self.a_srv_hdr.setText("🖥 Server && διαχείριση" if vis else "🖥 Server (μόνο για διαχειριστές)")
+            self.a_srv_hdr.setText("⚙ Ρυθμίσεις && διαχείριση" if vis else "⚙ Ρυθμίσεις (λίγες – ανάλογα με τον ρόλο)")
         if hasattr(self, "_tab_ids") and "library" in self._tab_ids:
             lib = self._tab_ids["library"]
             if not self.can("plan"):
@@ -20191,8 +20191,8 @@ class MainWindow(QMainWindow):
         self.m_hist = me.addMenu("🕘 Ιστορικό αλλαγών (επιστροφή σε προηγούμενο σημείο)")
         self.m_hist.aboutToShow.connect(self._fill_history)
         # ── 🖥 Server & διαχείριση (ό,τι αφορά server, χρήστες, κινητά – ο καθένας βλέπει ό,τι επιτρέπει ο ρόλος του)
-        ms = self.m_server = mb.addMenu("🖥 Server")
-        self.a_srv_hdr = ms.addAction("🖥 Server && διαχείριση"); self.a_srv_hdr.setEnabled(False)
+        ms = self.m_server = mb.addMenu("⚙ Ρυθμίσεις")
+        self.a_srv_hdr = ms.addAction("⚙ Ρυθμίσεις && διαχείριση"); self.a_srv_hdr.setEnabled(False)
         ms.addSeparator()
         self._act(ms, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control, cap="server")
         self._act(ms, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec(), cap="server")
@@ -24382,7 +24382,7 @@ class MainWindow(QMainWindow):
 
     def switch_user(self):
         if not users_active(self.store.data):
-            QMessageBox.information(self, "Χρήστες", "Δεν υπάρχουν ακόμα χρήστες.\n\n🖥 Server → 👥 Χρήστες & ρόλοι για να φτιάξεις.")
+            QMessageBox.information(self, "Χρήστες", "Δεν υπάρχουν ακόμα χρήστες.\n\n⚙ Ρυθμίσεις → 👥 Χρήστες & ρόλοι για να φτιάξεις.")
             return
         if self.do_login(False) and self.cfg.get("sync_mode") == "client":
             self.role_me = None
@@ -24413,7 +24413,7 @@ class MainWindow(QMainWindow):
         u = self.me_user()
         if u.get("owner") and self.cfg.get("sync_mode") != "client":
             self.btn_role.setText("👑 Admin (αυτό το PC)")
-            self.btn_role.setToolTip("Δεν υπάρχουν χρήστες – 🖥 Server → 👥 Χρήστες & ρόλοι")
+            self.btn_role.setToolTip("Δεν υπάρχουν χρήστες – ⚙ Ρυθμίσεις → 👥 Χρήστες & ρόλοι")
         elif u.get("owner"):
             self.btn_role.setText("👥 Χρήστες")
             self.btn_role.setToolTip("Ο server δεν έχει ακόμα χρήστες – πάτα για να φτιάξεις (εσύ θα είσαι Admin)")
