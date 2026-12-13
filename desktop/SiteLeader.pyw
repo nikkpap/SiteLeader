@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.42.3"
+APP_VERSION = "1.43.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -3422,6 +3422,54 @@ def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader"):
     return fn, n
 
 
+def cloud_folders():
+    """☁ Φάκελοι συγχρονισμού cloud σε αυτό το PC → {"Google Drive": διαδρομή, "OneDrive": διαδρομή}.
+    Google Drive για υπολογιστές / OneDrive συγχρονίζουν μόνα τους ό,τι μπαίνει εκεί στο cloud."""
+    out = {}
+    home = os.path.expanduser("~")
+    # OneDrive (προσωπικό ή εταιρικό)
+    for env in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        v = os.environ.get(env)
+        if v and os.path.isdir(v):
+            out.setdefault("OneDrive", v)
+    if "OneDrive" not in out:
+        for d in sorted(os.listdir(home)) if os.path.isdir(home) else []:
+            if d.startswith("OneDrive") and os.path.isdir(os.path.join(home, d)):
+                out["OneDrive"] = os.path.join(home, d); break
+    # Google Drive για υπολογιστές: εικονικός δίσκος (G:\My Drive) ή φάκελος στο home
+    names = ("My Drive", "Ο Δικός μου Χώρος", "Το Drive μου", "Mi unidad", "Meine Ablage", "Mon Drive", "Il mio Drive")
+    cands = []
+    if os.name == "nt":
+        import string
+        cands += [f"{L}:\\" for L in string.ascii_uppercase if L not in "AB"]
+    cands += [home, os.path.join(home, "Google Drive"), os.path.join(home, "GoogleDrive"),
+              os.path.join(home, "Library", "CloudStorage")]
+    for c in cands:
+        try:
+            if not os.path.isdir(c):
+                continue
+            for n in names:
+                if os.path.isdir(os.path.join(c, n)):
+                    out["Google Drive"] = os.path.join(c, n); break
+            if "Google Drive" in out:
+                break
+            if os.path.basename(c.rstrip("\\/")) in ("Google Drive", "GoogleDrive") and os.listdir(c):
+                out["Google Drive"] = c; break
+            if c.endswith("CloudStorage"):
+                for d in os.listdir(c):
+                    if d.startswith("GoogleDrive"):
+                        for n in names:
+                            if os.path.isdir(os.path.join(c, d, n)):
+                                out["Google Drive"] = os.path.join(c, d, n)
+        except OSError:
+            continue
+    return out
+
+
+CLOUD_APPS = {"Google Drive": "https://www.google.com/drive/download/",
+              "OneDrive": "https://www.microsoft.com/microsoft-365/onedrive/download"}
+
+
 def restore_backup(store, src):
     """♻ Επαναφορά από zip (διαδρομή ή bytes). Πρώτα κρατά αντίγραφο ασφαλείας της τωρινής κατάστασης."""
     import zipfile
@@ -3442,7 +3490,7 @@ def restore_backup(store, src):
                     os.remove(os.path.join(store.pdir, f))
                 except Exception:
                     pass
-        zf.extractall(store.dir)
+        zf.extractall(store.dir, [n_ for n_ in names if not n_.startswith("_pc_settings/")])
         store._rows = {}
         store._main_json = None
         store.load()
@@ -11751,6 +11799,16 @@ class UiFix(QObject):
 _HFW = []
 
 
+def relabel(lb):
+    """Μετά από setText: ξανα-υπολογίζει το ύψος της ετικέτας με αναδίπλωση (χωρίς κενά / κομμένες γραμμές)."""
+    try:
+        h = lb.heightForWidth(max(lb.width(), 50))
+        if h > 0:
+            lb.setFixedHeight(h)
+    except Exception:
+        pass
+
+
 class FlowLayout(QLayout):
     """Κουμπιά/«τσιπάκια» που αναδιπλώνονται σε σειρές ανάλογα με το πλάτος (responsive)."""
 
@@ -17701,21 +17759,38 @@ class BackupDialog(QDialog):
         super().__init__(win)
         self.win, self.cfg = win, win.cfg
         self.setWindowTitle("💾 Backup & επαναφορά")
-        self.resize(720, 520)
+        ag_ = (QApplication.primaryScreen() or self.screen()).availableGeometry()
+        self.resize(min(760, int(ag_.width() * 0.9)), min(470, int(ag_.height() * 0.85)))
         self.workers = []
         mode = self.cfg.get("sync_mode", "off")
         lay = QVBoxLayout(self)
         src = "του <b>server</b> (πλακέτα / PC-server)" if mode == "client" else "αυτού του PC"
         lay.addWidget(WrapLabel(
-            f"<h2>💾 Backup & επαναφορά</h2>Πλήρες αντίγραφο {src}: όλα τα έργα, ημερολόγιο, H&S, φωτογραφίες και αρχεία, "
+            f"<b style='font-size:15px'>💾 Backup & επαναφορά</b><br>Πλήρες αντίγραφο {src}: όλα τα έργα, ημερολόγιο, H&S, φωτογραφίες και αρχεία, "
             "σε ένα zip. Ο server κρατά ήδη <b>κάθε βράδυ</b> αντίγραφα στον εαυτό του – εδώ βάζεις <b>δεύτερο αντίγραφο έξω από "
-            "τον server</b> (π.χ. στον NAS ή σε άλλο δίσκο), ώστε να μη χαθεί τίποτα αν χαλάσει η κάρτα SD."))
+            "τον server</b> (π.χ. ☁ Google Drive / OneDrive, NAS ή άλλο δίσκο), ώστε να μη χαθεί τίποτα αν χαλάσει η κάρτα SD."))
         g = QGroupBox("Αυτόματο backup"); f = QFormLayout(g)
         self.ed_dir = QLineEdit(self.cfg.get("backup_dir", ""))
         self.ed_dir.setPlaceholderText(r"π.χ. Z:\SiteLeader_backups  ή  \\NAS\backups\SiteLeader")
         b = QPushButton("📁"); b.setFixedWidth(40); b.clicked.connect(self._pick)
         h = QHBoxLayout(); h.addWidget(self.ed_dir, 1); h.addWidget(b)
         f.addRow("Φάκελος:", h)
+        # ☁ cloud: Google Drive / OneDrive (μέσω της εφαρμογής συγχρονισμού τους στο PC)
+        self.clouds = cloud_folders()
+        hc = QHBoxLayout()
+        for nm, ic in (("Google Drive", "🟢"), ("OneDrive", "🔵")):
+            ok_ = nm in self.clouds
+            bc = QPushButton(f"☁ {nm}" + ("" if ok_ else " (εγκατάσταση…)"))
+            bc.setToolTip(f"Backup στο {nm}: {self.clouds[nm]}\\SiteLeader Backup" if ok_ else
+                          f"Δεν βρέθηκε το {nm} σε αυτό το PC.\nΚλικ → λήψη της εφαρμογής {nm} (μία φορά, σύνδεση με τον λογαριασμό σου).")
+            bc.clicked.connect(lambda _=False, nm=nm: self._cloud(nm))
+            hc.addWidget(bc)
+        hc.addStretch(1)
+        f.addRow("Cloud:", hc)
+        self.lbl_cloud = WrapLabel("<small>☁ Το backup μπαίνει στον φάκελο του Google Drive / OneDrive σε αυτό το PC και "
+                                   "ανεβαίνει μόνο του στο cloud. Περιέχει <b>όλα</b>: βάση, έργα, H&S, φωτογραφίες, αρχεία "
+                                   "και τις ρυθμίσεις αυτού του PC (χωρίς PIN/κωδικούς).</small>")
+        f.addRow("", self.lbl_cloud)
         self.ck_auto = QCheckBox("Κάθε μέρα αυτόματα (όσο είναι ανοιχτό το SiteLeader σε αυτό το PC)")
         self.ck_auto.setChecked(bool(self.cfg.get("backup_auto", True)))
         f.addRow("", self.ck_auto)
@@ -17724,6 +17799,8 @@ class BackupDialog(QDialog):
         f.addRow("Κράτα τα τελευταία:", self.sp_keep)
         last = self.cfg.get("backup_last")
         f.addRow("Τελευταίο:", QLabel(last or "—"))
+        g.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         lay.addWidget(g)
         h = QHBoxLayout()
         b = QPushButton("💾 Backup τώρα"); b.clicked.connect(self.backup_now); h.addWidget(b)
@@ -17738,6 +17815,23 @@ class BackupDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Close)
         bb.accepted.connect(self.save); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def _cloud(self, nm):
+        if nm not in self.clouds:
+            if ask(self, f"☁ {nm}", f"Δεν βρέθηκε το {nm} σε αυτό το PC.\n\nΝα ανοίξει η σελίδα λήψης;\n"
+                                    f"(Το εγκαθιστάς μία φορά, συνδέεσαι με τον λογαριασμό σου και ξαναπατάς εδώ.)"):
+                QDesktopServices.openUrl(QUrl(CLOUD_APPS[nm]))
+            return
+        d = os.path.join(self.clouds[nm], "SiteLeader Backup")
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError as ex:
+            QMessageBox.warning(self, nm, f"Ο φάκελος δεν δημιουργείται:\n{ex}")
+            return
+        self.ed_dir.setText(d)
+        self.ck_auto.setChecked(True)
+        self.lbl_cloud.setText(f"✔ <b>{nm}</b>: {_h(d)} – πάτα «💾 Backup τώρα» για το πρώτο αντίγραφο, μετά γίνεται κάθε μέρα μόνο του.")
+        relabel(self.lbl_cloud)
 
     def _pick(self):
         d = QFileDialog.getExistingDirectory(self, "Φάκελος backup (π.χ. στον NAS)", self.ed_dir.text() or os.path.expanduser("~"))
@@ -17766,6 +17860,7 @@ class BackupDialog(QDialog):
 
         def cb(r, e):
             self.lbl.setText(f"<span style='color:#c0392b'>✖ {_h(str(e))}</span>" if e else f"✔ {_h(r)}")
+            relabel(self.lbl)
         self.workers.append(run_bg(self, self.win.backup_job(), cb))
 
     def restore(self):
@@ -20105,7 +20200,7 @@ class MainWindow(QMainWindow):
         self._act(ms, "👥 Χρήστες && ρόλοι…", self.users_dialog, cap="users")
         self._act(ms, "📱 Κινητά && 📨 προσκλήσεις…", self.phone_dialog, cap="users")
         self._act(ms, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&&S)…", self.mail_dialog, cap="users")
-        self._act(ms, "💾 Backup σε PC / NAS · ♻ Επαναφορά…", self.backup_dialog, cap="users")
+        self._act(ms, "💾 Backup (PC · NAS · ☁ Google Drive / OneDrive) · ♻ Επαναφορά…", self.backup_dialog, cap="users")
         ms.addSeparator()
         self._act(ms, "⚙ Παράμετροι…", self.settings)
         self._act(ms, "👤 Ο ρόλος μου…", self.my_role)
@@ -24361,6 +24456,20 @@ class MainWindow(QMainWindow):
             else:
                 fn, _n = make_backup(self.store, dest_dir=d, keep=keep, prefix="SiteLeader")
                 size = os.path.getsize(fn)
+            # ⚙ + ρυθμίσεις αυτού του PC (χωρίς PIN / κωδικούς) – για πλήρη επαναφορά σε νέο PC
+            try:
+                import zipfile
+                pc = "".join(ch for ch in socket.gethostname() if ch.isalnum() or ch in "-_") or "PC"
+                cfgd = {k: v for k, v in _cfg_disk().items() if k not in ("server_pin", "login_pin", "admin_keys", "login_h")}
+                with zipfile.ZipFile(fn, "a", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr(f"_pc_settings/{pc}/config.json", json.dumps(cfgd, ensure_ascii=False, indent=1))
+                    for f_ in (UiState.FILE if hasattr(UiState, "FILE") else "ui_state.json",):
+                        pth = os.path.join(local_dir(), os.path.basename(f_))
+                        if os.path.isfile(pth):
+                            z.write(pth, f"_pc_settings/{pc}/{os.path.basename(f_)}")
+                size = os.path.getsize(fn)
+            except Exception:
+                pass
             stamp_ = dt.datetime.now().strftime("%d/%m/%Y %H:%M")
             return f"{os.path.basename(fn)} · {size / 1048576:.1f} MB · {stamp_}"
         return work
