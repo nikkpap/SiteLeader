@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.43.4"
+APP_VERSION = "1.44.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4656,6 +4656,8 @@ class SiteServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Headers", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Private-Network", "true")   # web εφαρμογή (github.io) → server στο δίκτυο
                 self.send_header("Cache-Control", "no-store")
                 for k, v in (extra or {}).items():
                     self.send_header(k, v)
@@ -15828,7 +15830,7 @@ class StructureDialog(QDialog):
         self.win._save()
         self.win._fill_units()
         self.win.refresh()
-        self.win.statusBar().showMessage(f"🏗 Δομή έργου ενημερώθηκε" + (f" · 🗑 {gone} εργασίες" if gone else ""), 6000)
+        self.win.statusBar().showMessage("🏗 Δομή έργου ενημερώθηκε" + (f" · 🗑 {gone} εργασίες" if gone else ""), 6000)
         self.accept()
 
 
@@ -16616,7 +16618,7 @@ def invite_link(url, pin, ts_urls=(), host="", name=""):
 
 
 def invite_text(link, apk, ts_share="", name=""):
-    t = [f"🏗 Πρόσκληση στο SiteLeader" + (f" – {name}" if name else ""), "",
+    t = ["🏗 Πρόσκληση στο SiteLeader" + (f" – {name}" if name else ""), "",
          "1️⃣ Κατέβασε την εφαρμογή Android:", apk, ""]
     if ts_share:
         t += ["2️⃣ Για σύνδεση από παντού (εκτός WiFi εργοταξίου): κατέβασε το Tailscale και άνοιξε αυτό το link:",
@@ -17245,7 +17247,7 @@ class LoginDialog(QDialog):
         self.setWindowTitle(f"🔑 {APP_NAME} – Είσοδος")
         self.setMinimumWidth(420)
         lay = QVBoxLayout(self)
-        lay.addWidget(WrapLabel(f"<h2>🔑 Ποιος είσαι;</h2>Διάλεξε το όνομά σου και γράψε το <b>PIN</b> σου. "
+        lay.addWidget(WrapLabel("<h2>🔑 Ποιος είσαι;</h2>Διάλεξε το όνομά σου και γράψε το <b>PIN</b> σου. "
                                 "Η εφαρμογή δείχνει μόνο ό,τι επιτρέπει ο ρόλος σου."))
         f = QFormLayout()
         self.cb = QComboBox()
@@ -22717,7 +22719,7 @@ class MainWindow(QMainWindow):
             added = len(pp["weather"]) - before
             self.statusBar().showMessage(f"🌦 Καιρός έργου: {len(pp['weather'])} ημέρες ({a:%d/%m/%Y} – {b:%d/%m/%Y})"
                                          + (f" · +{added} νέες" if added else ""), 8000)
-            if not auto and ask(self, "Καιρός", f"Ο καιρός ενημερώθηκε για όλη την περίοδο του έργου.\n\n"
+            if not auto and ask(self, "Καιρός", "Ο καιρός ενημερώθηκε για όλη την περίοδο του έργου.\n\n"
                                                 "Να προταθούν ημέρες διακοπής (βροχή / παγετός);"):
                 self.stop_suggest()
         self._bg_wx = run_bg(self, lambda: fetch_weather(lat, lon, a, b), done)

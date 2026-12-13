@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SiteLeader – Πρόοδος εργασιών εργοταξίου</title>
+<meta name="description" content="SiteLeader web: πρόοδος εργασιών, ημερολόγιο, Gantt, H&S, υπεργολάβοι – στο κινητό και στο PC.">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <button class="icon-btn only-mobile" id="btnMenu" aria-label="Μενού">☰</button>
+    <div class="brand"><img src="icons/icon-192.png" alt=""><span>SiteLeader</span></div>
+    <select id="projSel" class="proj-sel" aria-label="Έργο"></select>
+    <div class="top-right">
+      <span id="syncDot" class="sync-dot" title="Χωρίς server – τα δεδομένα μένουν σε αυτή τη συσκευή">●</span>
+      <span id="meBadge" class="me-badge"></span>
+    </div>
+  </header>
+  <nav class="side" id="side"></nav>
+  <main id="view" tabindex="-1"></main>
+  <nav class="bottom" id="bottom"></nav>
+</div>
+<div id="modal" class="modal" hidden><div class="sheet" role="dialog" aria-modal="true"><div id="modalBody"></div></div></div>
+<div id="toast" class="toast" hidden></div>
+<div id="print" class="print-area"></div>
+<noscript>Η εφαρμογή χρειάζεται JavaScript.</noscript>
+<script src="app.js"></script>
+</body>
+</html>

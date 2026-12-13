@@ -165,6 +165,12 @@ case "${1:-status}" in
            sed -i -E "s|^AUTHKEY=\"[^\"]*\"|AUTHKEY=\"$K\"|" "$UH/tailscale.sh"
            sudo chown "$(stat -c %U "$UH")": "$UH/tailscale.sh"; echo "✔ Tailscale ON with auth key (no browser needed)"
            sudo SITELEADER_TS_AUTHKEY="$K" bash "$UH/tailscale.sh" ;;
+      https) # 🔒 HTTPS μέσα στο Tailscale (για την web εφαρμογή στο github.io): https://<όνομα>.<tailnet>.ts.net
+           command -v tailscale >/dev/null || { echo "✖ Tailscale is not installed → siteleader tailscale on"; exit 1; }
+           sudo tailscale serve --bg --https=443 http://127.0.0.1:8766 || { echo "✖ Enable HTTPS certificates once: https://login.tailscale.com/admin/dns → HTTPS Certificates → Enable"; exit 1; }
+           H=$(tailscale status --peers=false --json 2>/dev/null | grep -m1 -oE '"DNSName": *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/; s/\.$//')
+           echo "✔ HTTPS ON → https://$H   (βάλ' το στην web εφαρμογή: https://nikkpap.github.io/SiteLeader → ⚙ Σύνδεση)" ;;
+      https-off) sudo tailscale serve --https=443 off 2>/dev/null; echo "✔ HTTPS OFF" ;;
       off) [ -f "$UH/tailscale.sh" ] && mv -f "$UH/tailscale.sh" "$UH/tailscale.sh.off"
            sudo tailscale down 2>/dev/null; sudo systemctl disable --now tailscaled 2>/dev/null
            echo "✔ Tailscale OFF — local only (file renamed to tailscale.sh.off)" ;;
@@ -197,6 +203,7 @@ siteleader reset-pin "NAME" 1234   new PIN for a user (e.g. forgotten Admin PIN)
 siteleader set-admin KEY       remote control password (SiteLeader PC → 🖥 Server, or http://IP:8766/admin · empty = off)
 siteleader admin-shell on|off  allow free commands (terminal) in the remote control
 siteleader tailscale [on|off]  Tailscale (login / ON / OFF)
+siteleader tailscale https     HTTPS address in Tailscale (for the web app nikkpap.github.io/SiteLeader)
 siteleader tailscale key KEY   Tailscale ON + login with an auth key (no browser · done by SiteLeader PC → 🌍 Tailscale)
 siteleader uninstall
 EOF
