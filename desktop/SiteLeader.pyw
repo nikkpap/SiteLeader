@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.45.1"
+APP_VERSION = "1.45.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4569,7 +4569,7 @@ class CloudSync:
     def status(self):
         c = self.cfg()
         return dict(self.st, on=self.enabled(), kind=c.get("kind", ""), kind_label=CLOUD_KINDS.get(c.get("kind"), c.get("kind", "")),
-                    root=self.root(), account=c.get("account", ""), files=len([k for k in self.idx if not k.startswith("_")]))
+                    root=self.root(), account=c.get("account", ""), since=c.get("since", ""), files=len([k for k in self.idx if not k.startswith("_")]))
 
     # ── νήμα
     def start(self):
@@ -4828,6 +4828,14 @@ class CloudSync:
             except OSError:
                 pass
             return {"ok": False, "msg": cloud_err_text(err or out)}
+        rc, out, err = rclone_run(b, tmp, ["touch", f"{CLOUD_REMOTE}:{root}/_SiteLeader_σύνδεση_OK.txt", "--contimeout", "20s"],
+                                  timeout=90)
+        if rc != 0:                                   # ✍ δοκιμαστική εγγραφή: επιβεβαιώνει ότι μπορεί να ανεβάζει
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return {"ok": False, "msg": "Ο φάκελος βρέθηκε αλλά δεν γράφεται: " + cloud_err_text(err or out)}
         os.replace(tmp, self.conf)
         self.set_cfg(on=True, kind=kind, root=root, account=account, since=today_iso())
         self.fails = 0
@@ -18321,6 +18329,8 @@ class CloudDialog(QDialog):
         self.b_conn.setMinimumHeight(40)
         self.b_conn.clicked.connect(self._connect)
         f.addRow("", self.b_conn)
+        self.lbl_res = WrapLabel(""); self.lbl_res.hide()
+        f.addRow("", self.lbl_res)
         lay.addWidget(g)
         g2 = QGroupBox("2 · Κατάσταση"); v2 = QVBoxLayout(g2)
         self.lbl = WrapLabel("⏳ Έλεγχος…")
@@ -18374,7 +18384,7 @@ class CloudDialog(QDialog):
                 return json.loads(http_call(url + "/api/cloud", pin=pin, timeout=8).decode("utf-8"))
             body = {} if payload is None else {"kind": payload["kind"], "conf": payload["conf_text"],
                                                  "root": payload["root"], "account": payload.get("account", "")}
-            return json.loads(http_call(url + f"/api/cloud/{action}", "POST", body, pin, timeout=120).decode("utf-8"))
+            return json.loads(http_call(url + f"/api/cloud/{action}", "POST", body, pin, timeout=400 if action == "setup" else 30).decode("utf-8"))
         except urllib.error.HTTPError as ex:
             try:
                 return json.loads(ex.read().decode("utf-8"))
@@ -18416,6 +18426,8 @@ class CloudDialog(QDialog):
         if r.get("root") and not getattr(self, "_root_set", False):
             self.ed_root.setText(r["root"]); self._root_set = True
         self.lbl.setText(
+            (f"<span style='color:#1e8449'>✅ <b>Συνδεδεμένο</b>{' · ' + html.escape(r['account']) if r.get('account') else ''}"
+             f"{' · από ' + html.escape(fmt_date(r['since'])) if r.get('since') else ''}</span><br>" if on else "") +
             f"{dot} <b>{'Ενεργό – ' + html.escape(r.get('kind_label') or '') if on else 'Ανενεργό (τα αρχεία μένουν στον server)'}</b>"
             + (f" · φάκελος «{html.escape(r.get('root', ''))}»" if on else "")
             + f"<br>{html.escape(r.get('msg') or '')}"
@@ -18449,8 +18461,12 @@ class CloudDialog(QDialog):
         if not ask(self, "☁ Σύνδεση", f"Θα ανοίξει ο browser για να μπεις στο {CLOUD_KINDS[kind]} και να επιτρέψεις "
                                      "στο SiteLeader (rclone) να ανεβάζει αρχεία.\n\nΜετά το «Accept / Αποδοχή» γύρνα εδώ."):
             return
-        self.b_conn.setEnabled(False); self.b_conn.setText("⏳ Περιμένω το login στον browser…")
+        self.b_conn.setEnabled(False)
         base = os.path.join(self.win.store.dir)
+        self._step = "⏳ 1/3 · Προετοιμασία (rclone)…"
+        stimer = QTimer(self)
+        stimer.timeout.connect(lambda: self.b_conn.setText(self._step))
+        stimer.start(250)
 
         def work():
             b = rclone_bin(base, install=True)
@@ -18464,25 +18480,77 @@ class CloudDialog(QDialog):
             args = [b, "--config", tmp, "config", "create", "sl", kind]
             if kind == "drive":
                 args += ["scope", "drive"]
-            p = subprocess.run(args, input=b"\n" * 30, capture_output=True, timeout=600, **_NOWIN)
-            txt = ""
+            self._step = "⏳ 2/3 · Κάνε login στον browser και πάτα «Accept / Αποδοχή»…"
+            pr = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_NOWIN)
+            out = []
+            threading.Thread(target=lambda: out.append(pr.stdout.read()), daemon=True).start()
+            try:
+                pr.stdin.write(b"\n" * 40); pr.stdin.flush(); pr.stdin.close()
+            except Exception:
+                pass
+            # Περιμένουμε: τέλος του rclone Ή να γραφτεί το token (μετά το «All done» του browser δεν μένουμε «κρεμασμένοι»)
+            t0, txt, seen = time.time(), "", 0.0
+            while time.time() - t0 < 600:
+                if os.path.isfile(tmp):
+                    try:
+                        with open(tmp, "r", encoding="utf-8") as f:
+                            txt = f.read()
+                    except OSError:
+                        txt = ""
+                ready = "token" in txt and (kind != "onedrive" or "drive_id" in txt)
+                if ready and not seen:
+                    seen = time.time()
+                    self._step = "✔ Login OK · ⏳ 3/3 · Έλεγχος με τον server…"
+                if pr.poll() is not None or (seen and time.time() - seen > 3):
+                    break
+                time.sleep(0.4)
+            if pr.poll() is None:
+                pr.kill()
             if os.path.isfile(tmp):
                 with open(tmp, "r", encoding="utf-8") as f:
                     txt = f.read()
                 os.remove(tmp)
             if "token" not in txt:
-                err = (p.stderr or p.stdout or b"").decode("utf-8", "replace")
-                raise RuntimeError(cloud_err_text(err) if err.strip() else "✖ Δεν ολοκληρώθηκε το login στον browser")
+                err = (out[0] if out else b"").decode("utf-8", "replace")
+                raise RuntimeError(cloud_err_text(err) if "error" in err.lower() or "fail" in err.lower()
+                                   else "✖ Δεν ολοκληρώθηκε το login στον browser (έκλεισε ή άργησε;) – πάτα ξανά «Σύνδεση»")
             if kind == "onedrive" and "drive_id" not in txt:
                 raise RuntimeError("✖ Το login έγινε αλλά δεν βρέθηκε ο χώρος OneDrive του λογαριασμού – δοκίμασε ξανά")
-            return self._do("setup", {"kind": kind, "conf_text": txt, "root": root})
+            self._step = "✔ Login OK · ⏳ 3/3 · Ο server ελέγχει τη σύνδεση και γράφει δοκιμαστικό αρχείο (έως 2΄)…"
+            import re
+            dtype = (re.search(r"^drive_type\s*=\s*(\S+)", txt, re.M) or [None, ""])[1]
+            acc = {"personal": "OneDrive προσωπικό", "business": "OneDrive εταιρικό", "documentLibrary": "SharePoint"}.get(dtype, "")
+            r = self._do("setup", {"kind": kind, "conf_text": txt, "root": root, "account": acc})
+            return dict(r or {}, _acc=acc)
 
         def cb(r, err):
+            stimer.stop()
             self.b_conn.setEnabled(True)
+            par = self if self.isVisible() else self.win
             if err or not (r or {}).get("ok"):
-                QMessageBox.warning(self, "☁ Cloud", str(err) if err else (r or {}).get("msg", "Σφάλμα"))
+                msg = str(err) if err else (r or {}).get("msg", "Σφάλμα")
+                self.lbl_res.setText(f"<span style='color:#c0392b'><b>✖ Η σύνδεση δεν ολοκληρώθηκε</b></span><br>{html.escape(msg)}")
+                self.lbl_res.show()
+                QMessageBox.warning(par, "☁ Cloud – δεν συνδέθηκε", msg)
             else:
-                QMessageBox.information(self, "☁ Cloud", r.get("msg", "✔"))
+                acc = r.get("_acc") or CLOUD_KINDS[kind]
+                ok_ = (f"✅ <b>Επιτυχής σύνδεση με {html.escape(CLOUD_KINDS[kind])}</b> ({html.escape(acc)})<br>"
+                       f"Φάκελος στο cloud: <b>{html.escape(root)}</b> · δοκιμαστικό αρχείο γράφτηκε ✔<br>"
+                       "Από τώρα ο server ανεβάζει μόνος του φωτογραφίες, H&S, reports και backups.")
+                self.lbl_res.setText(f"<span style='color:#1e8449'>{ok_}</span>")
+                self.lbl_res.show()
+                self.win.statusBar().showMessage(f"☁ Επιτυχής σύνδεση με {CLOUD_KINDS[kind]}", 15000)
+                try:
+                    self.win.tray_notify("☁ Cloud αρχείων", f"✅ Επιτυχής σύνδεση με {CLOUD_KINDS[kind]} – φάκελος «{root}»")
+                except Exception:
+                    pass
+                mb = QMessageBox(par)
+                mb.setIcon(QMessageBox.Icon.Information)
+                mb.setWindowTitle("☁ Επιτυχής σύνδεση")
+                mb.setTextFormat(Qt.TextFormat.RichText)
+                mb.setText(ok_ + "<br><br>Θα δεις στο cloud τον φάκελο <b>" + html.escape(root) +
+                           "</b> με το αρχείο <i>_SiteLeader_σύνδεση_OK.txt</i>.")
+                mb.exec()
             self.refresh()
         self._bg(work, cb)
 
