@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.1"
+APP_VERSION = "1.47.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -26262,6 +26262,11 @@ class Splash(QWidget):
 
     def finish(self, w, ms=600):
         """Γεμίζει ομαλά ως το 100% (τουλάχιστον MIN_SECONDS συνολικά) και ανοίγει το κεντρικό παράθυρο."""
+        self.play()
+        QTimer.singleShot(ms, lambda: (w.show(), w.raise_(), w.activateWindow(), self.close()))
+
+    def play(self):
+        """▶ Τρέχει την οθόνη εκκίνησης ως το τέλος (όλη τη διάρκεια ή μέχρι κλικ «παράλειψη»)."""
         msgs = [(0.86, "Φόρτωση Gantt και αναφορών…"), (0.93, "Έλεγχος συγχρονισμού…"), (0.98, "Σχεδόν έτοιμο…"),
                 (1.0, "✔ Έτοιμο – καλή δουλειά!")]
         left = max(1.0, self.MIN_SECONDS - (time.time() - self._t0))
@@ -26280,7 +26285,7 @@ class Splash(QWidget):
         self.v = self.target = 1.0
         self.text = msgs[-1][1]
         self.update()
-        QTimer.singleShot(ms, lambda: (w.show(), w.raise_(), w.activateWindow(), self.close()))
+        QApplication.processEvents()
 
     def paintEvent(self, e):
         from PyQt6.QtGui import QPainter, QLinearGradient, QPainterPath, QPen
@@ -27922,10 +27927,11 @@ def main():
         sp.step(0.8, "Προετοιμασία πινάκων, Gantt και αναφορών…")
     if users_active(w.store.data):
         # 🔑 οθόνη εκκίνησης → ΕΙΣΟΔΟΣ (χωρίς να ανοίξει η εφαρμογή) → ανοίγει με τα μενού του ρόλου σου
-        if sp:
-            sp.step(1.0, "Είσοδος χρήστη…")
-            QApplication.processEvents()
+        if sp:                          # 🎞 πρώτα τελειώνει η οθόνη εκκίνησης, ΜΕΤΑ η είσοδος
+            sp.play()
+            time.sleep(0.4)
             sp.close()
+            QApplication.processEvents()
         if not w.do_login(startup=True):
             w._sync_teardown()
             if not w.readonly:
