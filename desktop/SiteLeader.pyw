@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.44.1"
+APP_VERSION = "1.45.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -914,8 +914,33 @@ class Store:
         os.makedirs(d, exist_ok=True)
         return d
 
+    def local_path(self, rel):
+        """Διαδρομή ΜΟΝΟ αν το αρχείο υπάρχει ήδη εδώ (ή στην cache) – χωρίς κατέβασμα. Αλλιώς None."""
+        if not rel:
+            return None
+        if os.path.isabs(rel):
+            return rel if os.path.exists(rel) else None
+        for p in (os.path.join(self.dir, rel), os.path.join(self.dir, "cache", *rel.replace("\\", "/").split("/"))):
+            if os.path.exists(p):
+                return p
+        return None
+
     def photo_path(self, rel):
-        return os.path.join(self.dir, rel) if rel and not os.path.isabs(rel) else rel
+        p = os.path.join(self.dir, rel) if rel and not os.path.isabs(rel) else rel
+        if rel and not os.path.isabs(rel) and not os.path.exists(p):
+            # ☁ το αρχείο είναι πλέον στο cloud: cache → κατέβασμα από server/cloud (fetch_cb)
+            c = os.path.join(self.dir, "cache", *rel.replace("\\", "/").split("/"))
+            if os.path.exists(c):
+                return c
+            fb = getattr(self, "fetch_cb", None)
+            if fb:
+                try:
+                    r = fb(rel)
+                    if r and os.path.exists(r):
+                        return r
+                except Exception:
+                    pass
+        return p
 
     @property
     def library(self):
@@ -3392,7 +3417,7 @@ def _gateway():
     return None
 
 
-_BK_SKIP_DIRS = ("backups", "__pycache__", "reports")
+_BK_SKIP_DIRS = ("backups", "__pycache__", "reports", "cache", "webapp", "bin")
 
 
 def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader"):
@@ -3409,7 +3434,7 @@ def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader"):
             ds[:] = [d for d in ds if d not in _BK_SKIP_DIRS and not d.startswith(".")]
             for f in fs:
                 full = os.path.join(root, f)
-                if f.endswith((".log", ".tmp", ".part")) or os.path.abspath(bdir) in os.path.abspath(full):
+                if f.endswith((".log", ".tmp", ".part", ".new")) or f == "rclone.conf" or os.path.abspath(bdir) in os.path.abspath(full):
                     continue
                 z.write(full, os.path.relpath(full, store.dir).replace("\\", "/")); n += 1
     os.replace(tmp, fn)
@@ -4390,6 +4415,432 @@ class MailScheduler:
         self.stop_ev.set()
 
 
+# ════════════════════════════════════════════════════════════════════
+#  ☁ CLOUD ΑΡΧΕΙΩΝ – OneDrive / Google Drive μέσω rclone
+#  Ο server (Pi / PC) είναι μόνο ο μεσάζων: ό,τι αρχείο έρθει (φωτογραφίες, H&S, reports, backups)
+#  ανεβαίνει στο cloud και σβήνεται τοπικά ΜΟΝΟ αφού ανέβει και ελεγχθεί (rclone moveto = έλεγχος hash).
+#  Χωρίς internet / server: τίποτα δεν σβήνεται, όλα μένουν στην ουρά και ξαναδοκιμάζει μόνο του.
+# ════════════════════════════════════════════════════════════════════
+RCLONE_VER = "v1.68.2"
+CLOUD_KINDS = {"onedrive": "OneDrive", "drive": "Google Drive"}
+CLOUD_REMOTE = "sl"
+_NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
+def rclone_arch():
+    import platform
+    m = platform.machine().lower()
+    osn = "windows" if os.name == "nt" else ("osx" if sys.platform == "darwin" else "linux")
+    if m in ("x86_64", "amd64"):
+        a = "amd64"
+    elif m in ("aarch64", "arm64"):
+        a = "arm64"
+    elif m.startswith("armv7") or m == "armv8l":
+        a = "arm-v7"
+    elif m.startswith("arm"):
+        a = "arm"
+    elif m in ("i386", "i686", "x86"):
+        a = "386"
+    else:
+        a = "amd64"
+    return osn, a
+
+
+def rclone_bin(base_dir, install=True, log=None):
+    """Διαδρομή rclone: <φάκελος>/bin → PATH → κατέβασμα αυτόματα (μία φορά). None αν δεν γίνεται."""
+    log = log or (lambda *_: None)
+    exe = "rclone.exe" if os.name == "nt" else "rclone"
+    local = os.path.join(base_dir, "bin", exe)
+    if os.path.isfile(local):
+        return local
+    w = shutil.which("rclone")
+    if w:
+        return w
+    if not install:
+        return None
+    import zipfile
+    osn, a = rclone_arch()
+    for u in (f"https://downloads.rclone.org/rclone-current-{osn}-{a}.zip",
+              f"https://github.com/rclone/rclone/releases/download/{RCLONE_VER}/rclone-{RCLONE_VER}-{osn}-{a}.zip"):
+        try:
+            log(f"⬇ rclone ({osn}-{a})…")
+            req = urllib.request.Request(u, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=180) as r:
+                raw = r.read()
+            z = zipfile.ZipFile(io.BytesIO(raw))
+            n = next(x for x in z.namelist() if x.rsplit("/", 1)[-1] == exe)
+            os.makedirs(os.path.dirname(local), exist_ok=True)
+            with open(local + ".part", "wb") as f:
+                f.write(z.read(n))
+            os.replace(local + ".part", local)
+            if os.name != "nt":
+                os.chmod(local, 0o755)
+            log("✔ rclone εγκαταστάθηκε")
+            return local
+        except Exception as ex:
+            log(f"✖ rclone: {ex}")
+    return None
+
+
+def rclone_run(binp, conf, args, timeout=300):
+    """→ (rc, stdout, stderr) · ποτέ δεν ρίχνει εξαίρεση (rc 124 = timeout, 127 = δεν τρέχει)."""
+    try:
+        r = subprocess.run([binp, "--config", conf] + list(args), capture_output=True, timeout=timeout, **_NOWIN)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except Exception as ex:
+        return 127, "", str(ex)
+
+
+def cloud_err_text(err):
+    """Μήνυμα σφάλματος για ανθρώπους (rclone/δίκτυο → ελληνικά + τι να κάνει)."""
+    e = (err or "").lower()
+    if any(k in e for k in ("no such host", "dial tcp", "network is unreachable", "temporary failure in name",
+                            "connection refused", "i/o timeout", "timeout", "getaddrinfo", "connection reset",
+                            "no route to host", "tls handshake")):
+        return "📡 Χωρίς internet – τα αρχεία περιμένουν με ασφάλεια στην ουρά και θα ανέβουν μόλις επανέλθει"
+    if any(k in e for k in ("invalid_grant", "token expired", "unauthenticated", "401", "invalidauthenticationtoken",
+                            "couldn't fetch token", "empty token", "didn't find section")):
+        return "🔑 Η σύνδεση με το cloud έληξε – ⚙ Ρυθμίσεις → ☁ Cloud αρχείων → Σύνδεση ξανά"
+    if any(k in e for k in ("quota", "insufficient", "storage limit", "507")):
+        return "💾 Το cloud γέμισε – άδειασε χώρο ή αναβάθμισε το πλάνο"
+    if "403" in e or "forbidden" in e or "access denied" in e:
+        return "⛔ Ο λογαριασμός δεν επιτρέπει πρόσβαση (εταιρικό OneDrive; ρώτα το IT)"
+    if "rclone" in e and "δεν" in e:
+        return err
+    return "⚠ Σφάλμα cloud: " + (err or "").strip().splitlines()[-1][:200] if (err or "").strip() else "⚠ Σφάλμα cloud"
+
+
+class CloudSync:
+    """☁ Ουρά «server → cloud». Δουλεύει σε δικό της νήμα, δεν μπλοκάρει ποτέ τον server."""
+    SCAN = ("photos", "reports")
+    MIN_AGE = 15            # δευτ.: μην πιάνεις αρχείο που ακόμα γράφεται
+
+    def __init__(self, srv):
+        self.srv = srv
+        self.dir = srv.store.dir
+        self.conf = os.path.join(self.dir, "rclone.conf")
+        self.idx_fn = os.path.join(self.dir, "cloud_index.json")
+        self.ilock = threading.Lock()
+        self.ev = threading.Event()
+        self.stop_ev = threading.Event()
+        self.thread = None
+        self.binp = None
+        self.fails = 0
+        self.neg = {}           # rel → χρόνος αποτυχημένου κατεβάσματος (για να μη «σφυροκοπάμε»)
+        self.st = {"state": "off", "msg": "", "last_ok": 0, "pending": 0, "pending_mb": 0.0, "sent": 0, "next": 0}
+        try:
+            with open(self.idx_fn, "r", encoding="utf-8") as f:
+                self.idx = json.load(f)
+        except Exception:
+            self.idx = {}
+
+    # ── ρυθμίσεις
+    def cfg(self):
+        return load_server_cfg(self.dir).get("cloud") or {}
+
+    def set_cfg(self, **kw):
+        c = load_server_cfg(self.dir)
+        cc = dict(c.get("cloud") or {})
+        cc.update(kw)
+        c["cloud"] = cc
+        save_server_cfg(self.dir, c)
+
+    def enabled(self):
+        return bool(self.cfg().get("on")) and os.path.isfile(self.conf)
+
+    def root(self):
+        return (self.cfg().get("root") or "SiteLeader").strip("/") or "SiteLeader"
+
+    def dst(self, remote_rel):
+        return f"{CLOUD_REMOTE}:{self.root()}/{remote_rel}"
+
+    def _save_idx(self):
+        with self.ilock:
+            tmp = self.idx_fn + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.idx, f, ensure_ascii=False)
+            os.replace(tmp, self.idx_fn)
+
+    def in_cloud(self, rel):
+        return rel in self.idx
+
+    def status(self):
+        c = self.cfg()
+        return dict(self.st, on=self.enabled(), kind=c.get("kind", ""), kind_label=CLOUD_KINDS.get(c.get("kind"), c.get("kind", "")),
+                    root=self.root(), account=c.get("account", ""), files=len([k for k in self.idx if not k.startswith("_")]))
+
+    # ── νήμα
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.thread = threading.Thread(target=self._loop, daemon=True, name="cloud")
+        self.thread.start()
+
+    def stop(self):
+        self.stop_ev.set()
+        self.ev.set()
+
+    def kick(self):
+        self.ev.set()
+
+    def _loop(self):
+        delay = 20
+        while not self.stop_ev.is_set():
+            self.st["next"] = int(time.time() + delay)
+            self.ev.wait(delay)
+            self.ev.clear()
+            if self.stop_ev.is_set():
+                break
+            if not self.enabled():
+                self.st.update(state="off", msg="☁ Cloud αρχείων: ανενεργό – τα αρχεία μένουν στον server")
+                self._count()
+                delay = 60
+                continue
+            try:
+                self.run_once()
+                self.fails = 0
+                delay = 60
+            except Exception as ex:
+                self.fails += 1
+                try:
+                    self._count()
+                except Exception:
+                    pass
+                msg = cloud_err_text(str(ex))
+                if self.st.get("msg") != msg:
+                    print(f"☁ {msg}", flush=True)
+                self.st.update(state="err", msg=msg)
+                delay = min(1800, 60 * 2 ** min(self.fails, 5))      # 2΄ → 4΄ → … → 30΄
+            try:
+                self._trim_cache()
+            except Exception:
+                pass
+
+    def _count(self):
+        n, b = 0, 0
+        for sub in self.SCAN:
+            for root, ds, fs in os.walk(os.path.join(self.dir, sub)):
+                for f in fs:
+                    if not f.endswith((".tmp", ".part")):
+                        n += 1
+                        try:
+                            b += os.path.getsize(os.path.join(root, f))
+                        except OSError:
+                            pass
+        self.st.update(pending=n, pending_mb=round(b / 1048576, 1))
+        return n
+
+    # ── χαρτογράφηση: photos/<pid>/… → <Έργο>/Φωτογραφίες/<Θέση>/<Εργασία>/<ημ/νία>_<αρχείο>
+    def _remote_names(self, rels):
+        def fn():
+            out = {}
+            data = self.srv.store.data
+            projs = {p["id"]: p for p in data.get("projects", [])}
+            meta = {}
+            for p in data.get("projects", []):
+                un = {u["id"]: u.get("name", "") for u in p.get("units", [])}
+                for t in p.get("tasks", []):
+                    for ph in t.get("photos", []) or []:
+                        meta[ph.get("file")] = (un.get(t.get("unit"), ""), t.get("name", ""), ph.get("date", ""))
+            for rel in rels:
+                parts = rel.split("/")
+                name = parts[-1]
+                if parts[0] == "reports":
+                    out[rel] = "_reports/" + "/".join(parts[1:])
+                    continue
+                pid = parts[1] if len(parts) > 2 else ""
+                p = projs.get(pid)
+                pf = hs_fname(p["name"])[:50] if p else (hs_fname(pid) or "Έργο")
+                if len(parts) > 3 and parts[2] == "hs":
+                    out[rel] = f"{pf}/H&S/" + "/".join(hs_fname(x) for x in parts[3:])
+                elif rel in meta:
+                    u, t, d = meta[rel]
+                    out[rel] = f"{pf}/Φωτογραφίες/{hs_fname(u or 'Γενικά')}/{hs_fname(t or 'Εργασία')}/{(d or today_iso())}_{name}"
+                else:
+                    out[rel] = f"{pf}/Αρχεία/" + "/".join(parts[2:])
+            return out
+        return self.srv.run(fn)
+
+    def ensure_bin(self):
+        if not self.binp or not os.path.exists(self.binp):
+            self.binp = rclone_bin(self.dir, install=True, log=lambda m: print("☁", m, flush=True))
+        if not self.binp:
+            raise RuntimeError("rclone δεν εγκαταστάθηκε (χωρίς internet;) – θα ξαναδοκιμάσει")
+        return self.binp
+
+    def run_once(self):
+        b = self.ensure_bin()
+        now = time.time()
+        todo = []
+        for sub in self.SCAN:
+            base = os.path.join(self.dir, sub)
+            for root, ds, fs in os.walk(base):
+                for f in fs:
+                    full = os.path.join(root, f)
+                    if f.endswith((".tmp", ".part")):
+                        continue
+                    try:
+                        if now - os.path.getmtime(full) < self.MIN_AGE:
+                            continue
+                    except OSError:
+                        continue
+                    todo.append(os.path.relpath(full, self.dir).replace("\\", "/"))
+        self.st.update(state="busy" if todo else "ok")
+        if todo:
+            names = self._remote_names(todo)
+            for i, rel in enumerate(todo):
+                if self.stop_ev.is_set():
+                    return
+                full = os.path.join(self.dir, *rel.split("/"))
+                remote = (self.idx.get(rel) or {}).get("r") or names[rel]
+                size = os.path.getsize(full)
+                self.st["msg"] = f"☁ Ανεβαίνει {i + 1}/{len(todo)}: {os.path.basename(remote)}"
+                rc, out, err = rclone_run(b, self.conf, ["moveto", full, self.dst(remote), "--retries", "2",
+                                                         "--low-level-retries", "3", "--contimeout", "20s",
+                                                         "--timeout", "90s"], timeout=1800)
+                if rc != 0 or os.path.exists(full):
+                    raise RuntimeError(err or out or f"rclone {rc}")
+                self.idx[rel] = {"r": remote, "s": size, "t": int(time.time())}
+                self._save_idx()
+                self.st["sent"] = self.st.get("sent", 0) + 1
+                self._prune_dirs(os.path.dirname(full))
+        self._backups(b)
+        self._count()
+        self.st.update(state="ok", last_ok=int(time.time()),
+                       msg=f"✔ Όλα στο cloud ({CLOUD_KINDS.get(self.cfg().get('kind'), 'cloud')})" if not self.st["pending"]
+                       else f"☁ Μένουν {self.st['pending']} αρχεία")
+
+    def _prune_dirs(self, d):
+        stop = os.path.abspath(self.dir)
+        while os.path.abspath(d).startswith(stop) and os.path.abspath(d) != stop:
+            try:
+                if os.listdir(d):
+                    break
+                os.rmdir(d)
+            except OSError:
+                break
+            d = os.path.dirname(d)
+
+    def _backups(self, b):
+        """💾 Νυχτερινά backups της βάσης → cloud/_backups (μένουν τοπικά τα 2 τελευταία, στο cloud 45 ημέρες)."""
+        bdir = os.path.join(self.dir, "backups")
+        if not os.path.isdir(bdir):
+            return
+        done = self.idx.setdefault("_bk", {})
+        fs = sorted(f for f in os.listdir(bdir) if f.endswith(".zip") and not f.endswith(".part"))
+        for f in fs:
+            if f in done:
+                continue
+            rc, out, err = rclone_run(b, self.conf, ["copyto", os.path.join(bdir, f), self.dst("_backups/" + f),
+                                                     "--retries", "2", "--contimeout", "20s"], timeout=3600)
+            if rc != 0:
+                raise RuntimeError(err or out or f"rclone {rc}")
+            done[f] = int(time.time())
+            self._save_idx()
+        for f in fs[:-2]:
+            if f in done:
+                try:
+                    os.remove(os.path.join(bdir, f))
+                except OSError:
+                    pass
+        day = today_iso()
+        if self.idx.get("_prune") != day:
+            rclone_run(b, self.conf, ["delete", self.dst("_backups"), "--min-age", "45d"], timeout=300)
+            self.idx["_prune"] = day
+            self._save_idx()
+
+    # ── κατέβασμα όταν κάποιος ανοίξει αρχείο που είναι πλέον μόνο στο cloud (μένει στην cache του server)
+    def fetch(self, rel):
+        ent = self.idx.get(rel)
+        if not ent:
+            return None
+        cp = os.path.join(self.dir, "cache", *rel.split("/"))
+        if os.path.isfile(cp):
+            try:
+                os.utime(cp, None)
+            except OSError:
+                pass
+            return cp
+        if time.time() - self.neg.get(rel, 0) < 120:
+            return None
+        try:
+            b = self.ensure_bin()
+        except Exception:
+            self.neg[rel] = time.time()
+            return None
+        os.makedirs(os.path.dirname(cp), exist_ok=True)
+        rc, out, err = rclone_run(b, self.conf, ["copyto", self.dst(ent["r"]), cp + ".part", "--contimeout", "15s",
+                                                 "--timeout", "60s", "--retries", "1"], timeout=120)
+        if rc == 0 and os.path.isfile(cp + ".part"):
+            os.replace(cp + ".part", cp)
+            return cp
+        self.neg[rel] = time.time()
+        try:
+            os.remove(cp + ".part")
+        except OSError:
+            pass
+        return None
+
+    def _trim_cache(self):
+        lim = float(self.cfg().get("cache_mb", 300)) * 1048576
+        files = []
+        for root, ds, fs in os.walk(os.path.join(self.dir, "cache")):
+            for f in fs:
+                full = os.path.join(root, f)
+                st = os.stat(full)
+                files.append((st.st_mtime, st.st_size, full))
+        tot = sum(x[1] for x in files)
+        for _m, s, full in sorted(files):
+            if tot <= lim:
+                break
+            try:
+                os.remove(full)
+                tot -= s
+            except OSError:
+                pass
+
+    # ── σύνδεση λογαριασμού (το token έρχεται από το PC: rclone config create … στον browser)
+    def setup(self, kind, conf_text, root="SiteLeader", account=""):
+        import re
+        if kind not in CLOUD_KINDS:
+            return {"ok": False, "msg": "Άγνωστο cloud"}
+        txt = (conf_text or "").strip()
+        m = re.search(r"^\[[^\]]+\]\s*$", txt, re.M)
+        if not m or "token" not in txt or f"type = {kind}" not in txt:
+            return {"ok": False, "msg": "Δεν ήρθαν σωστά στοιχεία σύνδεσης – ξαναδοκίμασε"}
+        txt = re.sub(r"^\[[^\]]+\]", f"[{CLOUD_REMOTE}]", txt, count=1, flags=re.M)
+        try:
+            b = self.ensure_bin()
+        except Exception as ex:
+            return {"ok": False, "msg": cloud_err_text(str(ex))}
+        root = (root or "SiteLeader").strip().strip("/") or "SiteLeader"
+        tmp = self.conf + ".new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(txt + "\n")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        rc, out, err = rclone_run(b, tmp, ["mkdir", f"{CLOUD_REMOTE}:{root}", "--contimeout", "20s"], timeout=90)
+        if rc != 0:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return {"ok": False, "msg": cloud_err_text(err or out)}
+        os.replace(tmp, self.conf)
+        self.set_cfg(on=True, kind=kind, root=root, account=account, since=today_iso())
+        self.fails = 0
+        self.kick()
+        print(f"☁ Cloud αρχείων: {CLOUD_KINDS[kind]} → {root}", flush=True)
+        return {"ok": True, "msg": f"✔ Συνδέθηκε με {CLOUD_KINDS[kind]} – τα αρχεία ανεβαίνουν στον φάκελο «{root}»"}
+
+    def off(self):
+        self.set_cfg(on=False)
+        self.st.update(state="off")
+        return {"ok": True, "msg": "☁ Το cloud σταμάτησε – τα νέα αρχεία μένουν στον server"}
+
+
 class SiteServer:
     """HTTP API για κινητά και υπολογιστές.
     run(fn): εκτελεί fn() με ασφάλεια (κλείδωμα στην πλακέτα · στο κύριο νήμα στο PC)."""
@@ -4408,6 +4859,7 @@ class SiteServer:
         self.started = time.time()
         self.notify_cb = None          # 🔔 ειδοποιήσεις (π.χ. tray στο PC-server): fn(τίτλος, κείμενο)
         self.admin = ServerAdmin(self)
+        self.cloud = CloudSync(self)          # ☁ αρχεία → OneDrive / Google Drive
         try:
             if users_secure(self.store.data):
                 self.store.save()
@@ -4633,7 +5085,8 @@ class SiteServer:
                 "pin": bool(self.pin) or bool(users_active(d)), "projects": len(d.get("projects", [])), "urls": urls,
                 "users": bool(users_active(d)),
                 "admin": self.admin.enabled, "kind": server_kind()[0], "model": server_kind()[1],
-                "uptime": int(time.time() - self.started), "time": dt.datetime.now().isoformat(timespec="seconds")}
+                "uptime": int(time.time() - self.started), "time": dt.datetime.now().isoformat(timespec="seconds"),
+                "cloud": {"on": self.cloud.enabled(), "state": self.cloud.st.get("state"), "pending": self.cloud.st.get("pending", 0)}}
 
     # ── HTTP ──
     def serve(self, background=False):
@@ -4840,14 +5293,25 @@ class SiteServer:
                         for f in fs:
                             full = os.path.join(root, f)
                             files.append(os.path.relpath(full, srv.store.dir).replace("\\", "/"))
-                    return self._send(200, {"ok": True, "files": files})
+                    inc = sorted(k for k in srv.cloud.idx if not k.startswith("_") and k.startswith("photos/"))
+                    files = sorted(set(files) | set(inc))
+                    return self._send(200, {"ok": True, "files": files, "cloud": srv.cloud.enabled(), "in_cloud": inc})
+                if path == "/api/cloud":
+                    st = srv.cloud.status()
+                    if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
+                        st.pop("account", None)
+                    return self._send(200, dict(st, ok=True))
                 if path.startswith("/files/"):
                     rel = urllib.parse.unquote(path[len("/files/"):])
                     if not rel.startswith("photos/") or ".." in rel:
                         return self._send(403, {"ok": False})
                     full = os.path.join(srv.store.dir, rel)
                     if not os.path.isfile(full):
-                        return self._send(404, {"ok": False})
+                        full = srv.cloud.fetch(rel) or full          # ☁ μόνο στο cloud → κατέβασμα στην cache
+                    if not os.path.isfile(full):
+                        return self._send(404 if not srv.cloud.in_cloud(rel) else 503,
+                                          {"ok": False, "msg": "☁ Το αρχείο είναι στο cloud αλλά δεν κατέβηκε (χωρίς internet;)"
+                                           if srv.cloud.in_cloud(rel) else "δεν βρέθηκε"})
                     with open(full, "rb") as f:
                         data = f.read()
                     import mimetypes
@@ -4884,6 +5348,22 @@ class SiteServer:
                                                               j.get("name", "") or (self.user or {}).get("name", "")))
                     if path == "/api/report":
                         return self._send(200, srv.save_report(self._body(), self._who(), self.user))
+                    if path == "/api/cloud/done":           # 📱 ποια από τα αρχεία μου έφτασαν στο cloud → σβήνονται από το κινητό
+                        j = self._json() or {}
+                        fs = [str(x) for x in (j.get("files") or [])][:500]
+                        on = srv.cloud.enabled()
+                        return self._send(200, {"ok": True, "on": on, "done": [f for f in fs if srv.cloud.in_cloud(f)]})
+                    if path in ("/api/cloud/setup", "/api/cloud/off", "/api/cloud/now"):
+                        if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin ρυθμίζει το cloud"})
+                        if path == "/api/cloud/now":
+                            srv.cloud.kick()
+                            return self._send(200, {"ok": True, "msg": "☁ Ξεκίνησε ανέβασμα"})
+                        if path == "/api/cloud/off":
+                            return self._send(200, srv.cloud.off())
+                        j = self._json() or {}
+                        return self._send(200, srv.cloud.setup(j.get("kind", ""), j.get("conf", ""), j.get("root", "SiteLeader"),
+                                                               j.get("account", "")))
                     if not (user_can(self.user, "diary") or user_can(self.user, "hs") or user_can(self.user, "plan")):
                         return self._send(403, {"ok": False, "msg": "⛔ Ο ρόλος σου είναι μόνο για προβολή"})
                     if path == "/api/photo":
@@ -4917,12 +5397,17 @@ class SiteServer:
                     self.changed()
                 self.run(fn, True)
             self.mailer = MailScheduler(lambda: self.store.data, self.run, _sent, self._nightly)
+        self.cloud.start()
         if background:
             threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         else:
             self.httpd.serve_forever()
 
     def stop(self):
+        try:
+            self.cloud.stop()
+        except Exception:
+            pass
         if getattr(self, "mailer", None):
             self.mailer.stop()
             self.mailer = None
@@ -9352,11 +9837,11 @@ class TaskDialog(QDialog):
     def _fill_photos(self):
         self.lst_ph.clear()
         for ph in self.photos:
-            full = self.store.photo_path(ph["file"])
-            pm = QPixmap(full)
+            full = self.store.local_path(ph["file"])          # ☁ όσα είναι μόνο στο cloud: ανοίγουν με διπλό κλικ
+            pm = QPixmap(full) if full else QPixmap()
             it = QListWidgetItem(QIcon(pm.scaled(140, 105, Qt.AspectRatioMode.KeepAspectRatio,
                                                  Qt.TransformationMode.SmoothTransformation)) if not pm.isNull()
-                                 else QIcon(), f"{fmt_date(ph.get('date'))}\n{ph.get('caption', '')}")
+                                 else QIcon(), f"{fmt_date(ph.get('date'))}\n{ph.get('caption', '') if full else '☁ ' + (ph.get('caption') or 'cloud')}")
             self.lst_ph.addItem(it)
 
     def _add_photos(self):
@@ -14117,9 +14602,9 @@ class QcResultDialog(QDialog):
     def _fill(self):
         self.lst.clear()
         for x in self.files:
-            ok = os.path.exists(self.win.store.photo_path(x["file"]))
+            ok = bool(self.win.store.local_path(x["file"]))
             it = QListWidgetItem(("📄 " if x["file"].lower().endswith(".pdf") else "🖼 ") + x.get("name", "") +
-                                 ("" if ok else "   (δεν υπάρχει σε αυτόν τον υπολογιστή)"))
+                                 ("" if ok else "   ☁ (στο cloud – ανοίγει με διπλό κλικ)"))
             self.lst.addItem(it)
 
     def _add(self):
@@ -17804,6 +18289,208 @@ class MailDialog(QDialog):
         self.accept()
 
 
+import html  # noqa: E402
+
+
+class CloudDialog(QDialog):
+    """☁ Cloud αρχείων: ο server (Pi / PC-server) ανεβάζει όλα τα αρχεία στο OneDrive / Google Drive
+    και τα σβήνει από τον εαυτό του, τα PC και τα κινητά μόνο αφού ανέβουν και ελεγχθούν."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.cfg = win, win.cfg
+        self.workers = []
+        self.setWindowTitle("☁ Cloud αρχείων")
+        ag_ = (QApplication.primaryScreen() or self.screen()).availableGeometry()
+        self.resize(min(720, int(ag_.width() * 0.9)), min(560, int(ag_.height() * 0.88)))
+        lay = QVBoxLayout(self)
+        lay.addWidget(WrapLabel(
+            "<b style='font-size:15px'>☁ Όλα τα αρχεία στο cloud</b><br>"
+            "Φωτογραφίες, έγγραφα H&S, reports και backups πάνε στο <b>OneDrive</b> ή στο <b>Google Drive</b>. "
+            "Ο server (Raspberry Pi / PC-server) είναι μόνο ο μεσάζων: τα παίρνει από κινητά, web και PC, τα ανεβάζει και "
+            "<b>τα σβήνει μόνο αφού ανέβουν και ελεγχθούν</b>. Χωρίς internet τίποτα δεν χάνεται – περιμένουν στην ουρά."))
+        g = QGroupBox("1 · Λογαριασμός"); f = QFormLayout(g)
+        self.cb_kind = QComboBox()
+        for k, nm in CLOUD_KINDS.items():
+            self.cb_kind.addItem(("🔵 " if k == "onedrive" else "🟢 ") + nm, k)
+        self.ed_root = QLineEdit("SiteLeader")
+        self.ed_root.setToolTip("Φάκελος στο cloud: <Φάκελος>/<Έργο>/Φωτογραφίες · H&S · …")
+        f.addRow("Cloud:", self.cb_kind)
+        f.addRow("Φάκελος:", self.ed_root)
+        self.b_conn = QPushButton("🔗 Σύνδεση λογαριασμού (ανοίγει ο browser)")
+        self.b_conn.setMinimumHeight(40)
+        self.b_conn.clicked.connect(self._connect)
+        f.addRow("", self.b_conn)
+        lay.addWidget(g)
+        g2 = QGroupBox("2 · Κατάσταση"); v2 = QVBoxLayout(g2)
+        self.lbl = WrapLabel("⏳ Έλεγχος…")
+        v2.addWidget(self.lbl)
+        h = FlowLayout() if "FlowLayout" in globals() else QHBoxLayout()
+        self.b_now = QPushButton("⬆ Ανέβασε τώρα"); self.b_now.clicked.connect(lambda: self._call("now"))
+        self.b_off = QPushButton("⏸ Σταμάτημα"); self.b_off.clicked.connect(self._off)
+        self.b_ref = QPushButton("🔄 Ανανέωση"); self.b_ref.clicked.connect(self.refresh)
+        self.b_web = QPushButton("🌐 Άνοιγμα στο web")
+        self.b_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
+            "https://drive.google.com" if self.cb_kind.currentData() == "drive" else "https://onedrive.live.com")))
+        for b in (self.b_now, self.b_off, self.b_ref, self.b_web):
+            h.addWidget(b)
+        w_ = QWidget(); w_.setLayout(h); v2.addWidget(w_)
+        lay.addWidget(g2)
+        lay.addWidget(WrapLabel(
+            "<small>📱 Κινητά: κρατούν κάθε φωτογραφία μέχρι να φτάσει στο cloud και μετά τη σβήνουν. "
+            "💻 PC: δεν κρατούν πια αντίγραφα – ό,τι χρειαστεί (π.χ. για PDF) κατεβαίνει όταν το ανοίξεις. "
+            "Δομή: <i>SiteLeader / Έργο / Φωτογραφίες / Θέση / Εργασία</i> · <i>H&S / Υπεργολάβος / Έγγραφο</i> · "
+            "<i>_backups</i> (45 ημέρες).</small>"))
+        lay.addStretch(1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(5000)
+        self.refresh()
+
+    # ── κλήση στον server (PC-server: απευθείας · αλλιώς HTTP στον server)
+    def _target(self):
+        if getattr(self.win, "host", None):
+            return None
+        if self.cfg.get("sync_mode") != "client" or not self.cfg.get("server_url"):
+            raise RuntimeError("📴 Δεν υπάρχει server. Το cloud αρχείων δουλεύει μέσω του server "
+                               "(⚙ Ρυθμίσεις → 🔗 Σύνδεση σε server ή «αυτός ο υπολογιστής είναι ο server»).")
+        return getattr(self.win, "_active_url", None) or norm_url(self.cfg["server_url"])
+
+    def _do(self, action, payload=None):
+        url = self._target()
+        if url is None:
+            c = self.win.host.cloud
+            if action == "status":
+                return dict(c.status(), ok=True)
+            if action == "now":
+                c.kick(); return {"ok": True, "msg": "☁ Ξεκίνησε ανέβασμα"}
+            if action == "off":
+                return c.off()
+            if action == "setup":
+                return c.setup(**payload)
+        pin = self.cfg.get("server_pin", "") or _SESSION["pin"]
+        try:
+            if action == "status":
+                return json.loads(http_call(url + "/api/cloud", pin=pin, timeout=8).decode("utf-8"))
+            body = {} if payload is None else {"kind": payload["kind"], "conf": payload["conf_text"],
+                                                 "root": payload["root"], "account": payload.get("account", "")}
+            return json.loads(http_call(url + f"/api/cloud/{action}", "POST", body, pin, timeout=120).decode("utf-8"))
+        except urllib.error.HTTPError as ex:
+            try:
+                return json.loads(ex.read().decode("utf-8"))
+            except Exception:
+                return {"ok": False, "msg": "⛔ Μόνο ο Admin ρυθμίζει το cloud" if ex.code == 403 else
+                        "🔑 Λάθος PIN server" if ex.code == 401 else f"Σφάλμα server ({ex.code})"}
+        except Exception:
+            return {"ok": False, "msg": "📡 Ο server δεν απαντά (εκτός δικτύου / Tailscale;) – δοκίμασε ξανά σε λίγο"}
+
+    def _bg(self, fn, cb):
+        self.workers.append(run_bg(self, fn, cb))
+
+    def refresh(self):
+        if getattr(self, "_busy", False):
+            return
+        self._busy = True
+
+        def cb(r, err):
+            self._busy = False
+            if err:
+                r = {"ok": False, "msg": str(err)}
+            self._show(r or {})
+        self._bg(lambda: self._do("status"), cb)
+
+    def _show(self, r):
+        if not r.get("ok", True) and "state" not in r:
+            self.lbl.setText(f"<b>{html.escape(r.get('msg', ''))}</b>")
+            for b in (self.b_now, self.b_off):
+                b.setEnabled(False)
+            return
+        on = r.get("on")
+        st = r.get("state", "off")
+        dot = {"ok": "🟢", "busy": "🔵", "err": "🟠", "off": "⚪"}.get(st, "⚪")
+        last = dt.datetime.fromtimestamp(r["last_ok"]).strftime("%d/%m %H:%M") if r.get("last_ok") else "—"
+        if r.get("kind"):
+            i = self.cb_kind.findData(r["kind"])
+            if i >= 0 and not getattr(self, "_kind_set", False):
+                self.cb_kind.setCurrentIndex(i); self._kind_set = True
+        if r.get("root") and not getattr(self, "_root_set", False):
+            self.ed_root.setText(r["root"]); self._root_set = True
+        self.lbl.setText(
+            f"{dot} <b>{'Ενεργό – ' + html.escape(r.get('kind_label') or '') if on else 'Ανενεργό (τα αρχεία μένουν στον server)'}</b>"
+            + (f" · φάκελος «{html.escape(r.get('root', ''))}»" if on else "")
+            + f"<br>{html.escape(r.get('msg') or '')}"
+            + f"<br><small>Στο cloud: <b>{r.get('files', 0)}</b> αρχεία · Περιμένουν: <b>{r.get('pending', 0)}</b>"
+              f" ({r.get('pending_mb', 0)} MB) · Τελευταία επιτυχία: {last}</small>")
+        self.b_now.setEnabled(bool(on)); self.b_off.setEnabled(bool(on))
+        self.b_conn.setText("🔗 Σύνδεση ξανά / άλλος λογαριασμός" if on else "🔗 Σύνδεση λογαριασμού (ανοίγει ο browser)")
+
+    def _call(self, action):
+        self._bg(lambda: self._do(action), lambda r, e: (self._toast(r, e), self.refresh()))
+
+    def _toast(self, r, err):
+        msg = str(err) if err else (r or {}).get("msg", "")
+        if msg:
+            self.win.statusBar().showMessage(msg, 8000)
+            if not err and (r or {}).get("ok") is False:
+                QMessageBox.warning(self, "☁ Cloud", msg)
+
+    def _off(self):
+        if ask(self, "☁ Σταμάτημα", "Να σταματήσει το ανέβασμα στο cloud;\n\nΌσα έχουν ανέβει μένουν στο cloud. "
+                                   "Τα νέα αρχεία θα μένουν στον server."):
+            self._call("off")
+
+    def _connect(self):
+        kind = self.cb_kind.currentData()
+        root = self.ed_root.text().strip() or "SiteLeader"
+        try:
+            self._target()
+        except Exception as ex:
+            QMessageBox.warning(self, "☁ Cloud", str(ex)); return
+        if not ask(self, "☁ Σύνδεση", f"Θα ανοίξει ο browser για να μπεις στο {CLOUD_KINDS[kind]} και να επιτρέψεις "
+                                     "στο SiteLeader (rclone) να ανεβάζει αρχεία.\n\nΜετά το «Accept / Αποδοχή» γύρνα εδώ."):
+            return
+        self.b_conn.setEnabled(False); self.b_conn.setText("⏳ Περιμένω το login στον browser…")
+        base = os.path.join(self.win.store.dir)
+
+        def work():
+            b = rclone_bin(base, install=True)
+            if not b:
+                raise RuntimeError("📡 Δεν κατέβηκε το rclone (χωρίς internet;) – δοκίμασε ξανά")
+            tmp = os.path.join(base, "bin", "rclone_login.conf")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            args = [b, "--config", tmp, "config", "create", "sl", kind]
+            if kind == "drive":
+                args += ["scope", "drive"]
+            p = subprocess.run(args, input=b"\n" * 30, capture_output=True, timeout=600, **_NOWIN)
+            txt = ""
+            if os.path.isfile(tmp):
+                with open(tmp, "r", encoding="utf-8") as f:
+                    txt = f.read()
+                os.remove(tmp)
+            if "token" not in txt:
+                err = (p.stderr or p.stdout or b"").decode("utf-8", "replace")
+                raise RuntimeError(cloud_err_text(err) if err.strip() else "✖ Δεν ολοκληρώθηκε το login στον browser")
+            if kind == "onedrive" and "drive_id" not in txt:
+                raise RuntimeError("✖ Το login έγινε αλλά δεν βρέθηκε ο χώρος OneDrive του λογαριασμού – δοκίμασε ξανά")
+            return self._do("setup", {"kind": kind, "conf_text": txt, "root": root})
+
+        def cb(r, err):
+            self.b_conn.setEnabled(True)
+            if err or not (r or {}).get("ok"):
+                QMessageBox.warning(self, "☁ Cloud", str(err) if err else (r or {}).get("msg", "Σφάλμα"))
+            else:
+                QMessageBox.information(self, "☁ Cloud", r.get("msg", "✔"))
+            self.refresh()
+        self._bg(work, cb)
+
+    def done(self, r):
+        self.timer.stop()
+        super().done(r)
+
+
 class BackupDialog(QDialog):
     """💾 Backup σε PC / NAS + ♻ επαναφορά."""
 
@@ -20248,6 +20935,7 @@ class MainWindow(QMainWindow):
         self._act(ms, "👥 Χρήστες && ρόλοι…", self.users_dialog, cap="users")
         self._act(ms, "📱 Κινητά && 📨 προσκλήσεις…", self.phone_dialog, cap="users")
         self._act(ms, "📧 Αυτόματα email (εβδομαδιαία αναφορά · H&&S)…", self.mail_dialog, cap="users")
+        self._act(ms, "☁ Cloud αρχείων (OneDrive / Google Drive)…", self.cloud_dialog, cap="users")
         self._act(ms, "💾 Backup (PC · NAS · ☁ Google Drive / OneDrive) · ♻ Επαναφορά…", self.backup_dialog, cap="users")
         ms.addSeparator()
         self._act(ms, "⚙ Παράμετροι…", self.settings)
@@ -22955,7 +23643,9 @@ class MainWindow(QMainWindow):
             for i, r in enumerate(reqs, 1):
                 files = ((x.get("docs") or {}).get(r["name"]) or {}).get("files") or []
                 for k, rel in enumerate(files, 1):
-                    src = self.store.photo_path(rel)
+                    src = os.path.join(self.store.dir, *str(rel).split("/"))      # μόνο τοπικά (☁ χωρίς κατέβασμα)
+                    if not os.path.isfile(src):
+                        src = os.path.join(self.store.dir, "cache", *str(rel).split("/"))
                     if not os.path.isfile(src):
                         continue
                     ext = os.path.splitext(src)[1].lower()
@@ -24102,7 +24792,9 @@ class MainWindow(QMainWindow):
             self.sync_debounce.setSingleShot(True)
             self.sync_debounce.timeout.connect(self.sync_now)
         self.sync_timer.stop()
+        self.store.fetch_cb = None
         if mode == "client" and self.cfg.get("server_url"):
+            self.store.fetch_cb = self._fetch_remote          # ☁ αρχεία που είναι μόνο στο server/cloud
             self.sync_timer.start(15000)
             self._sync_label("🔄 Σύνδεση…", "#2e86de")
             QTimer.singleShot(800, self.sync_now)
@@ -24116,6 +24808,7 @@ class MainWindow(QMainWindow):
             self.host.admin.restart_cb = lambda: self.bridge.sig.emit((self._restart_host, False, {}, threading.Event()))
             self.host.notify_cb = lambda t_, x_: self.bridge.sig.emit(
                 (lambda: self.tray_notify(t_, x_), False, {}, threading.Event()))
+            self.store.fetch_cb = self.host.cloud.fetch           # ☁ PC-server: αρχεία μόνο στο cloud
             try:
                 self.host.serve(background=True)
                 self._sync_label(f"📡 Server: {', '.join(local_ips()[:1]) or 'localhost'}:{port}", "#27ae60")
@@ -24232,6 +24925,26 @@ class MainWindow(QMainWindow):
         d["projects"] = [p for p in d.get("projects", []) if not (p.get("_placeholder") and not p.get("tasks"))]
         return json.dumps({"data": d}, ensure_ascii=False, default=str).encode("utf-8")
 
+    def _fetch_remote(self, rel):
+        """☁ Αρχείο που δεν υπάρχει στο PC → από τον server (που το φέρνει από το cloud) στην cache.
+        Χωρίς σύνδεση: None γρήγορα (και δεν ξαναδοκιμάζει για 2΄ – η εφαρμογή δεν «κολλάει»)."""
+        neg = self.__dict__.setdefault("_fetch_neg", {})
+        if time.time() - neg.get(rel, 0) < 120 or not self.cfg.get("server_url"):
+            return None
+        url = getattr(self, "_active_url", None) or norm_url(self.cfg["server_url"])
+        cp = os.path.join(self.store.dir, "cache", *rel.split("/"))
+        try:
+            raw = http_call(url + "/files/" + urllib.parse.quote(rel), pin=self.cfg.get("server_pin", "") or _SESSION["pin"],
+                            timeout=12)
+            os.makedirs(os.path.dirname(cp), exist_ok=True)
+            with open(cp + ".part", "wb") as f:
+                f.write(raw)
+            os.replace(cp + ".part", cp)
+            return cp
+        except Exception:
+            neg[rel] = time.time()
+            return None
+
     def sync_now(self):
         if self.cfg.get("sync_mode") != "client" or self.sync_busy or not self.cfg.get("server_url"):
             return
@@ -24272,7 +24985,10 @@ class MainWindow(QMainWindow):
                 pass
             j["_meta"] = meta
             try:      # φωτογραφίες: ό,τι λείπει από τη μία πλευρά πάει στην άλλη
-                remote = set(json.loads(http_call(url + "/api/photos", pin=pin).decode("utf-8")).get("files", []))
+                rj = json.loads(http_call(url + "/api/photos", pin=pin).decode("utf-8"))
+                remote = set(rj.get("files", []))
+                cloud_on = bool(rj.get("cloud"))
+                in_cloud = set(rj.get("in_cloud") or [])
                 local = set()
                 for root, _d, fs in os.walk(pdir):
                     for f in fs:
@@ -24281,7 +24997,17 @@ class MainWindow(QMainWindow):
                     with open(os.path.join(self.store.dir, rel), "rb") as f:
                         http_call(url + "/api/file?path=" + urllib.parse.quote(rel), "POST", f.read(), pin,
                                   ctype="application/octet-stream", timeout=60)
-                for rel in sorted(remote - local)[:50]:
+                # ☁ cloud ενεργό: το PC ΔΕΝ κρατά αντίγραφα – ό,τι έφτασε στο cloud σβήνεται εδώ,
+                #    και ανοίγει από το cloud όταν χρειαστεί (Store.photo_path → cache)
+                if cloud_on:
+                    gone = 0
+                    for rel in sorted(local & in_cloud):
+                        try:
+                            os.remove(os.path.join(self.store.dir, rel)); gone += 1
+                        except OSError:
+                            pass
+                    meta["cloud"] = {"on": True, "freed": gone}
+                for rel in ([] if cloud_on else sorted(remote - local)[:50]):
                     raw = http_call(url + "/files/" + urllib.parse.quote(rel), pin=pin, timeout=60)
                     full = os.path.join(self.store.dir, rel)
                     os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -24498,6 +25224,10 @@ class MainWindow(QMainWindow):
             self.btn_role.setText(f"{role_label(u.get('role'))}" + (f" · {u.get('name')}" if u.get("name") else ""))
             self.btn_role.setToolTip("Τι επιτρέπει ο ρόλος σου:\n" + "\n".join(
                 f"{'✔' if c in role_caps(u.get('role')) else '—'} {t}" for c, t in CAPS.items()))
+
+    def cloud_dialog(self):
+        if self.need("users"):
+            CloudDialog(self).exec()
 
     def backup_dialog(self):
         if self.need("users"):

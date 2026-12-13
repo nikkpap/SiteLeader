@@ -46,6 +46,10 @@ case "${1:-status}" in
     IP=$(ip_); GW=$(ip route | awk '/^default/{print $3; exit}')
     [ -n "$IP" ] && okk "local IP" "$IP  →  http://$IP:8766  ·  http://$(hostname).local:8766" || bad "local IP" "no IP (Ethernet cable?)"
     [ -n "$IP" ] && okk "web app" "http://$IP:8766/app/  (PIN → όλη η εφαρμογή στον browser)"
+    CL=$(curl -s --max-time 3 http://127.0.0.1:8766/api/status 2>/dev/null | python3 -c "import json,sys;c=json.load(sys.stdin).get('cloud') or {};print(('on' if c.get('on') else 'off'), c.get('state') or '-', c.get('pending',0))" 2>/dev/null)
+    set -- $CL
+    if [ "$1" = "on" ]; then [ "$2" = "err" ] && wrn "cloud files" "ON · error (no internet / login expired?) · waiting: $3 → siteleader cloud" || okk "cloud files" "ON · $2 · waiting: $3"
+    else wrn "cloud files" "OFF – files stay on the board → SiteLeader PC: ⚙ Ρυθμίσεις → ☁ Cloud αρχείων"; fi
     IFC=$(ip -o link | awk -F': ' '/link\/ether/{print $2; exit}' | cut -d@ -f1)
     MACNOW=$(cat /sys/class/net/$IFC/address 2>/dev/null)
     if [ -f /etc/systemd/network/10-siteleader-mac.link ]; then
@@ -182,6 +186,24 @@ case "${1:-status}" in
              sudo SITELEADER_TS_AUTHKEY="$K" bash "$T"
            else echo "Tailscale OFF → siteleader tailscale on"; fi ;;
     esac ;;
+  cloud) # ☁ κατάσταση cloud αρχείων (OneDrive / Google Drive)
+         sudo python3 - "$DATA" <<'PYX'
+import json, os, sys
+d = sys.argv[1]
+try: c = (json.load(open(os.path.join(d, "server.json"))) or {}).get("cloud") or {}
+except Exception: c = {}
+try: idx = json.load(open(os.path.join(d, "cloud_index.json")))
+except Exception: idx = {}
+n = sum(1 for k in idx if not k.startswith("_")); pend = 0; mb = 0
+for sub in ("photos", "reports"):
+    for r, _d, fs in os.walk(os.path.join(d, sub)):
+        for f in fs:
+            pend += 1; mb += os.path.getsize(os.path.join(r, f))
+print(f"☁ Cloud αρχείων: {'ON' if c.get('on') else 'OFF'}  {c.get('kind', '')}  φάκελος: {c.get('root', '-')}  (από {c.get('since', '-')})")
+print(f"   στο cloud: {n} αρχεία · περιμένουν στην πλακέτα: {pend} ({mb/1048576:.1f} MB) · backups ανέβηκαν: {len(idx.get('_bk', {}))}")
+print("   ρύθμιση / σύνδεση: SiteLeader PC → ⚙ Ρυθμίσεις → ☁ Cloud αρχείων" if not c.get('on') else "   μηνύματα: siteleader logs | grep ☁")
+PYX
+         ;;
   uninstall) sudo systemctl disable --now siteleader-boot siteleader-update.timer siteleader-bootwifi siteleader-run-size 2>/dev/null
              sudo rm -f /etc/systemd/system/siteleader-boot.service /etc/systemd/system/siteleader-update.* /etc/systemd/system/siteleader-bootwifi.service \
                /etc/systemd/system/siteleader-run-size.service /usr/local/sbin/siteleader-boot /usr/local/sbin/siteleader-update /usr/local/sbin/siteleader-pwcheck \
@@ -206,6 +228,7 @@ siteleader set-admin KEY       remote control password (SiteLeader PC → 🖥 S
 siteleader admin-shell on|off  allow free commands (terminal) in the remote control
 siteleader tailscale [on|off]  Tailscale (login / ON / OFF)
 siteleader tailscale https     HTTPS address in Tailscale (for the web app nikkpap.github.io/SiteLeader)
+siteleader cloud               cloud files status (OneDrive / Google Drive: photos, H&S, reports, backups)
 siteleader tailscale key KEY   Tailscale ON + login with an auth key (no browser · done by SiteLeader PC → 🌍 Tailscale)
 siteleader uninstall
 EOF

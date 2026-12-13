@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.44.1";
+const APP_VER = "1.45.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -109,7 +109,7 @@ function stamp(old, nw) {
 function commit(msg) {
   stamp(S.snap, S.data); S.snap = clone(S.data); persist();
   if (msg) toast(msg);
-  if (isServer()) queueSync(800);
+  if (isServer()) { S.cfg.dirty = true; saveLS(LS.cfg, S.cfg); queueSync(800); }
   render();
 }
 
@@ -348,15 +348,115 @@ function setDot(cls, title) { const d = $("#syncDot"); if (!d) return; d.classNa
 function queueSync(ms = 1000) { clearTimeout(S.syncTimer); S.syncTimer = setTimeout(syncNow, ms); }
 async function syncNow(manual) {
   if (!isServer() || S.syncing) return;
+  if (!navigator.onLine && !/^http:\/\/(localhost|127\.|192\.168\.|10\.|172\.)/.test(serverUrl())) {
+    offlineState("📴 Χωρίς internet"); if (manual) toast("📴 Χωρίς internet – οι αλλαγές σου κρατιούνται εδώ και θα σταλούν μόλις επανέλθει");
+    clearTimeout(S.syncTimer); S.syncTimer = setTimeout(syncNow, 30000); return;
+  }
   S.syncing = true; setDot("busy", "Συγχρονισμός…");
   try {
     const j = await api("/api/sync", { data: S.data });
-    applyServer(j);
-    setDot("on", `✔ Συνδεδεμένο με ${serverUrl()} · ${new Date().toLocaleTimeString("el-GR")}`);
-    if (manual) toast("🔄 Συγχρονίστηκε");
+    applyServer(j); S.cfg.dirty = false; saveLS(LS.cfg, S.cfg);
+    const wasOff = S.fails > 0; S.fails = 0;
+    const qn = await flushPhotos();
+    setDot("on", `✔ Συνδεδεμένο με ${serverUrl()} · ${new Date().toLocaleTimeString("el-GR")}${qn ? ` · 📷 ${qn} φωτό περιμένουν` : ""}`);
+    if (manual || wasOff) toast(wasOff ? "✔ Η σύνδεση επανήλθε – όλα στάλθηκαν" : "🔄 Συγχρονίστηκε");
     if (j.undone && j.undone.length) toast("🔒 Ο ρόλος σου δεν επιτρέπει: " + j.undone.join(", "));
-  } catch (e) { setDot("err", e.message); if (manual) toast(e.message); }
-  finally { S.syncing = false; clearTimeout(S.syncTimer); S.syncTimer = setTimeout(syncNow, 30000); }
+    banner();
+  } catch (e) {
+    S.fails = (S.fails || 0) + 1;
+    if (/PIN/.test(e.message)) { setDot("err", e.message); toast(e.message); }
+    else { offlineState(e.message); if (manual || S.fails === 1) toast(e.message + " – οι αλλαγές σου κρατιούνται εδώ και θα σταλούν αυτόματα"); }
+  }
+  finally {
+    S.syncing = false; clearTimeout(S.syncTimer);
+    if (S.resync && !S.fails) { S.resync = false; S.syncTimer = setTimeout(syncNow, 300); return; }
+    S.syncTimer = setTimeout(syncNow, S.fails ? Math.min(300000, 15000 * 2 ** Math.min(S.fails - 1, 4)) : 30000);   // 15΄΄ → … → 5΄
+  }
+}
+function offlineState(msg) {
+  setDot("err", `${msg}${S.cfg.dirty ? " · ⏳ υπάρχουν αλλαγές που δεν στάλθηκαν" : ""} · νέα προσπάθεια αυτόματα`); banner(msg);
+}
+/** Λωρίδα κατάστασης όταν δεν υπάρχει σύνδεση (η εφαρμογή συνεχίζει να δουλεύει κανονικά). */
+function banner(msg) {
+  let b = $("#offBar");
+  if (!msg || !isServer()) { if (b) b.remove(); return; }
+  if (!b) { b = document.createElement("div"); b.id = "offBar"; b.className = "off-bar"; document.body.appendChild(b); b.onclick = () => syncNow(true); }
+  b.textContent = `${msg} · δουλεύεις κανονικά, οι αλλαγές${S.cfg.dirty ? " (⏳ εκκρεμούν)" : ""} σώζονται εδώ · πάτα για νέα προσπάθεια`;
+}
+
+/* ───────────────────────── 📷 φωτογραφίες: ουρά στη συσκευή (IndexedDB) → server → ☁ cloud */
+const PDB = { db: null };
+function pdb() {
+  if (PDB.db) return Promise.resolve(PDB.db);
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("siteleader", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("photos", { keyPath: "id" });
+    r.onsuccess = () => { PDB.db = r.result; res(r.result); }; r.onerror = () => rej(r.error);
+  });
+}
+async function pdbAll() { const db = await pdb(); return new Promise(res => { const q = db.transaction("photos").objectStore("photos").getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); }); }
+async function pdbPut(o) { const db = await pdb(); return new Promise((res, rej) => { const t = db.transaction("photos", "readwrite"); t.objectStore("photos").put(o); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function pdbDel(id) { const db = await pdb(); return new Promise(res => { const t = db.transaction("photos", "readwrite"); t.objectStore("photos").delete(id); t.oncomplete = res; t.onerror = res; }); }
+async function shrink(file, max = 1920) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise(res => c.toBlob(res, "image/jpeg", .82));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function queuePhotos(files, project, task, date, caption) {
+  let n = 0;
+  for (const f of files) {
+    try { const b = await shrink(f); await pdbPut({ id: newId(), project, task, date, caption: caption || "", blob: b, t: Date.now() }); n++; }
+    catch (e) { toast("✖ Μία φωτογραφία δεν διαβάστηκε"); }
+  }
+  if (n) { toast(`📷 ${n} φωτογραφίες στην ουρά – στέλνονται…`); flushPhotos(true); }
+}
+/** Στέλνει την ουρά· σβήνει από τη συσκευή μόνο ό,τι ο server επιβεβαίωσε. → πόσες μένουν */
+async function flushPhotos(report) {
+  if (!isServer() || S.phBusy) return 0;
+  S.phBusy = true; let q = [];
+  try {
+    q = await pdbAll(); let sent = 0;
+    for (const o of q) {
+      try {
+        const r = await fetch(serverUrl() + `/api/photo?project=${encodeURIComponent(o.project)}&task=${encodeURIComponent(o.task)}&caption=${encodeURIComponent(o.caption)}&date=${encodeURIComponent(o.date)}`,
+          { method: "POST", headers: { "X-PIN": S.cfg.pin || "", "X-Device": "web " + (S.cfg.device || ""), "Content-Type": "image/jpeg" }, body: o.blob });
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 401 || r.status === 403) { toast(j.msg || "⛔ Δεν επιτρέπεται"); break; }
+        if (!r.ok) break;
+        if (j.ok === false) toast("📷 " + (j.msg || "Η φωτογραφία δεν μπήκε"));
+        await pdbDel(o.id); sent++;
+      } catch (e) { break; }                   // 📡 εκτός σύνδεσης → μένουν στην ουρά
+    }
+    const left = q.length - sent;
+    if (report && sent) toast(`📷 Στάλθηκαν ${sent} φωτογραφίες${left ? ` · ${left} περιμένουν` : ""} ☁`);
+    if (report && !sent && left) toast(`📡 Χωρίς σύνδεση – ${left} φωτογραφίες περιμένουν με ασφάλεια σε αυτή τη συσκευή`);
+    if (sent) { S.resync = true; if (!S.syncing) queueSync(300); }      // να έρθουν οι φωτογραφίες στη λίστα
+    return left;
+  } catch (e) { return q.length; } finally { S.phBusy = false; }
+}
+const PH_URL = {};
+async function photoUrl(rel) {
+  if (PH_URL[rel]) return PH_URL[rel];
+  const r = await fetch(serverUrl() + "/files/" + rel.split("/").map(encodeURIComponent).join("/"), { headers: { "X-PIN": S.cfg.pin || "" } });
+  if (!r.ok) throw new Error(r.status === 503 ? "☁ στο cloud – χωρίς σύνδεση" : "δεν βρέθηκε");
+  return (PH_URL[rel] = URL.createObjectURL(await r.blob()));
+}
+function photoStrip(t) {
+  const phs = (t.photos || []).slice(-12).reverse();
+  if (!isServer()) return `<div class="faint small">📷 Οι φωτογραφίες χρειάζονται σύνδεση με τον server (⚙ Ρυθμίσεις) – ανεβαίνουν μετά μόνες τους στο ☁ cloud.</div>`;
+  return phs.length ? `<div class="ph-strip">${phs.map(ph => `<a class="ph" data-ph="${esc(ph.file)}" title="${esc((ph.date || "") + " " + (ph.caption || ""))}"><span>⏳</span></a>`).join("")}</div>`
+    : `<div class="faint small">Καμία φωτογραφία ακόμα.</div>`;
+}
+function bindPhotoStrip(root) {
+  $$("[data-ph]", root).forEach(a => {
+    photoUrl(a.dataset.ph).then(u => { a.innerHTML = `<img src="${u}" alt="">`; a.href = u; a.target = "_blank"; })
+      .catch(e => { a.innerHTML = `<span title="${esc(e.message)}">☁</span>`; });
+  });
 }
 function applyServer(j) {
   const before = canon(S.data);
@@ -606,7 +706,11 @@ function editTask(t) {
     ${fld("Προαπαιτούμενες εργασίες", `<select name="deps" multiple size="4">${others.map(x => opt(x.id, x.name, (t.deps || []).includes(x.id))).join("")}</select>`, true)}
     ${fld("Σημειώσεις", `<textarea name="notes">${esc(t.notes)}</textarea>`, true)}
    </div>
+   ${!isNew ? `<h3 style="margin-top:14px">📷 Φωτογραφίες (${(t.photos || []).length})</h3>${photoStrip(t)}
+     ${isServer() && can("diary") ? `<label class="btn small" style="margin-top:8px">📷 Προσθήκη<input type="file" id="phAdd" accept="image/*" multiple hidden></label>` : ""}` : ""}
    <div class="acts">${!isNew ? `<button class="btn danger" id="del">🗑 Διαγραφή</button>` : ""}<button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">💾 Αποθήκευση</button></div>`, b => {
+    bindPhotoStrip(b);
+    const pa = $("#phAdd", b); if (pa) pa.onchange = () => { const fs = Array.from(pa.files || []); if (fs.length) { closeModal(); queuePhotos(fs, p.id, t.id, today(), ""); } };
     $("#ok", b).onclick = () => {
       const name = fv(b, "name"); if (!name) return toast("✍ Γράψε όνομα εργασίας");
       const ps = fv(b, "plan_start"), pe = fv(b, "plan_end"), s = fv(b, "start"), e = fv(b, "end");
@@ -714,7 +818,8 @@ function editLog(e, taskId) {
    <datalist id="subl">${subs.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist><datalist id="trl">${TRADES.map(x => `<option value="${esc(x)}">`).join("")}</datalist>
    <h3 style="margin-top:16px">🚜 Μηχανήματα</h3>
    ${regM.length ? `<div class="chips">${regM.map(m => `<button class="chip" data-m="${esc(m.name)}">+ ${esc(m.name)}${m.plate ? " · " + esc(m.plate) : ""}</button>`).join("")}</div>` : ""}
-   <div class="form" style="margin-top:8px">${fld("Μηχανήματα (π.χ. «2 JCB, Φορτηγό x3»)", inp("machines", e.machines), true)}${fld("Σημειώσεις", `<textarea name="notes">${esc(e.notes)}</textarea>`, true)}</div>
+   <div class="form" style="margin-top:8px">${fld("Μηχανήματα (π.χ. «2 JCB, Φορτηγό x3»)", inp("machines", e.machines), true)}${fld("Σημειώσεις", `<textarea name="notes">${esc(e.notes)}</textarea>`, true)}
+    ${isServer() ? fld("📷 Φωτογραφίες (προαιρετικά)", `<input type="file" name="photos" accept="image/*" multiple>`, true) : ""}</div>
    <div class="acts">${!isNew ? `<button class="btn danger" id="del">🗑 Διαγραφή</button>` : ""}<button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">💾 Αποθήκευση</button></div>`, b => {
     const crewBox = $("#crew", b);
     const addRow = l => { crewBox.insertAdjacentHTML("beforeend", crewRow(l || {})); bindRm(); };
@@ -744,7 +849,9 @@ function editLog(e, taskId) {
       if (!t.start || t.start > d) t.start = d;
       if (fin || +e.pct === 100) { t.end = t.end && t.end > d ? t.end : d; t.progress = 100; }
       else if (e.pct !== "" && status(t) === "progress") t.progress = Math.max(+t.progress || 0, +e.pct);
+      const pf = $('[name="photos"]', b); const files = pf ? Array.from(pf.files || []) : [];
       closeModal(); commit(isNew ? "📓 Η καταγραφή αποθηκεύτηκε" : "💾 Αποθηκεύτηκε");
+      if (files.length) queuePhotos(files, p.id, tid, d, e.notes);
     };
     const del = $("#del", b); if (del) del.onclick = async () => {
       if (!await ask("🗑 Διαγραφή καταγραφής", "Σίγουρα;", "🗑 Διαγραφή", "Άκυρο", true)) return;
@@ -1086,6 +1193,7 @@ VIEWS.settings = {
     return `<h1>⚙ Ρυθμίσεις</h1><div class="grid cols-2">
      <div class="card"><h2>🖥 Σύνδεση με server ${srv ? '<span class="chip ok">✔ Συνδεδεμένο</span>' : '<span class="chip">📱 Τοπικά</span>'}</h2>
       ${srv ? `<p>Server: <b>${esc(serverUrl())}</b><br>Χρήστης: <b>${esc((S.me && S.me.name) || "—")}</b> · ${esc((S.me && S.me.label) || "")}</p>
+        <div id="cloudBox" class="hint" style="margin:10px 0">☁ …</div>
         <div class="row"><button class="btn primary" id="sNow">🔄 Συγχρονισμός τώρα</button><button class="btn danger" id="sOff">${ON_SERVER ? "🚪 Έξοδος" : "⏏ Αποσύνδεση"}</button></div>`
       : `<div class="form">${fld("Διεύθυνση server", inp("url", S.cfg.server || "", "url", 'placeholder="https://siteleader-1.xxxx.ts.net"'), true)}${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'))}${fld("Όνομα συσκευής", inp("dev", S.cfg.device || ""))}</div>
         <div class="row" style="margin-top:10px"><button class="btn primary" id="sCon">🔗 Σύνδεση</button></div>
@@ -1116,6 +1224,15 @@ VIEWS.settings = {
       try { await connect(url, pin); render(); } catch (e) { toast(e.message); b.disabled = false; b.textContent = "🔗 Σύνδεση"; }
     });
     on("sNow", () => syncNow(true));
+    const cb = $("#cloudBox", v);
+    if (cb) {
+      Promise.all([api("/api/cloud").catch(e => ({ err: e.message })), pdbAll().catch(() => [])]).then(([c, q]) => {
+        const qq = q.length ? `<br>📷 <b>${q.length}</b> φωτογραφίες σε αυτή τη συσκευή περιμένουν να σταλούν.` : "";
+        if (c.err) { cb.innerHTML = `☁ Κατάσταση cloud: ${esc(c.err)}${qq}`; return; }
+        cb.innerHTML = c.on ? `☁ <b>${esc(c.kind_label || "Cloud")}</b> · φάκελος «${esc(c.root || "")}» · ${esc(c.msg || "")}<br><span class="small">Στο cloud: ${c.files || 0} αρχεία · στον server περιμένουν: ${c.pending || 0}</span>${qq}`
+          : `☁ Cloud αρχείων: <b>ανενεργό</b> – τα αρχεία μένουν στον server. (Ενεργοποίηση από το PC: ⚙ Ρυθμίσεις → ☁ Cloud αρχείων.)${qq}`;
+      });
+    }
     on("sOff", async () => {
       if (ON_SERVER) { if (await ask("🚪 Έξοδος", "Να βγεις; Θα ζητηθεί ξανά PIN.", "🚪 Έξοδος")) { S.cfg.pin = ""; S.data = { projects: [], _deleted: {} }; S.snap = null; S.pid = null; disconnect(); } return; }
       if (await ask("⏏ Αποσύνδεση", "Η συσκευή σταματά να συγχρονίζει. Τα δεδομένα μένουν εδώ ως τοπικό αντίγραφο.", "⏏ Αποσύνδεση")) disconnect();
@@ -1169,7 +1286,8 @@ function init() {
   addEventListener("hashchange", render);
   addEventListener("resize", () => { clearTimeout(S.rz); S.rz = setTimeout(() => { if (["dash", "gantt"].includes(S.view) && $("#modal").hidden) render(); }, 200); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && isServer()) syncNow(); });
-  addEventListener("online", () => isServer() && syncNow());
+  addEventListener("online", () => { if (isServer()) syncNow(); });
+  addEventListener("offline", () => { if (isServer()) offlineState("📴 Χωρίς internet"); });
   render();
   if (isServer()) syncNow();
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => { });

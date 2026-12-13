@@ -87,4 +87,17 @@ class Prefs(ctx: Context) {
     fun enqueue(op: JSONObject) {
         val q = queue(); q.add(op); saveQueue(q)
     }
+
+    /** ☁ Αρχεία που έφτασαν στον server και περιμένουν επιβεβαίωση «ανέβηκε στο cloud» για να σβηστούν. */
+    @Synchronized
+    fun cloudWait(): MutableList<JSONObject> {
+        val a = runCatching { JSONArray(sp.getString("cloud_wait", "[]")) }.getOrDefault(JSONArray())
+        return (0 until a.length()).map { a.getJSONObject(it) }.toMutableList()
+    }
+
+    @Synchronized
+    fun saveCloudWait(l: List<JSONObject>) {
+        val a = JSONArray(); l.forEach { a.put(it) }
+        sp.edit().putString("cloud_wait", a.toString()).apply()
+    }
 }
