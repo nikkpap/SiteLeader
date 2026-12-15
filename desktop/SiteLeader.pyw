@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.10"
+APP_VERSION = "1.47.11"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1523,10 +1523,28 @@ def auto_weights(p):
             ds[t["id"]] = max(1, count_days(ps, pe, mode, hol))
     if not ds:
         return []
+    # 🟰 ίδια εργασία σε διαφορετικές θέσεις → ίδια βαρύτητα (μέση διάρκεια του «είδους»), ώστε οι θέσεις να συγκρίνονται
+    import re as _re
+    occ, key = {}, {}
+    for t in p["tasks"]:
+        if t.get("general"):
+            continue
+        nm = _sfold(_re.sub(r"\([^()]*\)\s*$", "", t.get("name") or ""))
+        k = (t.get("unit"), nm)
+        occ[k] = occ.get(k, 0) + 1
+        key[t["id"]] = (nm, occ[k])
+    grp = {}
+    for tid, d in ds.items():
+        if tid in key:
+            grp.setdefault(key[tid], []).append(d)
+    gmean = {k: sum(v) / len(v) for k, v in grp.items()}
+    for t in p["tasks"]:
+        if t["id"] in key and key[t["id"]] in gmean:
+            ds[t["id"]] = gmean[key[t["id"]]]
     mx = max(ds.values())
     ch = []
     for t in p["tasks"]:
-        if t["id"] in ds and not t.get("w_manual"):
+        if t["id"] in ds and not t.get("w_manual") and not t.get("general"):
             w = max(1, min(10, int(round(10 * ds[t["id"]] / mx))))
             if wgt(t) != w:
                 t["weight"] = w
@@ -9692,8 +9710,20 @@ def msp_day_mode(s):
 
 
 def msp_leaves(s, milestones=False):
-    return [t for t in s["tasks"] if t["level"] >= 1 and not t["summary"] and t["start"] and t["finish"]
-            and t["name"] and (milestones or not (t["milestone"] or t["days"] == 0))]
+    """Εργασίες-φύλλα. Ομάδα (summary) που έχει από κάτω ΜΟΝΟ γραμμές χωρίς όνομα μετρά ως εργασία
+    (π.χ. «Τοποθέτηση ξυλοτύπου λαιμού βάσεων» με 2 ανώνυμες υπο-γραμμές)."""
+    kids = {}
+    for t in s["tasks"]:
+        if t.get("parents"):
+            kids.setdefault(t["parents"][-1], []).append(t)
+
+    def leaf(t):
+        if not t["summary"]:
+            return True
+        ks = kids.get(t["uid"], [])
+        return bool(ks) and all(not (k.get("name") or "").strip() for k in ks)
+    return [t for t in s["tasks"] if t["level"] >= 1 and leaf(t) and t["start"] and t["finish"]
+            and (t["name"] or "").strip() and (milestones or not (t["milestone"] or t["days"] == 0))]
 
 
 def _anc_short(name):
@@ -9802,7 +9832,28 @@ def msp_apply(p, s, opts, library=()):
 
     one_name = " ".join((s.get("title") or "Χρονοδιάγραμμα").split())[:60] if one else ""
     weights = msp_weights(leaves, opts.get("weights", "dur"))
-    existing = {t.get("msp_uid"): t for t in p["tasks"] if t.get("msp_uid")} if upd else {}
+    existing = {}
+    if upd:
+        # 🔗 ίδιο ID χρονοδιαγράμματος σε >1 εργασίες (π.χ. αντιγραφή θέσης): κρατά τη σύνδεση μόνο αυτή που βρίσκεται
+        #    στη σωστή θέση του χρονοδιαγράμματος – οι υπόλοιπες αποσυνδέονται (μένουν ως δικές σου εργασίες)
+        cands = {}
+        for t in p["tasks"]:
+            if t.get("msp_uid"):
+                cands.setdefault(t["msp_uid"], []).append(t)
+        uname_of = {u["id"]: u["name"] for u in p["units"]}
+        want = {L["uid"]: _sfold(one_name or names.get(keyof[L["uid"]], "")) for L in leaves}
+
+        def _un(t):
+            return _sfold(uname_of.get(t.get("unit"), ""))
+        for uid, ts in cands.items():
+            wn = want.get(uid, "")
+            best = (next((t for t in ts if wn and _un(t) == wn), None)
+                    or next((t for t in ts if wn and (wn in _un(t) or _un(t) in wn)), None) or ts[0])
+            existing[uid] = best
+            for t in ts:
+                if t is not best:
+                    for k in ("msp_uid", "msp_name", "msp_deps", "snet", "wbs"):
+                        t.pop(k, None)
     by_uid, added, updated, moved = {}, 0, 0, 0
     grp_unit = {}                       # ομάδα χρονοδιαγράμματος → θέση (ακόμα κι αν το μετονόμασες)
     for L in msp_leaves(s, True):
