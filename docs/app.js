@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.47.4";
+const APP_VER = "1.47.5";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -828,9 +828,14 @@ VIEWS.diary = {
 async function toggleStop(p, d) {
   const i = (p.stop_days || []).findIndex(s => s.date === d);
   if (i >= 0) { p.stop_days.splice(i, 1); return commit("✔ Η διακοπή αφαιρέθηκε"); }
-  modal(`<h2>⛔ Ημέρα διακοπής ${fmtD(d)}</h2><div class="form">${fld("Αιτία", `<select name="r">${["Βροχή", "Χιόνι / παγετός", "Αργία", "Απεργία", "Έλλειψη υλικών", "Εντολή πελάτη", "Άλλο"].map(x => opt(x, x)).join("")}</select>`)}${fld("Σημείωση", inp("n", ""))}</div>
+  modal(`<h2>⛔ Ημέρα διακοπής ${fmtD(d)}</h2><div class="form">${fld("Αιτία", `<select name="r">${["Βροχή", "Παγετός / χιόνι", "Αργία", "Δεν ήρθαν υλικά", "Χωρίς συνεργείο", "Δεν εκτελέστηκαν εργασίες", "Απεργία", "Εντολή πελάτη", "Άλλο"].map(x => opt(x, x)).join("")}</select>`)}${fld("Σημείωση / αιτία για «Άλλο»", inp("n", ""))}</div>
    <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">⛔ Καταχώριση</button></div>`, b => {
-    $("#ok", b).onclick = () => { p.stop_days = p.stop_days || []; p.stop_days.push({ date: d, reason: [fv(b, "r"), fv(b, "n")].filter(Boolean).join(" – ") }); closeModal(); commit("⛔ Καταχωρίστηκε η διακοπή"); };
+    $("#ok", b).onclick = () => {
+      const r = fv(b, "r"), n = fv(b, "n");
+      if (r === "Άλλο" && !n) return toast("✍ Γράψε την αιτία στο πεδίο «Σημείωση»");
+      p.stop_days = p.stop_days || []; p.stop_days.push({ date: d, reason: r === "Άλλο" ? n : [r, n].filter(Boolean).join(" – ") });
+      closeModal(); commit("⛔ Καταχωρίστηκε η διακοπή");
+    };
   });
 }
 function editWeather(p, d) {

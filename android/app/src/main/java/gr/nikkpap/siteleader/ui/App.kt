@@ -1317,10 +1317,12 @@ fun StopDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Η μέρα δεν θα μετράει στις ημέρες των εργασιών.")
                 listOf("🌧 Βροχή" to Blue, "❄ Παγετός / χιόνι" to Color(0xFF8E44AD), "🎉 Αργία" to Green,
-                    "🚚 Δεν ήρθαν υλικά" to Orange, "👷 Χωρίς συνεργείο" to Grey).forEach { (t, c) ->
+                    "🚚 Δεν ήρθαν υλικά" to Orange, "👷 Χωρίς συνεργείο" to Grey,
+                    "🚫 Δεν εκτελέστηκαν εργασίες" to Navy).forEach { (t, c) ->
                     BigButton(t, c, Modifier.fillMaxWidth()) { onPick(t.substringAfter(' ')) }
                 }
-                OutlinedTextField(other, { other = it }, Modifier.fillMaxWidth(), label = { Text("Άλλο…") }, singleLine = true)
+                OutlinedTextField(other, { other = it }, Modifier.fillMaxWidth(), label = { Text("✏️ Άλλο (γράψε την αιτία)") },
+                    singleLine = true)
             }
         },
         confirmButton = { TextButton(onClick = { if (other.isNotBlank()) onPick(other.trim()) }, enabled = other.isNotBlank()) { Text("OK") } },

@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.4"
+APP_VERSION = "1.47.5"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -11922,9 +11922,13 @@ class StopQuickDialog(QDialog):
         g = QGridLayout()
         for i, (txt, col) in enumerate((("🌧 Βροχή", C_BLUE), ("❄ Παγετός / χιόνι", "#8e44ad"),
                                         ("🎉 Αργία", C_GREEN), ("🚚 Δεν ήρθαν υλικά", C_ORANGE),
-                                        ("👷 Χωρίς συνεργείο", C_GREY), ("✏️ Άλλο…", C_NAVY))):
+                                        ("👷 Χωρίς συνεργείο", C_GREY), ("🚫 Δεν εκτελέστηκαν εργασίες", "#7f8c8d"),
+                                        ("✏️ Άλλο…", C_NAVY))):
             b = big_button(txt, col, col, lambda _=False, txt=txt: self._pick(txt))
-            g.addWidget(b, i // 2, i % 2)
+            if txt.startswith("✏️"):
+                g.addWidget(b, (i + 1) // 2, 0, 1, 2)          # «Άλλο» σε όλο το πλάτος
+            else:
+                g.addWidget(b, i // 2, i % 2)
         lay.addLayout(g)
         b = QPushButton("Άκυρο")
         b.clicked.connect(self.reject)
@@ -11932,13 +11936,16 @@ class StopQuickDialog(QDialog):
 
     def _pick(self, txt):
         if txt.startswith("✏️"):
-            r, ok = QInputDialog.getText(self, "Αιτία", "Γιατί δεν δουλέψατε;")
+            r, ok = QInputDialog.getText(self, "✏️ Άλλο", "Γιατί δεν δουλέψατε; (γράψε την αιτία)")
             if not ok or not r.strip():
                 return
             self.reason = r.strip()
         else:
             self.reason = txt.split(" ", 1)[1]
         self.accept()
+
+
+STOP_REASONS = ["Βροχή", "Παγετός / χιόνι", "Αργία", "Δεν ήρθαν υλικά", "Χωρίς συνεργείο", "Δεν εκτελέστηκαν εργασίες"]
 
 
 class UnitDialog(QDialog):
@@ -23921,8 +23928,12 @@ class MainWindow(QMainWindow):
 
     def _stop_reason(self, d):
         ex = next((x for x in self.project.get("stop_days", []) if x.get("date") == d), None)
-        txt, ok = QInputDialog.getText(self, "⛔ Διακοπή", f"Αιτία για {fmt_date(d)}:",
-                                       text=(ex or {}).get("reason") or self._auto_reason(d) or "Βροχή")
+        opts = STOP_REASONS[:]
+        cur = (ex or {}).get("reason") or self._auto_reason(d) or "Βροχή"
+        if cur not in opts:
+            opts.insert(0, cur)
+        txt, ok = QInputDialog.getItem(self, "⛔ Διακοπή", f"Αιτία για {fmt_date(d)} (διάλεξε ή γράψε «Άλλο»):",
+                                       opts, opts.index(cur), True)
         if ok and txt.strip():
             self._stop_set(d, " ".join(txt.split()))
 
