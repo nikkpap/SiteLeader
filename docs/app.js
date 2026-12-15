@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.47.0";
+const APP_VER = "1.47.4";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -19,16 +19,16 @@ const MACHINE_TYPES = [["Mini εκσκαφέας (1–3 t)", 3], ["Mini φορτ
   ["Μπετονιέρα (βαρέλα)", 10], ["Αντλία σκυροδέματος", 14], ["Πασσαλομηχανή / γεωτρύπανο", 20], ["Γεννήτρια ~20 kVA", 4],
   ["Γεννήτρια ~100 kVA", 15], ["Αεροσυμπιεστής", 6], ["Δονητική πλάκα", 1]];
 const HS_DEFAULT_TPL = {
-  sub: [{ name: "1. Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", exp: true }, { name: "2. Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας" },
-    { name: "3. Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)" }, { name: "6. Πιστοποιητικά και έγγραφα εξοπλισμού" },
-    { name: "7. Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)" }, { name: "9. Βιβλίο ατυχημάτων (αθεώρητο)" },
-    { name: "11. Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)" }, { name: "12. Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)" },
-    { name: "14. Λίστα προσωπικού" }],
-  person: [{ name: "4. Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", exp: true }, { name: "8. Χρεωστικό έντυπο Μ.Α.Π." },
+  sub: [{ name: "Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", exp: true }, { name: "Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας" },
+    { name: "Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)" }, { name: "Πιστοποιητικά και έγγραφα εξοπλισμού" },
+    { name: "Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)" }, { name: "Βιβλίο ατυχημάτων (αθεώρητο)" },
+    { name: "Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)" }, { name: "Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)" },
+    { name: "Λίστα προσωπικού" }],
+  person: [{ name: "Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", exp: true }, { name: "Χρεωστικό έντυπο Μ.Α.Π." },
     { name: "Δελτίο καταλληλότητας – Παθολόγος", exp: true }, { name: "Δελτίο καταλληλότητας – Καρδιολόγος", exp: true }],
-  machine: [{ name: "5. Άδεια μηχανήματος" }, { name: "5. Ασφάλεια μηχανήματος", exp: true }, { name: "5. Τέλη χρήσης", exp: true },
-    { name: "5. Συντήρηση" }, { name: "5. Πιστοποιητικό ανυψωτικής ικανότητας", exp: true }, { name: "10. Φάρος" },
-    { name: "10. Ήχος οπισθοπορείας" }, { name: "10. Φαρμακείο" }, { name: "10. Τρίγωνο" }, { name: "10. Spill kit" }]
+  machine: [{ name: "Άδεια μηχανήματος" }, { name: "Ασφάλεια μηχανήματος", exp: true }, { name: "Τέλη χρήσης", exp: true },
+    { name: "Συντήρηση" }, { name: "Πιστοποιητικό ανυψωτικής ικανότητας", exp: true }, { name: "Φάρος" },
+    { name: "Ήχος οπισθοπορείας" }, { name: "Φαρμακείο" }, { name: "Τρίγωνο" }, { name: "Spill kit" }]
 };
 const CIVIL_KW_DEFAULT = "civil, πολιτικ, χωματ, εκσκαφ, εξυγιαν, σκυροδ, μπετ, θεμελ, βασε, βάσ, οπλισμ, ξυλοτυπ, καλουπ, επιχωσ, διαμορφ, αποξηλ, τσιμεντ, οδοποι, αποστραγγ, φρεατ, σωλην, τοιχ, περιφραξ, αμμοχαλ, ασφαλτ, κρασπεδ, πλακοστρ, κανάλ, καναλ, τάφρ, ταφρ";
 const ALL_CAPS = ["diary", "diary_all", "plan", "hs", "reports", "users", "settings"];
@@ -1098,7 +1098,7 @@ function editHs(p, id) {
   const reqs = hsReqs(hs, it), warn = +hs.warn || 10;
   modal(`<h2>${it.kind === "sub" ? "🏢" : it.kind === "person" ? "👤" : "🚜"} ${esc(it.name)}</h2>${it.sub ? `<div class="muted small">Υπεργολάβος: ${esc(it.sub)}</div>` : ""}
    <div class="stack" style="margin-top:10px">${reqs.map((r, i) => { const d = (it.docs || {})[r.name] || {}; const [st, days] = hsDocStatus(r, d, warn); const [cl, lb] = HS_CHIP[st];
-      return `<div class="card" style="padding:10px" data-r="${esc(r.name)}"><div class="row between"><b>${i + 1}. ${esc(hsShort(r.name))}</b><span class="chip ${cl}">${lb}${days != null ? ` (${days < 0 ? "πριν " + -days : days} ημ.)` : ""}</span></div>
+      return `<div class="card" style="padding:10px" data-r="${esc(r.name)}"><div class="row between"><b>${esc(hsShort(r.name))}</b><span class="chip ${cl}">${lb}${days != null ? ` (${days < 0 ? "πριν " + -days : days} ημ.)` : ""}</span></div>
        ${d.auto ? `<div class="small muted">🤖 ${esc(d.notes || "")}</div>` : `<div class="row" style="margin-top:6px"><label class="check"><input type="checkbox" name="ok" ${d.ok || (d.files || []).length ? "checked" : ""} ${ro ? "disabled" : ""}> ✔ Υπάρχει</label>
        <label class="check"><input type="checkbox" name="na" ${d.na ? "checked" : ""} ${ro ? "disabled" : ""}> Δεν απαιτείται</label>
        ${r.exp ? `<label class="row small">Λήξη <input type="date" name="exp" value="${esc(d.expiry || "")}" style="width:auto" ${ro ? "disabled" : ""}></label>` : ""}

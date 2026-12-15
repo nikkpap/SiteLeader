@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.3"
+APP_VERSION = "1.47.4"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -509,6 +509,10 @@ def migrate_project(p):
         p["units"] = [{"id": new_id(), "name": "Γενικά"}]
     for t in p["tasks"]:
         migrate_task(t, p)
+    hs_ = p.get("hs")
+    if isinstance(hs_, dict) and hs_.get("tpl") and int(hs_.get("tpl_v", 1)) == 2:   # 🔢 H&S χωρίς αρίθμηση
+        hs_strip_numbers(hs_)
+        hs_["tpl_v"] = 3
     return p
 
 
@@ -2522,42 +2526,42 @@ def apply_op(data, op, who=""):
 HS_KINDS = {"sub": "🏢 Υπεργολάβος", "person": "👷 Άτομο", "machine": "🚜 Μηχάνημα"}
 HS_DEFAULT_TPL = {   # σύμφωνα με το ΣΑΥ του έργου (λίστα απαιτούμενων εγγράφων υπεργολάβου)
     "sub": [
-        {"name": "1. Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", "exp": True,
+        {"name": "Αναγγελία Τεχνικού Ασφαλείας (sepenet.gr)", "exp": True,
          "hint": "Για το συγκεκριμένο έργο, Α΄ κατηγορία επικινδυνότητας, τηλέφωνο και email. Μηχανικός αντίστοιχης "
                  "ειδικότητας με τις εργασίες – όχι ο ίδιος ο εργοδότης."},
-        {"name": "2. Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας", "exp": False},
-        {"name": "3. Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)", "exp": False,
+        {"name": "Βιβλίο Υποδείξεων Τεχνικού Ασφαλείας", "exp": False},
+        {"name": "Επίσημη λίστα / συμφωνητικά προσωπικού (Έντυπο 4 ή αντίστοιχο)", "exp": False,
          "hint": "Αποδεικνύει ότι εργάζονται στην επιχείρηση ή συνεργάζονται με αυτή."},
-        {"name": "6. Πιστοποιητικά και έγγραφα εξοπλισμού", "exp": False,
+        {"name": "Πιστοποιητικά και έγγραφα εξοπλισμού", "exp": False,
          "hint": "π.χ. CE, έγγραφα ικριωμάτων, φορητών κλιμάκων, ανυψωτικού εξοπλισμού."},
-        {"name": "7. Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)", "exp": False,
+        {"name": "Μελέτη Εκτίμησης Επαγγελματικού Κινδύνου (Risk Assessment)", "exp": False,
          "hint": "Για τις εργασίες που θα εκτελέσει ο υπεργολάβος."},
-        {"name": "9. Βιβλίο ατυχημάτων (αθεώρητο)", "exp": False},
-        {"name": "11. Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)", "exp": False,
+        {"name": "Βιβλίο ατυχημάτων (αθεώρητο)", "exp": False},
+        {"name": "Ορισμός Υπεύθυνου Ασφαλείας (όχι ο Τεχνικός Ασφαλείας)", "exp": False,
          "hint": "Άτομο από το προσωπικό του υπεργολάβου που συνεργάζεται με τον Τεχνικό Ασφαλείας του εργοταξίου "
                  "και μεριμνά για την υλοποίηση των υποδείξεων."},
-        {"name": "12. Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)", "exp": False,
+        {"name": "Έντυπο υπογραφής ΣΑΥ (υπογεγραμμένο & σφραγισμένο)", "exp": False,
          "hint": "Από τον νόμιμο εκπρόσωπο της εταιρείας, αφού διαβαστεί και γίνει αποδεκτό το ΣΑΥ του έργου."},
-        {"name": "14. Λίστα προσωπικού", "exp": False}],
+        {"name": "Λίστα προσωπικού", "exp": False}],
     "person": [
-        {"name": "4. Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", "exp": True,
+        {"name": "Πιστοποιητικά προσωπικού (άδειες ειδικότητας)", "exp": True,
          "hint": "Αν το απαιτεί η εργασία τους (άδειες ηλεκτρολόγων κ.λπ.)."},
-        {"name": "8. Χρεωστικό έντυπο Μ.Α.Π.", "exp": False},
+        {"name": "Χρεωστικό έντυπο Μ.Α.Π.", "exp": False},
         {"name": "Δελτίο καταλληλότητας – Παθολόγος", "exp": True,
          "hint": "Ιατρική βεβαίωση παθολόγου ότι είναι υγιής και μπορεί να εργαστεί."},
         {"name": "Δελτίο καταλληλότητας – Καρδιολόγος", "exp": True,
          "hint": "Ιατρική βεβαίωση καρδιολόγου (και ότι δεν φέρει καρδιακό βηματοδότη)."}],
     "machine": [
-        {"name": "5. Άδεια μηχανήματος", "exp": False},
-        {"name": "5. Ασφάλεια μηχανήματος", "exp": True},
-        {"name": "5. Τέλη χρήσης", "exp": True},
-        {"name": "5. Συντήρηση", "exp": False},
-        {"name": "5. Πιστοποιητικό ανυψωτικής ικανότητας", "exp": True},
-        {"name": "10. Φάρος", "exp": False},
-        {"name": "10. Ήχος οπισθοπορείας", "exp": False},
-        {"name": "10. Φαρμακείο", "exp": False},
-        {"name": "10. Τρίγωνο", "exp": False},
-        {"name": "10. Spill kit", "exp": False}],
+        {"name": "Άδεια μηχανήματος", "exp": False},
+        {"name": "Ασφάλεια μηχανήματος", "exp": True},
+        {"name": "Τέλη χρήσης", "exp": True},
+        {"name": "Συντήρηση", "exp": False},
+        {"name": "Πιστοποιητικό ανυψωτικής ικανότητας", "exp": True},
+        {"name": "Φάρος", "exp": False},
+        {"name": "Ήχος οπισθοπορείας", "exp": False},
+        {"name": "Φαρμακείο", "exp": False},
+        {"name": "Τρίγωνο", "exp": False},
+        {"name": "Spill kit", "exp": False}],
 }
 HS_ST = {"ok": ("✔", "Εντάξει", "#27ae60"), "warn": ("⚠", "Λήγει σύντομα", "#e67e22"),
          "exp": ("⛔", "Έληξε", "#c0392b"), "miss": ("✖", "Λείπει", "#c0392b"), "na": ("➖", "Δεν απαιτείται", "#7f8c8d")}
@@ -2576,10 +2580,10 @@ def _hs_is_old(tpl):
 HS_FIT = [r for r in HS_DEFAULT_TPL["person"] if r["name"].startswith("Δελτίο καταλληλότητας")]
 
 
-def hs_req_label(name, i):
-    """Εμφάνιση με σωστή, συνεχόμενη αρίθμηση: «14. Λίστα προσωπικού» στη θέση 9 → «9. Λίστα προσωπικού»."""
+def hs_req_label(name, i=0):
+    """Εμφάνιση απαίτησης χωρίς αρίθμηση (οι απαιτήσεις είναι ήδη σε ομάδες: υπεργολάβος / άτομο / μηχάνημα)."""
     import re
-    return f"{i}. " + re.sub(r"^\s*\d+[.)]\s*", "", str(name or ""))
+    return re.sub(r"^\s*\d+[.)]\s*", "", str(name or "")).strip()
 
 
 def hs_short(name):
@@ -2614,7 +2618,47 @@ def hs_root(p, store=None):
         have = {r.get("name") for r in per}
         per.extend(copy.deepcopy(r) for r in HS_FIT if r["name"] not in have)
         hs["tpl_v"] = 2
+    if int(hs.get("tpl_v", 1)) < 3:              # 🔢 χωρίς αρίθμηση στα ονόματα (ομάδες αρκούν)
+        hs_strip_numbers(hs)
+        if store is not None and store.data.get("hs_tpl"):
+            for lst in store.data["hs_tpl"].values():
+                for r in lst:
+                    r["name"] = hs_short(r.get("name"))
+        hs["tpl_v"] = 3
     return hs
+
+
+def hs_strip_numbers(hs):
+    """«5. Άδεια μηχανήματος» → «Άδεια μηχανήματος» στο πρότυπο ΚΑΙ στα κλειδιά των εγγράφων (τα αρχεία μένουν συνδεδεμένα)."""
+    ren = {}
+    for k, lst in (hs.get("tpl") or {}).items():
+        seen, out = set(), []
+        for r in lst:
+            n = hs_short(r.get("name"))
+            if n and n != r.get("name"):
+                ren[r["name"]] = n
+            if n and n not in seen:
+                seen.add(n)
+                out.append(dict(r, name=n))
+        hs["tpl"][k] = out
+    for it in hs.get("items", []):
+        for x in it.get("extra_reqs") or []:
+            n = hs_short(x.get("name"))
+            if n != x.get("name"):
+                ren[x["name"]] = n
+                x["name"] = n
+        docs = it.get("docs") or {}
+        for old in [d for d in docs if hs_short(d) != d]:
+            new = hs_short(old)
+            if new in docs:                              # ήδη υπάρχει → ένωση αρχείων
+                docs[new].setdefault("files", [])
+                docs[new]["files"] += [f for f in docs[old].get("files", []) if f not in docs[new]["files"]]
+                for kk, vv in docs[old].items():
+                    docs[new].setdefault(kk, vv)
+            else:
+                docs[new] = docs[old]
+            del docs[old]
+    return ren
 
 
 def hs_reqs(hs, it):
@@ -20646,6 +20690,7 @@ class HsTemplateDialog(QDialog):
             t = QTableWidget(0, 3)
             t.setHorizontalHeaderLabels(["Απαίτηση", "Έχει λήξη", "Οδηγία / σχόλιο"])
             t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            t.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
             t.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
             t.verticalHeader().setVisible(False)
             for r in hs["tpl"].get(k, []):
@@ -20681,13 +20726,15 @@ class HsTemplateDialog(QDialog):
 
     def _row(self, t, name, exp, hint=""):
         r = t.rowCount(); t.insertRow(r)
-        t.setItem(r, 0, QTableWidgetItem(name))
+        it = QTableWidgetItem(hs_short(name))                  # εμφάνιση χωρίς τον παλιό αριθμό
+        it.setData(Qt.ItemDataRole.UserRole, name or "")       # το πλήρες αρχικό όνομα (κλειδί των εγγράφων)
+        t.setItem(r, 0, it)
         c_ = QTableWidgetItem(); c_.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
         c_.setCheckState(Qt.CheckState.Checked if exp else Qt.CheckState.Unchecked)
         t.setItem(r, 1, c_)
         t.setItem(r, 2, QTableWidgetItem(hint or ""))
         if not name:
-            t.editItem(t.item(r, 0))
+            t.setCurrentCell(r, 0); t.editItem(t.item(r, 0))
 
     def _del(self):
         t = self._t()
@@ -20698,10 +20745,11 @@ class HsTemplateDialog(QDialog):
         t = self._t(); r = t.currentRow(); j = r + d
         if r < 0 or not 0 <= j < t.rowCount():
             return
-        a = (t.item(r, 0).text(), t.item(r, 1).checkState(), t.item(r, 2).text())
-        b = (t.item(j, 0).text(), t.item(j, 1).checkState(), t.item(j, 2).text())
-        for row, (n, cs, hn) in ((r, b), (j, a)):
-            t.item(row, 0).setText(n); t.item(row, 1).setCheckState(cs); t.item(row, 2).setText(hn)
+        U = Qt.ItemDataRole.UserRole
+        a = (t.item(r, 0).text(), t.item(r, 0).data(U), t.item(r, 1).checkState(), t.item(r, 2).text())
+        b = (t.item(j, 0).text(), t.item(j, 0).data(U), t.item(j, 1).checkState(), t.item(j, 2).text())
+        for row, (n, orig, cs, hn) in ((r, b), (j, a)):
+            t.item(row, 0).setText(n); t.item(row, 0).setData(U, orig); t.item(row, 1).setCheckState(cs); t.item(row, 2).setText(hn)
         t.setCurrentCell(j, 0)
 
     def _import(self):
@@ -20733,8 +20781,8 @@ class HsTemplateDialog(QDialog):
             if not k or not r[1] or ds_fold(r[1]) in ("απαιτηση", "requirement"):
                 continue
             exp = ds_fold(r[2]) in ("ναι", "ν", "yes", "y", "x", "1", "λήξη", "ληξη", "true")
-            have = {self.tbl[k].item(i, 0).text() for i in range(self.tbl[k].rowCount())}
-            if r[1] not in have:
+            have = {ds_fold(self.tbl[k].item(i, 0).text()) for i in range(self.tbl[k].rowCount())}
+            if ds_fold(hs_short(r[1])) not in have:
                 self._row(self.tbl[k], r[1], exp, r[3]); n += 1
         QMessageBox.information(self, "Πρότυπο", f"Προστέθηκαν {n} απαιτήσεις." if n else
                                 "Δεν βρέθηκαν γραμμές. Στήλες: Κατηγορία (Υπεργολάβος / Άτομο / Μηχάνημα) · "
@@ -20769,7 +20817,12 @@ class HsTemplateDialog(QDialog):
         for k, t in self.tbl.items():
             seen, lst = set(), []
             for i in range(t.rowCount()):
-                n = " ".join((t.item(i, 0).text() if t.item(i, 0) else "").split())
+                it = t.item(i, 0)
+                n = " ".join((it.text() if it else "").split())
+                orig = (it.data(Qt.ItemDataRole.UserRole) or "") if it else ""
+                n = hs_short(n)                        # χωρίς αριθμούς
+                if n and hs_short(orig) == n and orig == n:
+                    n = orig
                 if n and n not in seen:
                     seen.add(n)
                     lst.append({"name": n, "exp": t.item(i, 1).checkState() == Qt.CheckState.Checked,
@@ -24383,7 +24436,7 @@ class MainWindow(QMainWindow):
                     suf = f" ({k})" if k > 1 else ""
                     if x["kind"] == "sub":
                         d = os.path.join(base, hs_fname(sub))
-                        nm = f"{i:02d} {hs_fname(hs_short(r['name']))}{suf}{ext}"
+                        nm = f"{hs_fname(hs_short(r['name']))}{suf}{ext}"
                     else:
                         grp = "Προσωπικό" if x["kind"] == "person" else "Μηχανήματα"
                         who = x["name"] + (f" ({x['plate']})" if x["kind"] == "machine" and x.get("plate") else "")
