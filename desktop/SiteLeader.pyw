@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.11"
+APP_VERSION = "1.47.12"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1538,7 +1538,7 @@ def auto_weights(p):
         if tid in key:
             grp.setdefault(key[tid], []).append(d)
     gmean = {k: sum(v) / len(v) for k, v in grp.items()}
-    for t in p["tasks"]:
+    for t in p["tasks"]:                # και όσες δεν έχουν ακόμα ημερομηνίες (π.χ. ευθυγράμμιση θέσεων)
         if t["id"] in key and key[t["id"]] in gmean:
             ds[t["id"]] = gmean[key[t["id"]]]
     mx = max(ds.values())
@@ -9796,6 +9796,82 @@ def msp_weights(leaves, mode="dur"):
     return {u: max(1, min(10, int(round(10 * d / mx)))) for u, d in ds.items()}
 
 
+def task_kind(t):
+    """«Είδος» εργασίας: όνομα χωρίς τόνους/κεφαλαία και χωρίς παρένθεση στο τέλος (π.χ. «(Ζυγός Εκτός)»)."""
+    return _sfold(re.sub(r"\([^()]*\)\s*$", "", t.get("name") or ""))
+
+
+def _task_touched(p, t, logged=None):
+    logged = logged if logged is not None else {x.get("task") for x in p.get("log", [])}
+    return bool(t["id"] in logged or t.get("start") or t.get("end") or (t.get("progress") or 0) > 0 or t.get("w_manual")
+                or any(c.get("done") for c in t.get("checklist") or []))
+
+
+def align_units(p):
+    """🟰 Οι θέσεις του ίδιου χρονοδιαγράμματος έχουν τις ίδιες εργασίες: το MS Project της εβδομάδας δείχνει μόνο
+    ένα «παράθυρο» (ό,τι τελείωσε ή δεν άρχισε ακόμα λείπει), οπότε κάθε θέση παίρνει όσες εργασίες κάθε είδους
+    έχει η «πληρέστερη» θέση (π.χ. 2 σκυροδετήσεις), και σβήνονται μόνο ανέγγιχτα διπλά αντίγραφα χωρίς σύνδεση.
+    → (προστέθηκαν, αφαιρέθηκαν)"""
+    if p.get("align_units") is False:
+        return 0, 0
+    tasks = [t for t in p["tasks"] if not t.get("general") and task_kind(t)]
+    units = [u["id"] for u in p["units"] if any(t.get("unit") == u["id"] and t.get("msp_uid") for t in tasks)]
+    if len(units) < 2:
+        return 0, 0
+    logged = {x.get("task") for x in p.get("log", [])}
+
+    def real(t):
+        return bool(t.get("msp_uid")) or _task_touched(p, t, logged)
+    by, kinds = {}, []
+    for t in tasks:
+        if t.get("unit") in units:
+            k = task_kind(t)
+            by.setdefault((t["unit"], k), []).append(t)
+            if k not in kinds:
+                kinds.append(k)
+    added = removed = 0
+    for k in kinds:
+        cnt = {u: sum(1 for t in by.get((u, k), []) if real(t)) for u in units}
+        target = max(cnt.values())
+        if not target:
+            continue                    # δικές σου εργασίες χωρίς χρονοδιάγραμμα: δεν πειράζονται
+        src_u = next(u for u in units if cnt[u] == target)
+        src = [t for t in by[(src_u, k)] if real(t)]
+        for u in units:
+            have = by.get((u, k), [])
+            if len(have) > target:      # ανέγγιχτο διπλό αντίγραφο (π.χ. από αντιγραφή θέσης)
+                for t in [x for x in reversed(have) if not real(x)][:len(have) - target]:
+                    p["tasks"].remove(t)
+                    have.remove(t)
+                    for x in p["tasks"]:
+                        if t["id"] in (x.get("deps") or []):
+                            x["deps"] = [i for i in x["deps"] if i != t["id"]]
+                    removed += 1
+            while len(have) < target:   # λείπει (δεν είναι ακόμα στο «παράθυρο» του χρονοδιαγράμματος αυτής της θέσης)
+                st = src[len(have)]
+                n = {"id": new_id(), "name": st["name"], "unit": u, "weight": st.get("weight", 1), "aligned": True,
+                     "category": st.get("category", ""), "uom": st.get("uom", ""),
+                     "checklist": [{"text": c.get("text", ""), "done": False} for c in st.get("checklist") or []]}
+                if st.get("w_manual"):
+                    n["w_manual"] = True
+                migrate_task(n, p)
+                # θέση: μετά την τελευταία του ίδιου είδους, αλλιώς μετά την εργασία που προηγείται στην «πηγή»
+                order = [x for x in p["tasks"] if x.get("unit") == src_u]
+                anchor = have[-1] if have else None
+                if anchor is None:
+                    for x in reversed(order[:order.index(st)]):
+                        m = [y for y in p["tasks"] if y.get("unit") == u and task_kind(y) == task_kind(x)]
+                        if m:
+                            anchor = m[-1]
+                            break
+                same = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == u]
+                i = p["tasks"].index(anchor) + 1 if anchor in p["tasks"] else ((same[-1] + 1) if same else len(p["tasks"]))
+                p["tasks"].insert(i, n)
+                have.append(n)
+                added += 1
+    return added, removed
+
+
 def msp_apply(p, s, opts, library=()):
     """Περνά το χρονοδιάγραμμα s στο έργο p.
     opts: update(bool), weights('dur'|'equal'), units('groups'|'one'), skip(set uid), unit_names{key:name},
@@ -9867,6 +9943,23 @@ def msp_apply(p, s, opts, library=()):
             uid_ = grp_unit.get(keyof[L["uid"]]) if upd and not one_name else None
             if uid_ not in {u["id"] for u in p["units"]}:
                 uid_ = unit_id(uname)
+            # 🟰 υπάρχει ήδη στη θέση η ίδια εργασία χωρίς σύνδεση (π.χ. ευθυγράμμιση ή χειροκίνητη) → συνδέεται αυτή
+            kd = task_kind({"name": nice_name(L["name"])})
+            pool = [x for x in p["tasks"] if upd and x.get("unit") == uid_ and not x.get("msp_uid") and not x.get("general")
+                    and task_kind(x) == kd and not x.get("end") and (x.get("progress") or 0) < 100]
+            pool.sort(key=lambda x: (not x.get("aligned"), _task_touched(p, x)))
+            if pool:
+                t = pool[0]
+                t["msp_uid"] = L["uid"]
+                t.pop("aligned", None)
+                existing[L["uid"]] = t
+                updated += 1
+                t["msp_name"] = L["name"]
+                t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
+                t["snet"] = ps.isoformat()
+                t["wbs"] = L.get("wbs", "")
+                by_uid[L["uid"]] = t
+                continue
             t = {"id": new_id(), "msp_uid": L["uid"], "name": nice_name(L["name"]), "weight": weights[L["uid"]],
                  "unit": uid_}
             lib = msp_lib_match(L["name"], library)
@@ -9948,6 +10041,7 @@ def msp_apply(p, s, opts, library=()):
         p["units"] = [u for u in p["units"] if u["id"] in used] or p["units"][:1]
     if not p["units"]:
         p["units"] = [{"id": new_id(), "name": "Γενικά"}]
+    al_add, al_del = align_units(p)
     hol = [d for d, _n in s.get("holidays", [])]
     p["auto_sched"] = True
     if s.get("work_time") and (not upd or not p.get("work_hours")):
@@ -9963,7 +10057,7 @@ def msp_apply(p, s, opts, library=()):
                      "imported": dt.datetime.now().isoformat(timespec="seconds"), "tasks": len(leaves),
                      "holidays": [d.isoformat() for d in hol][:400]}
     return {"added": added, "updated": updated, "moved": moved, "gone": gone, "units": len(p["units"]),
-            "tasks": len(leaves), "day_mode": mode}
+            "tasks": len(leaves), "day_mode": mode, "aligned": al_add, "dedup": al_del}
 
 
 def sched_info(p, c=None):
@@ -25142,7 +25236,12 @@ class MainWindow(QMainWindow):
         if st["updated"]:
             msg.append(f"🔄 {st['updated']} ενημερώθηκαν ({st['moved']} με νέες ημερομηνίες)")
         if st["gone"]:
-            msg.append(f"⚠ {st['gone']} εργασίες δεν υπάρχουν πια στο χρονοδιάγραμμα (δεν σβήστηκαν – δείτε τις)")
+            msg.append(f"✔ {st['gone']} εργασίες δεν είναι σε αυτό το χρονοδιάγραμμα (τελειωμένες ή επόμενες) – "
+                       f"κρατήθηκαν όπως ήταν, με την πρόοδό τους")
+        if st.get("aligned") or st.get("dedup"):
+            msg.append("🟰 Ίδιες εργασίες σε όλες τις θέσεις: " + ", ".join(x for x in (
+                f"+{st['aligned']} που δεν είχε ακόμα η κάθε θέση" if st.get("aligned") else "",
+                f"−{st['dedup']} διπλά ανέγγιχτα αντίγραφα" if st.get("dedup") else "") if x))
         msg += ["", "Τώρα πατάτε ▶ / ✔ στα πλακίδια όπως πάντα: η καμπύλη S, η καθυστέρηση και η εκτίμηση λήξης "
                     "βγαίνουν αυτόματα από το χρονοδιάγραμμα."]
         mark = len(self.undo_stack)              # ↶ η εισαγωγή = ένα βήμα αναίρεσης (ό,τι ακολουθήσει αναιρείται μαζί)
