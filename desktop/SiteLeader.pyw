@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.8"
+APP_VERSION = "1.47.9"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -12370,9 +12370,13 @@ class TodayPanel(QWidget):
         self.t_title = QLabel("<b style='font-size:15px'>🧱 Θέσεις / ζώνες</b>  "
                               f"<span style='color:{T['muted']}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>")
         tl.addWidget(self.t_title, 1)
-        self.t_title.hide()                          # 🧱 πλακίδια θέσεων: αφαιρέθηκαν από την αρχική (v1.47.7)
+        # 🧱 πλακίδια θέσεων: αφαιρέθηκαν από την αρχική – μένουν κρυφά ΜΕΣΑ στη σελίδα (όχι ως ξεχωριστό παράθυρο)
+        self._hidden_box = QWidget(self)
+        self._hidden_box.setLayout(tl)
         self.tiles = TilesArea()
-        self.tiles.hide()
+        tl.addWidget(self.tiles)
+        self._hidden_box.setVisible(False)
+        self._hidden_box.setFixedSize(0, 0)
         # σήμερα
         self.today = QLabel()
         self.today.setWordWrap(True)
