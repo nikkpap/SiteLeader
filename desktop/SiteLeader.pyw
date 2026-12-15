@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.7"
+APP_VERSION = "1.47.8"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2659,6 +2659,77 @@ def hs_strip_numbers(hs):
                 docs[new] = docs[old]
             del docs[old]
     return ren
+
+
+def _hs_has_docs(x):
+    return any(d.get("files") or (d.get("ok") and not d.get("auto")) or d.get("expiry") or d.get("na") or d.get("notes")
+               and not d.get("auto") for d in (x.get("docs") or {}).values())
+
+
+def hs_link_registry(hs, subs):
+    """🔗 Δένει κάθε φάκελο H&S με την εγγραφή του μητρώου (sid / rid) και ακολουθεί τις αλλαγές του:
+    μετονομασία εταιρείας/ατόμου/μηχανήματος, μετακίνηση σε άλλον υπεργολάβο, ανενεργός, διαγραφή.
+    Ό,τι σβήστηκε από το μητρώο: χωρίς έγγραφα → φεύγει · με έγγραφα → μένει ως ανενεργό (δεν χάνονται αρχεία)."""
+    ch = False
+    subs = [x for x in subs or [] if isinstance(x, dict) and x.get("name")]
+    items = hs.setdefault("items", [])
+    by_sid = {x.get("sid"): x for x in items if x.get("kind") == "sub" and x.get("sid")}
+    by_rid = {x.get("rid"): x for x in items if x.get("kind") != "sub" and x.get("rid")}
+    seen_s, seen_r = set(), set()
+    for s in subs:
+        sid = s.setdefault("id", new_id())
+        x = by_sid.get(sid) or next((y for y in items if y.get("kind") == "sub" and not y.get("sid")
+                                     and _sfold(y.get("name")) == _sfold(s["name"])), None)
+        if x is not None:
+            if x.get("sid") != sid:
+                x["sid"] = sid; ch = True
+            if x.get("name") != s["name"]:                    # ✏ μετονομασία εταιρείας → και τα «παιδιά» της
+                old = x["name"]
+                for y in items:
+                    if y.get("kind") != "sub" and _sfold(y.get("sub")) == _sfold(old):
+                        y["sub"] = s["name"]
+                x["name"] = s["name"]; ch = True
+            if bool(x.get("inactive")) != bool(s.get("inactive")):
+                x["inactive"] = bool(s.get("inactive")); ch = True
+            seen_s.add(id(x))
+        for kind, key in (("machine", "machines"), ("person", "people")):
+            for m in s.get(key) or []:
+                if not isinstance(m, dict) or not m.get("name"):
+                    continue
+                rid = m.setdefault("id", new_id())
+                y = by_rid.get(rid) or next((z for z in items if z.get("kind") == kind and not z.get("rid")
+                                             and _sfold(z.get("sub")) == _sfold(s["name"])
+                                             and _sfold(z.get("name")) == _sfold(m["name"])), None)
+                if y is None:
+                    continue                                     # νέο → το δημιουργεί ο κανονικός συγχρονισμός
+                upd = {"rid": rid, "name": m["name"], "sub": s["name"], "inactive": bool(m.get("inactive") or s.get("inactive"))}
+                for k_, v_ in upd.items():
+                    if y.get(k_) != v_:
+                        y[k_] = v_; ch = True
+                seen_r.add(id(y))
+    reg_sub = {_sfold(s["name"]) for s in subs}
+    keep = []
+    for x in items:
+        gone = False
+        if x.get("kind") == "sub":
+            if (x.get("sid") and id(x) not in seen_s) or (not x.get("sid") and _sfold(x.get("name")) not in reg_sub and subs):
+                kids = [y for y in items if y.get("kind") != "sub" and _sfold(y.get("sub")) == _sfold(x.get("name"))]
+                if not _hs_has_docs(x) and not any(_hs_has_docs(y) for y in kids):
+                    gone = True
+                elif not x.get("inactive"):
+                    x["inactive"] = True; ch = True
+        elif id(x) not in seen_r and (x.get("rid") or _sfold(x.get("sub")) in reg_sub):
+            if not _hs_has_docs(x):                               # 🗑 σβήστηκε από το μητρώο, χωρίς έγγραφα → φεύγει
+                gone = True
+            elif not x.get("inactive"):
+                x["inactive"] = True; ch = True
+        if gone:
+            ch = True
+        else:
+            keep.append(x)
+    if len(keep) != len(items):
+        items[:] = keep
+    return ch
 
 
 def hs_reqs(hs, it):
@@ -21030,14 +21101,15 @@ class HsPanel(QWidget):
         QTimer.singleShot(300, self.win.hs_mirror)          # 🗂 φάκελος H&S με αναγνώσιμη δομή
 
     def _sync_subs(self):
-        """Οι εργολάβοι του ημερολογίου εμφανίζονται και εδώ."""
+        """🔄 Αυτόματος συγχρονισμός μητρώο υπεργολάβων → H&S (το μητρώο είναι η πηγή):
+        μετονομασίες, μετακινήσεις, νέα / διαγραμμένα άτομα & μηχανήματα, στοιχεία εταιρείας."""
         hs = self.hs
+        added = hs_link_registry(hs, self.win.project.get("subs", []))
         have = {ds_fold(x["name"]) for x in hs["items"] if x["kind"] == "sub"}
-        added = False
         for s in self.win.project.get("subs", []):
             if s.get("name") and ds_fold(s["name"]) not in have:
                 hs["items"].append({"id": new_id(), "kind": "sub", "name": s["name"], "contact": s.get("phone", ""),
-                                    "docs": {}})
+                                    "docs": {}, "sid": s.get("id", "")})
                 have.add(ds_fold(s["name"])); added = True
         # 🏢 στοιχεία υπεργολάβου: το μητρώο είναι η πηγή (ό,τι υπήρχε μόνο στο H&S περνά πρώτα στο μητρώο)
         hsub = {ds_fold(x["name"]): x for x in hs["items"] if x["kind"] == "sub"}
@@ -21084,7 +21156,7 @@ class HsPanel(QWidget):
                             if kind == "machine" else {"role": m.get("role", ""), "phone": m.get("phone", "")})
                     if x is None:
                         x = {"id": new_id(), "kind": kind, "name": m["name"], "sub": s["name"], "docs": {},
-                             "inactive": bool(m.get("inactive")), **want}
+                             "inactive": bool(m.get("inactive")), "rid": m.get("id", ""), **want}
                         hs["items"].append(x); idx[k] = x; added = True
                     else:
                         for kk, vv in want.items():
@@ -23686,6 +23758,11 @@ class MainWindow(QMainWindow):
             self.project["subs"] = d.result()
             self._save()
             self.refresh_crew()
+            try:                                  # 🔄 αυτόματα και στο H&S (μετονομασίες, νέα / διαγραμμένα)
+                self.tab_hs.refresh()
+                self.refresh_hs_badge()
+            except Exception:
+                pass
 
     def refresh_log(self):
         p, c = self.project, self.calc
