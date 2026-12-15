@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.6"
+APP_VERSION = "1.47.7"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -12299,19 +12299,15 @@ class TodayPanel(QWidget):
         self.t_title = QLabel("<b style='font-size:15px'>🧱 Θέσεις / ζώνες</b>  "
                               f"<span style='color:{T['muted']}'>— πάτησε ένα πλακίδιο για λεπτομέρειες, ή το κουμπί για το επόμενο βήμα</span>")
         tl.addWidget(self.t_title, 1)
-        v.addLayout(tl)
+        self.t_title.hide()                          # 🧱 πλακίδια θέσεων: αφαιρέθηκαν από την αρχική (v1.47.7)
         self.tiles = TilesArea()
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        sa.setFrameShape(QFrame.Shape.NoFrame)
-        sa.setWidget(self.tiles)
-        v.addWidget(sa, 1)
+        self.tiles.hide()
         # σήμερα
         self.today = QLabel()
         self.today.setWordWrap(True)
         self.today.setStyleSheet(f"background:{T['surface']};border:1px solid {T['border']};border-radius:10px;padding:10px;color:{T['text']};")
         v.addWidget(self.today)
+        v.addStretch(1)
         self._guide_key = None
 
     def _dismiss(self):
