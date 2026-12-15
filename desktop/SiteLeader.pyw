@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.12"
+APP_VERSION = "1.47.13"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -7204,31 +7204,71 @@ def _cell_rgb(t, c):
     return (0.98 - 0.03 * p, 0.80 - 0.25 * p, 0.35 - 0.3 * p)
 
 
+def _wrap_lbl(s, w=14, lines=3):
+    """Ετικέτα γραφήματος σε λίγες γραμμές (σπάει σε λέξεις, κόβει μόνο ό,τι περισσεύει)."""
+    import textwrap
+    ls = textwrap.wrap(" ".join(str(s or "").split()), w, break_long_words=True) or [""]
+    if len(ls) > lines:
+        ls = ls[:lines]
+        ls[-1] = _short(ls[-1] + " …", w)
+    return "\n".join(ls)
+
+
+def _unit_labels(units):
+    """Ονόματα θέσεων χωρίς ό,τι είναι κοινό σε όλες (π.χ. «› Εργασίες Ζυγού 3»), για να φαίνεται η διαφορά."""
+    segs = [[x.strip() for x in (u.get("name") or "").split("›")] for u in units]
+    common = set(segs[0]).intersection(*segs[1:]) if len(segs) > 1 else set()
+    out = []
+    for u, sg in zip(units, segs):
+        keep = [x for x in sg if x not in common] or sg
+        out.append(" › ".join(keep))
+    return out
+
+
 def draw_matrix(fig, c, tasks=None):
     fig.clear()
-    units = [u for u in c.p["units"] if any(t.get("unit") == u["id"] for t in c.p["tasks"])]
-    names = c.task_names()
-    if not units or not names:
+    units = [u for u in c.p["units"] if any(t.get("unit") == u["id"] and not t.get("general") for t in c.p["tasks"])]
+    # στήλες = «είδος» εργασίας (ίδιο όνομα σε όλες τις θέσεις → μία στήλη· 2η ίδια εργασία → «(2η)»)
+    cols, lookup, occ = [], {}, {}
+    for t in c.p["tasks"]:
+        if t.get("general") or t.get("unit") not in {u["id"] for u in units}:
+            continue
+        kd = task_kind(t)
+        occ[(t.get("unit"), kd)] = n = occ.get((t.get("unit"), kd), 0) + 1
+        key = (kd, n)
+        if key not in [k for k, _l in cols]:
+            nm = re.sub(r"\([^()]*\)\s*$", "", t["name"]).strip()
+            cols.append((key, nm + (f" ({n}η)" if n > 1 else "")))
+        lookup[(t.get("unit"), key)] = t
+    if not units or not cols:
         return _empty(fig, "Θέσεις × Εργασίες")
-    lookup = {(t.get("unit"), t["name"]): t for t in c.p["tasks"]}
-    img = [[_cell_rgb(lookup.get((u["id"], n)), c) for n in names] for u in units]
+    img = [[_cell_rgb(lookup.get((u["id"], k)), c) for k, _l in cols] for u in units]
     ax = fig.add_subplot(111)
     ax.imshow(img, aspect="auto", interpolation="nearest")
-    if len(units) * len(names) <= 500:
+    if len(units) * len(cols) <= 500:
         for i, u in enumerate(units):
-            for j, n in enumerate(names):
-                t = lookup.get((u["id"], n))
+            for j, (k, _l) in enumerate(cols):
+                t = lookup.get((u["id"], k))
                 if t:
-                    ax.text(j, i, f"{c.progress(t)}", ha="center", va="center", fontsize=6.5,
-                            color="white" if task_status(t) == "done" else "#333")
-    ax.set_xticks(range(len(names)))
-    ax.set_xticklabels([_short(n, 18) for n in names], rotation=35, ha="right", fontsize=7)
+                    ax.text(j, i, f"{c.progress(t)}%", ha="center", va="center", fontsize=8,
+                            fontweight="bold", color="white" if task_status(t) == "done" else "#333")
+    n = len(cols)
+    # αναδίπλωση ανάλογα με το πραγματικό πλάτος κάθε στήλης (στενό παράθυρο → μικρότερα γράμματα / πλάγια)
+    col_pt = fig.get_figwidth() * 72 * 0.78 / n
+    fs = 7.5 if col_pt >= 70 else 6.5
+    wch = int(col_pt / (fs * 0.56))
+    rot = 0 if wch >= 11 else 40
+    ax.set_xticks(range(n))
+    ax.set_xticklabels([_wrap_lbl(lbl, wch, 4) if rot == 0 else _short(lbl, 26) for _k, lbl in cols],
+                       rotation=rot, ha="center" if rot == 0 else "right", rotation_mode="anchor" if rot else "default",
+                       fontsize=fs, linespacing=1.05)
     ax.set_yticks(range(len(units)))
-    ax.set_yticklabels([_short(u["name"], 14) for u in units], fontsize=7)
-    ax.set_xticks([x - 0.5 for x in range(1, len(names))], minor=True)
+    ax.set_yticklabels([_wrap_lbl(x, 22 if fig.get_figwidth() >= 6 else 13, 3) for x in _unit_labels(units)], fontsize=7.5)
+    ax.set_xticks([x - 0.5 for x in range(1, n)], minor=True)
     ax.set_yticks([y - 0.5 for y in range(1, len(units))], minor=True)
     ax.grid(which="minor", color="white", lw=1.2)
     ax.tick_params(which="minor", length=0)
+    ax.tick_params(which="major", length=0)
     ax.set_title("Θέσεις × Εργασίες (% προόδου)", fontsize=11, fontweight="bold")
     fig.tight_layout()
 
