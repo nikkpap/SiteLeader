@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.13"
+APP_VERSION = "1.47.14"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -7912,7 +7912,8 @@ def build_full_pdf(path, store, p, opts):
             _crew_pdf_section(k, story, p, log, "Προσωπικό ανά εργολάβο και ειδικότητα")
 
     # Σημειώσεις
-    notes_t = [(t, t.get("notes", "").strip()) for t in tasks if t.get("notes", "").strip()]
+    # οι σημειώσεις της καρτέλας εργασίας είναι εσωτερικές: μπαίνουν μόνο αν ζητηθούν ρητά
+    notes_t = [(t, t.get("notes", "").strip()) for t in tasks if t.get("notes", "").strip()] if opts.get("task_notes") else []
     if p.get("notes", "").strip() or notes_t:
         story.append(k.P("Σημειώσεις", k.h))
         if p.get("notes", "").strip():
@@ -12041,7 +12042,11 @@ class PdfOptionsDialog(QDialog):
         self.chk_matrix = QCheckBox("Πίνακας θέσεις × εργασίες"); self.chk_matrix.setChecked(True)
         self.chk_log = QCheckBox("Ημερήσιο ημερολόγιο"); self.chk_log.setChecked(bool(p.get("log")))
         self.chk_ph = QCheckBox("Φωτογραφίες"); self.chk_ph.setChecked(any(t.get("photos") for t in p["tasks"]))
-        for w in (self.chk_unit, self.chk_matrix, self.chk_log, self.chk_ph):
+        self.chk_tn = QCheckBox("📝 Εσωτερικές σημειώσεις εργασιών (από την καρτέλα της εργασίας)")
+        self.chk_tn.setChecked(False)
+        self.chk_tn.setToolTip("Οι σημειώσεις που γράφεις στην καρτέλα της εργασίας είναι δικές σου – δεν μπαίνουν στο PDF,\n"
+                               "εκτός αν το τσεκάρεις. Τα σχόλια της ημέρας γράφονται στο ημερολόγιο.")
+        for w in (self.chk_unit, self.chk_matrix, self.chk_log, self.chk_ph, self.chk_tn):
             lay.addWidget(w)
         bb = ok_cancel(self, "Δημιουργία PDF"); bb.accepted.connect(self.accept); lay.addWidget(bb)
 
@@ -24841,7 +24846,7 @@ class MainWindow(QMainWindow):
             return
         f = f if f.lower().endswith(".pdf") else f + ".pdf"
         opts = {"unit": self.cur_unit() if o.chk_unit.isChecked() else None, "matrix": o.chk_matrix.isChecked(),
-                "log": o.chk_log.isChecked(), "photos": o.chk_ph.isChecked()}
+                "log": o.chk_log.isChecked(), "photos": o.chk_ph.isChecked(), "task_notes": o.chk_tn.isChecked()}
         self._run_pdf(f, lambda: build_full_pdf(f, self.store, p, opts))
 
     def _fit_proj_combo(self):
