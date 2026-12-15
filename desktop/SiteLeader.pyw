@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.9"
+APP_VERSION = "1.47.10"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1708,6 +1708,8 @@ class Calc:
     def status_counts(tasks):
         c = {"todo": 0, "progress": 0, "done": 0}
         for t in tasks:
+            if t.get("general"):                 # ✏️ «Λοιπές / γενικές εργασίες» δεν μετρά
+                continue
             c[task_status(t)] += 1
         return c
 
@@ -21913,7 +21915,7 @@ class MainWindow(QMainWindow):
 
         # ── Tab εργασίες
         w1 = QWidget(); l1 = QVBoxLayout(w1)
-        hb = QHBoxLayout()
+        hbw = QWidget(); hb = FlowLayout(hbw, 6)          # 📐 κουμπιά σε σειρές: τίποτα κομμένο σε στενή οθόνη
         self.btn_add = QToolButton(); self.btn_add.setText("➕ Προσθήκη εργασίας ▾")
         self.btn_add.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_add.setStyleSheet("QToolButton{padding:7px 14px;font-weight:bold;background:#2e86de;color:white;border:none;"
@@ -21932,14 +21934,13 @@ class MainWindow(QMainWindow):
         self._btn(hb, "🔢 Σειρά", self.order_tasks, "Σειρά εργασιών του θεμελίου (π.χ. Τοπογράφος → Εκσκαφή → Εξυγίανση…) "
                   "με σύνδεση στη σειρά. Ή σύρετε μια εργασία με το ποντίκι μέσα στον πίνακα.")
         self._btn(hb, "🗑 Διαγραφή", self.delete_task)
-        hb.addStretch()
         self.btn_gantt = self._btn(hb, "📊 Gantt", self.toggle_gantt, "Διάγραμμα Gantt δίπλα στις εργασίες: σύρετε μια μπάρα "
                                    "για νέα έναρξη, την άκρη της για νέα διάρκεια · Ctrl+ροδέλα: ζουμ", edit=False)
         self.btn_gantt.setCheckable(True)
         self.btn_gantt.setChecked(bool(load_config().get("gantt_on", False)))
         self._btn(hb, "⊞", lambda: self._tasks_expand(True), "Άνοιγμα όλης της ανάλυσης (όλα τα επίπεδα)", edit=False)
         self._btn(hb, "⊟", lambda: self._tasks_expand(False), "Κλείσιμο της ανάλυσης", edit=False)
-        l1.addLayout(hb)
+        l1.addWidget(hbw)
         # 🧩 Πίνακας εργασιών σε μορφή δέντρου: ▸ ανοίγει την ανάλυση της εργασίας σε επίπεδα (όπως στην αναφορά PDF)
         self.table = TaskTree(self)
         self.table.setColumnCount(len(COLS))
@@ -23060,7 +23061,7 @@ class MainWindow(QMainWindow):
             self._add_part_rows(row, t, c)
         bg = QColor(T["primary"]); bg.setAlpha(38)
         for k, g in gnodes.items():
-            ts = gtasks[k]
+            ts = [x for x in gtasks[k] if not x.get("general")] or gtasks[k]   # ✏️ «Λοιπές» δεν μετρά στις εργασίες
             kk = c.status_counts(ts)
             ss = [parse_date(x.get("start")) for x in ts if parse_date(x.get("start"))]
             ee = [parse_date(x.get("end")) for x in ts if parse_date(x.get("end"))]
