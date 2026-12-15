@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.14"
+APP_VERSION = "1.47.15"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -7253,15 +7253,11 @@ def draw_matrix(fig, c, tasks=None):
                     ax.text(j, i, f"{c.progress(t)}%", ha="center", va="center", fontsize=8,
                             fontweight="bold", color="white" if task_status(t) == "done" else "#333")
     n = len(cols)
-    # αναδίπλωση ανάλογα με το πραγματικό πλάτος κάθε στήλης (στενό παράθυρο → μικρότερα γράμματα / πλάγια)
-    col_pt = fig.get_figwidth() * 72 * 0.78 / n
-    fs = 7.5 if col_pt >= 70 else 6.5
-    wch = int(col_pt / (fs * 0.56))
-    rot = 0 if wch >= 11 else 40
+    # ονόματα με κλίση, ολόκληρα (σε 2–3 γραμμές), ώστε να μη πέφτουν το ένα πάνω στο άλλο σε κανένα πλάτος
+    fs = 7.5 if fig.get_figwidth() / max(1, n) >= 0.9 else 6.5
     ax.set_xticks(range(n))
-    ax.set_xticklabels([_wrap_lbl(lbl, wch, 4) if rot == 0 else _short(lbl, 26) for _k, lbl in cols],
-                       rotation=rot, ha="center" if rot == 0 else "right", rotation_mode="anchor" if rot else "default",
-                       fontsize=fs, linespacing=1.05)
+    ax.set_xticklabels([_wrap_lbl(lbl, 30, 2) for _k, lbl in cols], rotation=40, ha="right",
+                       rotation_mode="anchor", fontsize=fs, linespacing=1.0)
     ax.set_yticks(range(len(units)))
     ax.set_yticklabels([_wrap_lbl(x, 22 if fig.get_figwidth() >= 6 else 13, 3) for x in _unit_labels(units)], fontsize=7.5)
     ax.set_xticks([x - 0.5 for x in range(1, n)], minor=True)
