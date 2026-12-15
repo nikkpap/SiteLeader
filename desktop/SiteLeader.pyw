@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.5"
+APP_VERSION = "1.47.6"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -11007,9 +11007,19 @@ class LogDialog(QDialog):
         f = QFormLayout()
         self.de = make_date_edit(e.get("date")); f.addRow("Ημερομηνία:", self.de)
         self.cb_t = QComboBox()
+        self._entry = entry
+        # ⛔ / ✏️ ειδικές επιλογές στην αρχή της λίστας
+        self.cb_t.addItem("🚫 Δεν εκτελέστηκαν εργασίες (η ημέρα δεν μετράει)", "__stop__")
+        self.cb_t.addItem("✏️ Άλλο – γενική εργασία (γράψε στις σημειώσεις τι έγινε)", "__other__")
+        self.cb_t.insertSeparator(2)
         for t in p["tasks"]:
+            if t.get("general"):
+                continue
             self.cb_t.addItem(f"{self.calc.unit_of(t)} · {t['name']}   [{STATUS_LABEL[task_status(t)]}]", t["id"])
-        self.cb_t.setCurrentIndex(max(0, self.cb_t.findData(e.get("task") or task_id)))
+        gt = next((t for t in p["tasks"] if t.get("general")), None)
+        want = e.get("task") or task_id
+        k_ = 1 if (gt and want and want == gt["id"]) else (self.cb_t.findData(want) if want else -1)
+        self.cb_t.setCurrentIndex(k_ if k_ >= 0 else (3 if self.cb_t.count() > 3 else 1))
         f.addRow("Εργασία:", self.cb_t)
         self.cb_part = QComboBox()
         self.lbl_part = QLabel("🧩 Ανάλυση:")
@@ -11107,6 +11117,9 @@ class LogDialog(QDialog):
         f.addRow(self.chk_done)
         self.lbl_w = QLabel(); self.lbl_w.setStyleSheet(f"color:{T['muted']};"); f.addRow("Καιρός:", self.lbl_w)
         lay.addLayout(f)
+        lay.addStretch(1)
+        self._form = f
+        self._rows_work = [hq, hp, hh_, wc, self.ed_m, self.mach_w, self.chk_done]
         bb = ok_cancel(self); bb.accepted.connect(self._ok); lay.addWidget(bb)
         self.cb_t.currentIndexChanged.connect(self._upd)
         self.de.dateChanged.connect(self._upd)
@@ -11284,7 +11297,30 @@ class LogDialog(QDialog):
         if self._h_auto:
             self.sp_h.setValue(work_hours(self._p_hours, self.de.date().toPyDate()))
 
+    GENERAL_NAME = "✏️ Λοιπές / γενικές εργασίες"
+
+    def _special(self):
+        d = self.cb_t.currentData()
+        return d if d in ("__stop__", "__other__") else None
+
+    def _general_task(self, create=False):
+        """✏️ «Άλλο»: μία κρυφή εργασία ανά έργο (βάρος 0 → δεν αλλάζει την πρόοδο)."""
+        t = next((x for x in self.p["tasks"] if x.get("general")), None)
+        if t is None and create:
+            t = {"id": new_id(), "unit": self.p["units"][0]["id"], "name": self.GENERAL_NAME, "weight": 0,
+                 "category": "Γενικά", "start": self.de.date().toString(Qt.DateFormat.ISODate),
+                 "end": self.de.date().toString(Qt.DateFormat.ISODate), "progress": 100, "general": True}
+            migrate_task(t, self.p)
+            self.p["tasks"].append(t)
+            self.calc = Calc(self.p)
+        return t or {"id": "", "name": self.GENERAL_NAME, "qty_total": 0, "general": True}
+
     def task(self):
+        sp = self._special()
+        if sp == "__other__":
+            return self._general_task()
+        if sp == "__stop__":
+            return {"id": "", "name": "", "qty_total": 0, "_stop": True}
         return self.calc.by_id.get(self.cb_t.currentData())
 
     def _fill_parts(self, *_):
@@ -11306,6 +11342,20 @@ class LogDialog(QDialog):
         t = self.task()
         if not t:
             return
+        sp = self._special()
+        f_ = self._form                              # 🚫 «δεν εκτελέστηκαν»: μένουν μόνο ημερομηνία + σχόλιο
+        for row_ in self._rows_work:
+            try:
+                f_.setRowVisible(row_, sp != "__stop__")
+            except Exception:
+                pass
+        if sp == "__stop__":
+            self.cb_part.setVisible(False); self.lbl_part.setVisible(False)
+        else:
+            self._fill_parts()
+        self.chk_done.setVisible(sp is None)
+        self.ed_n.setPlaceholderText({"__stop__": "Αιτία / σχόλιο (προαιρετικά)",
+                                      "__other__": "✍ Γράψε τι έγινε (υποχρεωτικό), π.χ. καθαρισμός εργοταξίου"}.get(sp, ""))
         q = float(t.get("qty_total") or 0)
         self.sp_q.setEnabled(q > 0)
         self.sp_q.setSuffix(f" {t.get('uom', '')}")
@@ -11318,9 +11368,31 @@ class LogDialog(QDialog):
         self.lbl_w.setText(weather_short(w) or "— (λήψη από την καρτέλα «Καιρός & Διακοπές»)")
 
     def _ok(self):
+        sp = self._special()
+        if sp == "__stop__":                       # 🚫 η ημέρα δηλώνεται διακοπή (δεν μπαίνει εγγραφή εργασίας)
+            d = self.de.date().toString(Qt.DateFormat.ISODate)
+            note = " ".join(self.ed_n.toPlainText().split())
+            reason = "Δεν εκτελέστηκαν εργασίες" + (f" – {note}" if note else "")
+            par = self.parent()
+            if self._entry is not None and self._entry in self.p.get("log", []):
+                self.p["log"].remove(self._entry)
+            if hasattr(par, "_stop_set"):
+                par._stop_set(d, reason)
+            else:
+                st = self.p.setdefault("stop_days", [])
+                st[:] = [x for x in st if x.get("date") != d] + [{"date": d, "reason": reason}]
+            self.reject()
+            return
+        if sp == "__other__" and not self.ed_n.toPlainText().strip():
+            QMessageBox.warning(self, "✏️ Άλλο", "Γράψε στις «Σημειώσεις» τι έγινε (π.χ. καθαρισμός εργοταξίου).")
+            self.ed_n.setFocus()
+            return
         t = self.task()
         if not t:
             QMessageBox.warning(self, "Ημερολόγιο", "Δεν υπάρχουν εργασίες – προσθέστε πρώτα εργασίες.")
+            return
+        if sp == "__other__":
+            self.accept()
             return
         if self.chk_done.isChecked() and checklist_open(t):
             QMessageBox.warning(self, "Λίστα ελέγχου", "Η εργασία δεν μπορεί να κλείσει – εκκρεμούν:\n\n• " +
@@ -11334,7 +11406,7 @@ class LogDialog(QDialog):
         self.accept()
 
     def result(self, base=None):
-        t = self.task()
+        t = self._general_task(create=True) if self._special() == "__other__" else self.task()
         e = dict(base or {"id": new_id()})
         e["date"] = self.de.date().toString(Qt.DateFormat.ISODate)
         e["task"] = t["id"]
@@ -23695,6 +23767,8 @@ class MainWindow(QMainWindow):
 
     def _apply_log(self, e, done):
         p = self.project
+        if e["task"] not in self.calc.by_id:            # νέα εργασία (π.χ. ✏️ «Άλλο») → ανανέωση
+            self.calc = Calc(p)
         t = self.calc.by_id[e["task"]]
         d = parse_date(e["date"])
         part = next((x for x in parts_of(t) if x["id"] == e.get("part")), None) if e.get("part") else None
