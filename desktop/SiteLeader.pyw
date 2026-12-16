@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.51.0"
+APP_VERSION = "1.51.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -125,7 +125,7 @@ def _splash_tk(miss):
     try:
         root.attributes("-topmost", True)
     except Exception:
-        pass
+        log_quiet()
     cv = tk.Canvas(root, width=W, height=H, highlightthickness=0, bd=0, bg="#0f1b2d")
     cv.pack(fill="both", expand=True)
 
@@ -208,7 +208,7 @@ def _splash_tk(miss):
             if not ok_pip:
                 subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"], capture_output=True, creationflags=flags)
         except Exception:
-            pass
+            log_quiet()
         n = len(miss)
         for i, pkg in enumerate(miss):
             state["text"] = f"Εγκατάσταση {i + 1}/{n}:  {_PKG_LABEL.get(pkg, pkg)}…"
@@ -253,7 +253,7 @@ def bootstrap():
     try:
         site.addsitedir(site.getusersitepackages())
     except Exception:
-        pass
+        log_quiet()
     subprocess.Popen([sys.executable, os.path.abspath(__file__)] + sys.argv[1:] + ["--after-install"])
     sys.exit(0)
 
@@ -367,6 +367,35 @@ def wmo_plain(code):
 # ════════════════════════════════════════════════════════════════════
 #  4. ΡΥΘΜΙΣΕΙΣ, ΑΠΟΘΗΚΕΥΣΗ, ΚΛΕΙΔΩΜΑ
 # ════════════════════════════════════════════════════════════════════
+
+# ── 🪲 σιωπηλά σφάλματα → error.log (αντί να χάνονται) ───────────────────────────────
+_ERRLOG = {"dir": None, "seen": {}, "n": 0}
+
+
+def log_quiet(where=""):
+    """Καλείται μέσα σε except που συνεχίζει κανονικά: γράφει μία γραμμή στο error.log.
+    Ίδιο σημείο το πολύ μία φορά ανά ώρα · αρχείο έως 2 MB (μετά → error.log.1)."""
+    try:
+        import traceback
+        t, v, tb = sys.exc_info()
+        if t is None:
+            return
+        fr = traceback.extract_tb(tb)[-1] if tb else None
+        key = f"{fr.lineno if fr else 0}:{t.__name__}"
+        now = time.time()
+        if now - _ERRLOG["seen"].get(key, 0) < 3600:
+            return
+        _ERRLOG["seen"][key] = now
+        d = _ERRLOG["dir"] or local_dir()
+        fn = os.path.join(d, "error.log")
+        if os.path.exists(fn) and os.path.getsize(fn) > 2_000_000:
+            os.replace(fn, fn + ".1")
+        with open(fn, "a", encoding="utf-8") as f:
+            f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} · v{APP_VERSION} · ⚠ {where or (fr.name if fr else '')}"
+                    f" (γρ. {fr.lineno if fr else '?'}) · {t.__name__}: {str(v)[:300]}\n")
+    except Exception:       # το log δεν πρέπει ποτέ να ρίξει την εφαρμογή
+        pass
+
 def local_dir():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     d = os.path.join(base, APP_NAME)
@@ -380,12 +409,12 @@ def local_dir():
                     try:
                         shutil.copy2(os.path.join(old, name), os.path.join(d, name))
                     except Exception:
-                        pass
+                        log_quiet()
             if os.path.isdir(os.path.join(old, "photos")):
                 try:
                     shutil.copytree(os.path.join(old, "photos"), os.path.join(d, "photos"), dirs_exist_ok=True)
                 except Exception:
-                    pass
+                    log_quiet()
             try:
                 cfgp = os.path.join(d, "config.json")
                 if os.path.exists(cfgp):
@@ -396,7 +425,7 @@ def local_dir():
                         with open(cfgp, "w", encoding="utf-8") as fh:
                             json.dump(cfg, fh, ensure_ascii=False, indent=2)
             except Exception:
-                pass
+                log_quiet()
     return d
 
 
@@ -457,7 +486,7 @@ def migrate_role_layout(mode):
             if time.time() - float(json.load(f).get("beat", 0)) < 180:
                 return False                     # ανοιχτό αυτή τη στιγμή σε άλλο παράθυρο → την επόμενη φορά
     except Exception:
-        pass
+        log_quiet()
     os.makedirs(dst, exist_ok=True)
     for n in _ROLE_ITEMS:
         a_, b_ = os.path.join(root, n), os.path.join(dst, n)
@@ -530,13 +559,13 @@ def load_config():
             try:
                 cfg["login_h"] = dict(pin_hash(old), id=cfg["login_remember"])
             except Exception:
-                pass
+                log_quiet()
         cfg.pop("login_pin", None)
         cfg["pin_is_login"] = True
         try:
             save_config(cfg)
         except Exception:
-            pass
+            log_quiet()
     if cfg.get("pin_is_login"):
         dict.__setitem__(cfg, "server_pin", _SESSION["pin"])
         cfg._orig["server_pin"] = _SESSION["pin"]
@@ -864,7 +893,7 @@ class Store:
             try:
                 shutil.copy2(old, self.file)   # μεταφορά δεδομένων SiteProgress
             except Exception:
-                pass
+                log_quiet()
         self.load()
 
     def db_path(self, pid):
@@ -876,7 +905,7 @@ class Store:
             try:
                 sig.append((f, os.path.getmtime(f), os.path.getsize(f)))
             except Exception:
-                pass
+                log_quiet()
         return tuple(sig)
 
     def load(self):
@@ -909,7 +938,7 @@ class Store:
                     try:
                         os.replace(path, path + f".corrupt_{int(time.time())}")
                     except Exception:
-                        pass
+                        log_quiet()
                     continue
                 if not p.get("id"):
                     continue
@@ -926,7 +955,7 @@ class Store:
                     if not os.path.exists(bak):
                         shutil.copy2(self.file, bak)
                 except Exception:
-                    pass
+                    log_quiet()
             self.data["projects"] = projects
             migrate_library(self.data["library"])
             for p in self.data["projects"]:
@@ -950,7 +979,7 @@ class Store:
                 try:
                     cb(self.snapshot, self.data)
                 except Exception:
-                    pass
+                    log_quiet()
             if stamp_changes:
                 stamp(self.snapshot, self.data)
             for p in self.data.get("projects", []):
@@ -984,7 +1013,7 @@ class Store:
                     try:
                         os.replace(src, os.path.join(dd, f"{pid}_{int(time.time())}.sqlite"))
                     except Exception:
-                        pass
+                        log_quiet()
                 self._rows.pop(pid, None)
             self.mtime = os.path.getmtime(self.file)
             self.sig = self._disk_sig()
@@ -1045,7 +1074,7 @@ class Store:
                     if r and os.path.exists(r):
                         return r
                 except Exception:
-                    pass
+                    log_quiet()
         return p
 
     @property
@@ -1074,7 +1103,7 @@ def write_lock(data_dir, who):
         with open(os.path.join(data_dir, LOCK_NAME), "w", encoding="utf-8") as f:
             json.dump({"who": who, "beat": time.time()}, f)
     except Exception:
-        pass
+        log_quiet()
 
 
 def remove_lock(data_dir, who):
@@ -1083,7 +1112,7 @@ def remove_lock(data_dir, who):
         try:
             os.remove(os.path.join(data_dir, LOCK_NAME))
         except Exception:
-            pass
+            log_quiet()
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -1101,7 +1130,7 @@ def parse_date(s):
         try:
             return dt.datetime.strptime(s[:10] if f == "%Y-%m-%d" else s, f).date()
         except Exception:
-            pass
+            log_quiet()
     return None
 
 
@@ -2111,7 +2140,7 @@ def merge(a, b):
             if x.get("lg_moves") or y.get("lg_moves"):
                 p["lg_moves"] = mlist(x.get("lg_moves", []), y.get("lg_moves", []), lambda e: f"lgm:{e['id']}")
             if x.get("punch") or y.get("punch"):             # 📌 εκκρεμότητες
-                p["punch"] = mlist(x.get("punch", []), y.get("punch", []), lambda e: f"pun:{e['id']}")
+                p["punch"] = punch_fix_numbers(mlist(x.get("punch", []), y.get("punch", []), lambda e: f"pun:{e['id']}"))
             for k_, pf_ in (("measure", "msr"), ("drawings", "drw")):   # 📐 μετρήσεις · 🗂 σχέδια
                 if x.get(k_) or y.get(k_):
                     p[k_] = mlist(x.get(k_, []), y.get(k_, []), lambda e, pf_=pf_: f"{pf_}:{e['id']}")
@@ -2610,6 +2639,20 @@ PUNCH_ST = {"open": "🔴 Ανοιχτή", "done": "🟠 Έγινε – για �
 PUNCH_PRIO = {"high": "❗ Υψηλή", "normal": "Κανονική", "low": "Χαμηλή"}
 
 
+def punch_fix_numbers(lst):
+    """Δύο συσκευές χωρίς σύνδεση μπορεί να δώσουν τον ίδιο αριθμό: κρατά τον αριθμό η παλαιότερη,
+    η νεότερη παίρνει τον επόμενο ελεύθερο (ντετερμινιστικά – ίδιο αποτέλεσμα σε κάθε συσκευή)."""
+    seen, top = set(), max([int(x.get("no") or 0) for x in lst] + [0])
+    for x in sorted(lst, key=lambda e: (int(e.get("no") or 0), e.get("created", ""), e.get("_u", 0), e.get("id", ""))):
+        n = int(x.get("no") or 0)
+        if n <= 0 or n in seen:
+            top += 1
+            x["no"] = top
+            n = top
+        seen.add(n)
+    return lst
+
+
 def punch_next_no(p):
     return max([int(x.get("no") or 0) for x in p.get("punch", [])] + [0]) + 1
 
@@ -3027,11 +3070,13 @@ def lg_add_item(p, it, who=""):
     code = str(it.get("code") or "").strip()
     items = p.setdefault("lg_items", [])
     ex = lg_find_item(p, iid=it.get("id")) if it.get("id") else None
+    by_id = ex is not None
     if ex is None and code:
         ex = lg_find_item(p, code=code)
     if ex is not None:
+        # με id = επεξεργασία · μόνο με κωδικό (π.χ. κινητό με παλιά λίστα) = συμπλήρωση κενών, όχι αντικατάσταση
         for k in ("name", "kind", "unit", "code", "min", "sub", "notes"):
-            if k in it and it[k] not in (None, ""):
+            if k in it and it[k] not in (None, "") and (by_id or ex.get(k) in (None, "")):
                 ex[k] = name if k == "name" else it[k]
         return True, f"✏ {ex['name']}", ex
     x = {"id": it.get("id") or new_id(), "name": name, "kind": it.get("kind") if it.get("kind") in LG_KINDS else "material",
@@ -3631,10 +3676,15 @@ def build_view(data, pid=None, user=None):
         "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20],
     }
     out["project"].update(extra)
-    out["project"]["lg"] = lg_summary(p)              # 📦 logistics
-    out["project"]["modules"] = mods_for(p, user)      # 🧩 ενεργά στο έργο ∩ επιτρεπτά για τον χρήστη
-    out["project"]["punch"] = punch_view(p)            # 📌 εκκρεμότητες
-    out["project"]["drawings"] = drawings_view(p)      # 🗂 σχέδια (τελευταία αναθεώρηση)
+    mm = mods_for(p, user)                             # 🧩 ενεργά στο έργο ∩ επιτρεπτά για τον χρήστη
+    out["project"]["modules"] = mm
+    # μόνο ό,τι επιτρέπεται στέλνεται στη συσκευή
+    out["project"]["lg"] = lg_summary(p) if mm.get("logistics") else {"items": [], "recent": [], "gate": [], "subs": []}
+    out["project"]["punch"] = punch_view(p) if mm.get("punch") else []
+    out["project"]["drawings"] = drawings_view(p) if mm.get("drawings") else []
+    if not mm.get("hs"):
+        out["project"]["hs"] = []
+        out["project"].pop("hs_alerts", None)
     return out
 
 
@@ -3718,19 +3768,19 @@ def local_ips():
             out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
             ips += [x for x in out if "." in x]
         except Exception:
-            pass
+            log_quiet()
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
         ips.append(s.getsockname()[0])
         s.close()
     except Exception:
-        pass
+        log_quiet()
     try:
         for x in socket.gethostbyname_ex(socket.gethostname())[2]:
             ips.append(x)
     except Exception:
-        pass
+        log_quiet()
     seen = []
     for x in ips:
         if x not in seen and not x.startswith("127.") and not x.startswith("169.254."):
@@ -3835,7 +3885,7 @@ def server_kind():
             with open("/proc/device-tree/model", encoding="utf-8", errors="ignore") as f:
                 model = f.read().strip("\x00 \n")
         except Exception:
-            pass
+            log_quiet()
         if os.path.isfile("/usr/local/bin/siteleader") or model:
             return "board", model or "Linux πλακέτα"
         return "linux", "Linux PC"
@@ -3904,7 +3954,7 @@ def ts_peers():
             if ip4:
                 out.append((ip4, (pe.get("DNSName") or "").rstrip("."), pe.get("HostName") or ""))
     except Exception:
-        pass
+        log_quiet()
     return out
 
 
@@ -4101,7 +4151,7 @@ def tailscale_urls(port):
         if dn:
             out.append(f"http://{dn}:{port}")
     except Exception:
-        pass
+        log_quiet()
     _TS_URLS.update(t=time.time(), port=port, urls=out)
     return out
 
@@ -4247,7 +4297,7 @@ def _mem():
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
             return {"total": m.tot, "used": m.tot - m.av}
     except Exception:
-        pass
+        log_quiet()
     return None
 
 
@@ -4263,7 +4313,7 @@ def _temp():
                 if 0 < c < 130:
                     best = max(best or 0, c)
     except Exception:
-        pass
+        log_quiet()
     return round(best, 1) if best is not None else None
 
 
@@ -4293,7 +4343,7 @@ def _sys_uptime():
             import ctypes
             return ctypes.windll.kernel32.GetTickCount64() / 1000.0
     except Exception:
-        pass
+        log_quiet()
     return None
 
 
@@ -4313,7 +4363,7 @@ def _gateway():
                 g = int(f[2], 16)
                 return ".".join(str((g >> (8 * i)) & 255) for i in range(4))
     except Exception:
-        pass
+        log_quiet()
     return None
 
 
@@ -4362,7 +4412,7 @@ def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader", p
         try:
             os.remove(os.path.join(bdir, f))
         except Exception:
-            pass
+            log_quiet()
     return fn, n
 
 
@@ -4433,7 +4483,7 @@ def restore_backup(store, src):
                 try:
                     os.remove(os.path.join(store.pdir, f))
                 except Exception:
-                    pass
+                    log_quiet()
         zf.extractall(store.dir, [n_ for n_ in names if not n_.startswith("_pc_settings/")])
         store._rows = {}
         store._main_json = None
@@ -4511,7 +4561,7 @@ class AdminJob:
             try:
                 self.proc.kill()
             except Exception:
-                pass
+                log_quiet()
 
     def send(self, text):
         try:
@@ -4617,7 +4667,7 @@ class ServerAdmin:
             with open(p, "a", encoding="utf-8") as f:
                 f.write(f"{dt.datetime.now().isoformat(timespec='seconds')}\t{ip}\t{what}\t{cmd}\n")
         except Exception:
-            pass
+            log_quiet()
 
     def seen(self, who, ip, path):
         if path.startswith("/api/admin"):
@@ -4665,7 +4715,7 @@ class ServerAdmin:
             add("Σύστημα", "Δίσκος (δεδομένα)", "bad" if du.free < 200e6 or pc > 95 else "warn" if pc > 85 else "ok",
                 f"ελεύθερα {_fmt_bytes(du.free)} από {_fmt_bytes(du.total)} ({pc:.0f}% γεμάτος)")
         except Exception:
-            pass
+            log_quiet()
         t = _temp()
         if t is not None:
             add("Σύστημα", "Θερμοκρασία CPU", "bad" if t >= 80 else "warn" if t >= 70 else "ok", f"{t:.1f} °C")
@@ -4736,7 +4786,7 @@ class ServerAdmin:
                 socket.getaddrinfo("github.com", 443)
                 dns = True
             except Exception:
-                pass
+                log_quiet()
         add("Δίκτυο", "Internet", "ok" if net and dns else "warn" if net else "bad",
             "OK" if net and dns else "χωρίς DNS" if net else "χωρίς σύνδεση", "" if net else "Ενημερώσεις/καιρός δεν θα δουλεύουν")
         try:
@@ -4777,6 +4827,7 @@ class ServerAdmin:
               tip="Τρέχει μέχρι να πατήσεις ■ Διακοπή")
             c("updlog", g, "Ιστορικό ενημερώσεων", "tail -n 60 /var/lib/siteleader/update.log", timeout=15)
         c("audit", g, "Ιστορικό απομακρυσμένων εντολών", internal="audit")
+        c("errors", g, "🪲 Αρχείο σφαλμάτων (error.log)", internal="errors")
         c("reports", g, "📱 Αναφορές κινητών (🐞)", internal="reports", tip="Ό,τι έστειλαν τα κινητά με «🐞 Αποστολή αναφοράς»")
         if L:
             c("df", g, "Δίσκοι", "df -h", timeout=15)
@@ -4890,6 +4941,8 @@ class ServerAdmin:
                 out.append(f"\n\x1b[1;33m══ {f} ══\x1b[0m")
                 out.append("\n".join(_read(os.path.join(d, f)).splitlines()[-250:]))
             return "\n".join(out) + "\n"
+        if name == "errors":
+            return "\n".join(_read(os.path.join(st.dir, "error.log")).splitlines()[-120:]) + "\n" or "(κανένα σφάλμα)\n"
         if name == "audit":
             return "\n".join(_read(os.path.join(st.dir, "admin_audit.log")).splitlines()[-80:]) + "\n"
         if name == "backup":
@@ -5112,7 +5165,7 @@ def send_mail(cfg, to, subject, html, text="", attachments=()):
         try:
             s.quit()
         except Exception:
-            pass
+            log_quiet()
     return len(rcpt)
 
 
@@ -5526,7 +5579,7 @@ class CloudSync:
                 try:
                     self._count()
                 except Exception:
-                    pass
+                    log_quiet()
                 msg = cloud_err_text(str(ex))
                 if self.st.get("msg") != msg:
                     print(f"☁ {msg}", flush=True)
@@ -5535,7 +5588,7 @@ class CloudSync:
             try:
                 self._trim_cache()
             except Exception:
-                pass
+                log_quiet()
 
     def _count(self):
         n, b = 0, 0
@@ -5726,7 +5779,7 @@ class CloudSync:
             if os.path.getsize(tmp) < os.path.getsize(full):
                 os.replace(tmp, full)
         except Exception:
-            pass
+            log_quiet()
         finally:
             if os.path.exists(tmp):
                 try:
@@ -6483,7 +6536,7 @@ class SiteServer:
         try:
             before_ = self.run(lambda: {p_["id"]: {e["id"] for e in p_.get("log", [])} for p_ in self.store.data.get("projects", [])})
         except Exception:
-            pass
+            log_quiet()
         r_ = self.run(fn, True)
         try:
             if before_ is not None:
@@ -6497,7 +6550,7 @@ class SiteServer:
                     self.emit(f"💻 Συγχρονισμός από {(user or {}).get('name') or 'PC'}",
                               "\n".join(new_[:6]) + (f"\n… +{len(new_) - 6}" if len(new_) > 6 else ""))
         except Exception:
-            pass
+            log_quiet()
         return r_
 
     def activity_mail(self, now=None, force=False):
@@ -6560,7 +6613,7 @@ class SiteServer:
             try:
                 cb(title, text)
             except Exception:
-                pass
+                log_quiet()
 
     def save_report(self, body, who, user):
         """🐞 Αναφορά σφάλματος από κινητό → reports/ στον φάκελο δεδομένων."""
@@ -6576,7 +6629,7 @@ class SiteServer:
             try:
                 os.remove(os.path.join(d, x))
             except Exception:
-                pass
+                log_quiet()
         return {"ok": True, "file": os.path.basename(fn)}
 
     def do_ops(self, ops, who, user=None, ip=""):
@@ -7142,7 +7195,7 @@ class SiteServer:
         try:
             self.cloud.stop()
         except Exception:
-            pass
+            log_quiet()
         if getattr(self, "mailer", None):
             self.mailer.stop()
             self.mailer = None
@@ -7151,7 +7204,7 @@ class SiteServer:
                 self.httpd.shutdown()
                 self.httpd.server_close()
             except Exception:
-                pass
+                log_quiet()
             self.httpd = None
 
 
@@ -7192,7 +7245,7 @@ def webapp_file(data_dir, rel):
                 try:
                     os.utime(fn, None)        # χωρίς internet: μην ξαναδοκιμάζεις σε κάθε αίτημα
                 except Exception:
-                    pass
+                    log_quiet()
     if not os.path.isfile(fn):
         return None
     with open(fn, "rb") as f:
@@ -7421,6 +7474,7 @@ def cli_main(argv):
     data_dir = opt("--data") or ("/var/lib/siteleader" if os.name != "nt" and os.path.isdir("/var/lib/siteleader")
                                  else local_dir())
     os.makedirs(data_dir, exist_ok=True)
+    _ERRLOG["dir"] = data_dir
     if "--version" in argv:
         print(APP_VERSION)
         return 0
@@ -7512,7 +7566,7 @@ bootstrap()
 # ════════════════════════════════════════════════════════════════════
 from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint, QPointF
 from PyQt6.QtWidgets import QLayout, QTabBar
-from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices, QPainterPath, QPolygonF
+from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices, QPainterPath, QPolygonF, QTextCursor
 from PyQt6.QtWidgets import QStyledItemDelegate
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
@@ -7794,7 +7848,7 @@ def _i18n_install():
         for n in ("set_title", "set_xlabel", "set_ylabel"):
             wrap(_Ax, n, idx={0})
     except Exception:
-        pass
+        log_quiet()
 
 
 def _mb_static(icon, dflt):
@@ -7879,7 +7933,7 @@ def _theme_icons():
             with open(p, "w", encoding="utf-8") as fh:
                 fh.write(c)
         except Exception:
-            pass
+            log_quiet()
         out[n] = p.replace("\\", "/")
     return out
 
@@ -8040,7 +8094,7 @@ def theme_fig(fig):
                 if to_hex(p.get_edgecolor()) == "#ffffff":
                     p.set_edgecolor(bg)
             except Exception:
-                pass
+                log_quiet()
         for ln in ax.get_lines():
             if to_hex(ln.get_color()) == "#1e3a5f":
                 ln.set_color("#8fb3e8")
@@ -8593,7 +8647,7 @@ class PdfKit:
                 t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
                 return [t]
             except Exception:
-                pass
+                log_quiet()
         return block
 
     def info_table(self, rows):
@@ -9979,7 +10033,7 @@ def sitediary_import(store, p, db_path, sd_pid):
                 if k not in gl or row["kind"] == "user":
                     gl[k] = {"s": row["src"] or row["src_norm"], "t": row["dst"], "k": row["kind"]}
         except Exception:
-            pass
+            log_quiet()
         return n
     finally:
         con.close()
@@ -10578,7 +10632,7 @@ def _java_home_of(java):
             if "java.home =" in ln:
                 return ln.split("=", 1)[1].strip()
     except Exception:
-        pass
+        log_quiet()
     return os.path.dirname(os.path.dirname(os.path.realpath(java)))
 
 
@@ -10619,7 +10673,7 @@ def msp_download_java(cb=None):
             if key in n and (n.endswith(".zip") or n.endswith(".tar.gz")):
                 urls.append(a["browser_download_url"])
     except Exception:
-        pass
+        log_quiet()
     dest = os.path.join(local_dir(), "java")
     tmp = os.path.join(local_dir(), "java_download.tmp")
     last = None
@@ -10682,7 +10736,7 @@ def msp_convert(path, cb=None):
         try:
             site.addsitedir(site.getusersitepackages())
         except Exception:
-            pass
+            log_quiet()
     home = msp_java_home()
     if not home:
         if cb:
@@ -10767,14 +10821,14 @@ def msp_read_cached(path, cb=None):
         if d.get("sig") == sig:
             return _msp_load(d["s"])
     except Exception:
-        pass
+        log_quiet()
     s = msp_read(ap, cb)
     try:
         os.makedirs(cdir, exist_ok=True)
         with open(cf, "w", encoding="utf-8") as fh:
             json.dump({"sig": sig, "path": ap, "s": _msp_dump(s)}, fh, ensure_ascii=False)
     except Exception:
-        pass
+        log_quiet()
     return s
 
 
@@ -11285,7 +11339,7 @@ def load_any_image(path):
                 import pillow_heif
                 pillow_heif.register_heif_opener()
             except Exception:
-                pass
+                log_quiet()
         try:
             im = PILImage.open(path)
             im.load()
@@ -11776,7 +11830,7 @@ class TaskDialog(QDialog):
             if v:
                 return dt.datetime.strptime(str(v)[:10], "%Y:%m:%d").date()
         except Exception:
-            pass
+            log_quiet()
         return dt.date.fromtimestamp(os.path.getmtime(path))
 
     def _caption(self):
@@ -12206,7 +12260,7 @@ class ProjectDialog(QDialog):
                 if r:
                     self.ed_lat.setText(f"{r[0]:.4f}"); self.ed_lon.setText(f"{r[1]:.4f}")
             except Exception:
-                pass
+                log_quiet()
         self.p["name"] = name
         self.p["location"] = loc
         for k, e in self.ed.items():
@@ -12726,7 +12780,7 @@ class LogDialog(QDialog):
             try:
                 f_.setRowVisible(row_, sp != "__stop__")
             except Exception:
-                pass
+                log_quiet()
         if sp == "__stop__":
             self.cb_part.setVisible(False); self.lbl_part.setVisible(False)
         else:
@@ -13812,7 +13866,7 @@ class TodayPanel(QWidget):
             try:
                 self.g_btn.clicked.disconnect()
             except Exception:
-                pass
+                log_quiet()
             if fn:
                 self.g_btn.clicked.connect(fn)
             self.g_btn.setEnabled(not w.readonly or key == "upd")
@@ -14208,7 +14262,7 @@ class UiState(QObject):
                 json.dump(self.st, f, ensure_ascii=False)
             os.replace(tmp, self.path)
         except Exception:
-            pass
+            log_quiet()
 
     # ── κλειδιά που δεν αλλάζουν από έκδοση σε έκδοση
     @staticmethod
@@ -14232,7 +14286,7 @@ class UiState(QObject):
                 elif t in (ev.Type.Hide, ev.Type.Close) and obj.property("sl_geo"):
                     self.put(k, self._b64(obj.saveGeometry()))
         except Exception:
-            pass
+            log_quiet()
         return False
 
     def _restore_dlg(self, o, g):
@@ -14250,7 +14304,7 @@ class UiState(QObject):
                 if (x, y) != (fg.x(), fg.y()):
                     o.move(x, y)
         except Exception:
-            pass
+            log_quiet()
 
     # ── κύριο παράθυρο
     def watch_main(self, w):
@@ -14266,7 +14320,7 @@ class UiState(QObject):
                 try:
                     h.restoreState(self._ba(self.get(k)))
                 except Exception:
-                    pass
+                    log_quiet()
             h.sectionResized.connect(lambda *_a, h=h: self._save_hdr(h))
             h.sortIndicatorChanged.connect(lambda *_a, h=h: self._save_hdr(h))
         for i, sp in enumerate(w.findChildren(QSplitter)):
@@ -14349,7 +14403,7 @@ def relabel(lb):
         if h > 0:
             lb.setFixedHeight(h)
     except Exception:
-        pass
+        log_quiet()
 
 
 class FlowLayout(QLayout):
@@ -14417,7 +14471,7 @@ def WrapLabel(html=""):
             _HFW.append(_HfwFix(QApplication.instance()))
         lb.installEventFilter(_HFW[0])
     except Exception:
-        pass
+        log_quiet()
     return lb
 
 
@@ -17234,7 +17288,7 @@ class GanttView(QWidget):
         try:
             self.ppd = float(load_config().get("sched_ppd", 22.0))
         except Exception:
-            pass
+            log_quiet()
         self._zb = gantt_zoom_buttons(self, lambda: self.zoom(self.ppd / 1.25), lambda: self.zoom(self.ppd * 1.25),
                                       lambda: self.goto(dt.date.today()))
         QTimer.singleShot(0, lambda: zoom_keys(self, lambda: self.zoom(self.ppd / 1.25), lambda: self.zoom(self.ppd * 1.25)))
@@ -17270,7 +17324,7 @@ class GanttView(QWidget):
         try:
             cfg = load_config(); cfg["sched_ppd"] = round(self.ppd, 2); save_config(cfg)
         except Exception:
-            pass
+            log_quiet()
         self._bars()
         self.hbar.setValue(int((keep - self.d0).days * self.ppd - self.width() / 2))
 
@@ -17645,7 +17699,7 @@ class MspViewer(QWidget):
                 key = hashlib.sha1(os.path.abspath(path).encode("utf-8")).hexdigest()[:16]
                 os.remove(os.path.join(local_dir(), "msp_cache", key + ".json"))
             except Exception:
-                pass
+                log_quiet()
         self.busy.show()
         self.info.setText(f"⏳ Άνοιγμα {os.path.basename(path)}…")
         sig = self._sig
@@ -18533,7 +18587,7 @@ class NewProjectWizard(QDialog):
                 if r:
                     p["lat"], p["lon"] = f"{r[0]:.4f}", f"{r[1]:.4f}"
             except Exception:
-                pass
+                log_quiet()
 
 
 # ── OTA (GitHub Releases) ────────────────────────────────────────────
@@ -18564,7 +18618,7 @@ def cleanup_old_versions():
                     os.makedirs(dst, exist_ok=True)
                     shutil.move(os.path.join(here, f), os.path.join(dst, f))
     except Exception:
-        pass
+        log_quiet()
 
 
 # ── Γέφυρα: ο server (άλλο νήμα) εκτελεί αλλαγές στο κύριο νήμα του παραθύρου ──
@@ -18869,7 +18923,7 @@ class RemoteControlDialog(QDialog):
                     try:
                         r0["_srv_ver"] = (server_info(url, 4) or {}).get("version", "")
                     except Exception:
-                        pass
+                        log_quiet()
                 return r0
             except Exception:
                 # δεν απαντά εδώ → ψάχνει μόνο του: τοπικό δίκτυο → Tailscale (το ανοίγει) → όλες οι συσκευές Tailscale
@@ -20540,7 +20594,7 @@ class CloudDialog(QDialog):
                 try:
                     self.win.refresh() if getattr(self.win, "host", None) else self.win.sync_now()
                 except Exception:
-                    pass
+                    log_quiet()
                 self.refresh()
             self._bg(lambda: self._do("restore", {"name": name}), cb2)
         self._bg(lambda: self._do("backups", {}), cb)
@@ -20578,7 +20632,7 @@ class CloudDialog(QDialog):
                 else:
                     subprocess.run(["pkill", "-f", "rclone.*(authorize|config create)"], capture_output=True, timeout=10)
             except Exception:
-                pass
+                log_quiet()
             # 🔑 Μόνο το login (rclone authorize): ανοίγει τον browser, τυπώνει το token και ΤΕΛΕΙΩΝΕΙ – χωρίς ερωτήσεις
             self._step = "⏳ 2/3 · Κάνε login στον browser και πάτα «Accept / Αποδοχή»…"
             pr = subprocess.Popen([b, "authorize", kind], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -20640,7 +20694,7 @@ class CloudDialog(QDialog):
                 try:
                     self.win.tray_notify("☁ Cloud αρχείων", f"✅ Επιτυχής σύνδεση με {CLOUD_KINDS[kind]} – φάκελος «{root}»")
                 except Exception:
-                    pass
+                    log_quiet()
                 mb = QMessageBox(par)
                 mb.setIcon(QMessageBox.Icon.Information)
                 mb.setWindowTitle("☁ Επιτυχής σύνδεση")
@@ -20661,7 +20715,7 @@ class CloudDialog(QDialog):
             try:
                 pr.kill()
             except Exception:
-                pass
+                log_quiet()
         super().done(r)
 
 
@@ -21092,7 +21146,7 @@ def dxf_to_png(fn, out, max_px=4000):
         cfg = Configuration(background_policy=BackgroundPolicy.WHITE, color_policy=ColorPolicy.COLOR,
                             min_lineweight=2.0)          # ευδιάκριτες γραμμές· το λευκό ACI 7 γίνεται μαύρο
     except Exception:
-        pass
+        log_quiet()
     fig = plt.figure()
     ax = fig.add_axes([0, 0, 1, 1])
     ctx = RenderContext(doc)
@@ -21373,7 +21427,7 @@ class PlanPanel(QWidget):
         try:
             self._sz_t.timeout.disconnect()
         except Exception:
-            pass
+            log_quiet()
         self._sz_t.timeout.connect(lambda: (self.win._save(), self.win.sync_soon()))
         self._sz_t.start(800)
 
@@ -21596,7 +21650,7 @@ class Canvas(FigureCanvas):
         try:
             self.figure.tight_layout()
         except Exception:
-            pass
+            log_quiet()
         self.draw_idle()
 
 
@@ -23246,7 +23300,7 @@ def build_punch_pdf(path, p, items, photo_path, title="Εκκρεμότητες 
                     k = min(34 * mm / im.width, 26 * mm / im.height)
                     out.append(RLImage(fp, im.width * k, im.height * k))
                 except Exception:
-                    pass
+                    log_quiet()
         if not out:
             return ""
         return Table([out], style=[("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 2)])
@@ -25449,6 +25503,7 @@ class MainWindow(QMainWindow):
         self._act(mh, "📖 Οδηγός χρήσης", self.show_help)
         self._act(mh, "🔄 Έλεγχος για ενημερώσεις", lambda: self.check_updates(True))
         self._act(mh, "📱 Σύνδεση κινητού", self.phone_dialog, cap="users")
+        self._act(mh, "🪲 Αρχείο σφαλμάτων…", self.show_errors)
         self._act(mh, "ℹ Σχετικά", self.show_about)
 
         cw = QWidget(); self.setCentralWidget(cw)
@@ -25895,7 +25950,7 @@ class MainWindow(QMainWindow):
         try:
             self.weather_fetch(True)
         except Exception:
-            pass
+            log_quiet()
         self.refresh()
         self._refresh_tab()
         mode = self.cfg.get("sync_mode", "off")
@@ -25910,13 +25965,13 @@ class MainWindow(QMainWindow):
                     and getattr(self, "tray", None) is not None and self.tray.isVisible():
                 QTimer.singleShot(0, self._to_tray)   # 🗕 σε PC-server → στο tray
         except Exception:
-            pass
+            log_quiet()
         try:
             if e.type() == e.Type.ActivationChange and self.isActiveWindow() and not self.readonly:
                 QTimer.singleShot(200, self._auto_pull)
                 self.sync_soon()
         except Exception:
-            pass
+            log_quiet()
 
     # ── βοηθητικά
     @property
@@ -25949,7 +26004,7 @@ class MainWindow(QMainWindow):
                 if mv and hasattr(self, "row_tasks"):
                     QTimer.singleShot(0, self.refresh)
         except Exception:
-            pass
+            log_quiet()
         try:
             self.store.save()
         except Exception as ex:
@@ -26059,7 +26114,7 @@ class MainWindow(QMainWindow):
             else:
                 subprocess.Popen(["xdg-open", path])
         except Exception:
-            pass
+            log_quiet()
 
     def _fill_projects(self, idx=0):
         self.cb_proj.blockSignals(True)
@@ -27380,7 +27435,7 @@ class MainWindow(QMainWindow):
         try:
             self.tab_hs._sync_subs()          # ό,τι υπάρχει μόνο στο H&S περνά πρώτα στο μητρώο
         except Exception:
-            pass
+            log_quiet()
         d = SubsDialog(self, self.project)
         if d.exec():
             self.project["subs"] = d.result()
@@ -27390,7 +27445,7 @@ class MainWindow(QMainWindow):
                 self.tab_hs.refresh()
                 self.refresh_hs_badge()
             except Exception:
-                pass
+                log_quiet()
 
     def refresh_log(self):
         p, c = self.project, self.calc
@@ -27988,7 +28043,7 @@ class MainWindow(QMainWindow):
                     if r:
                         p["lat"], p["lon"] = f"{r[0]:.4f}", f"{r[1]:.4f}"
                 except Exception:
-                    pass
+                    log_quiet()
             if not p.get("lat"):
                 if not auto and ask(self, "Καιρός", "Δεν έχει οριστεί τοποθεσία για το έργο.\nΆνοιγμα «Στοιχεία έργου» τώρα;"):
                     self.edit_project()
@@ -28245,7 +28300,7 @@ class MainWindow(QMainWindow):
                                               and s_.get("people") for s_ in p.get("subs", [])):
                     self.tab_hs._staff_pdf(x, open_it=False, out_dir=os.path.join(base, hs_fname(x["name"])))
         except Exception:
-            pass
+            log_quiet()
         if not quiet:
             self.statusBar().showMessage(f"🗂 Φάκελος H&S ενημερώθηκε: {n} νέα/αλλαγμένα αρχεία → {base}", 9000)
             self.open_file(base)
@@ -28271,7 +28326,7 @@ class MainWindow(QMainWindow):
             elif mode == "client":
                 self.sync_soon(4000)
         except Exception:
-            pass
+            log_quiet()
 
     def _run_pdf(self, path, fn, p=None):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -29128,6 +29183,32 @@ class MainWindow(QMainWindow):
             self._save(); self._fill_library(); self._build_add_menu()
 
     # ── βοήθεια
+    def show_errors(self):
+        """🪲 Τα τελευταία σφάλματα αυτού του PC (error.log) – για αποστολή στον προγραμματιστή."""
+        fn = os.path.join(local_dir(), "error.log")
+        try:
+            lines = open(fn, encoding="utf-8", errors="replace").read().splitlines()[-400:]
+        except OSError:
+            lines = []
+        d = QDialog(self); d.setWindowTitle(tr("🪲 Αρχείο σφαλμάτων"))
+        ag = (QApplication.primaryScreen() or d.screen()).availableGeometry()
+        d.resize(min(1000, int(ag.width() * 0.9)), min(640, int(ag.height() * 0.8)))
+        v = QVBoxLayout(d)
+        v.addWidget(WrapLabel(tr("Σφάλματα που η εφαρμογή ξεπέρασε μόνη της (δεν χάθηκαν δεδομένα). Αν κάτι δεν δουλεύει σωστά, "
+                                 "στείλε αυτό το αρχείο για διόρθωση.")))
+        tb = QPlainTextEdit("\n".join(lines) or tr("✔ Κανένα σφάλμα")); tb.setReadOnly(True)
+        tb.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        tb.setStyleSheet("font-family:Consolas,'Cascadia Mono','DejaVu Sans Mono',monospace;font-size:9pt")
+        v.addWidget(tb, 1)
+        tb.moveCursor(QTextCursor.MoveOperation.End)
+        h = QHBoxLayout()
+        b = QPushButton(tr("📋 Αντιγραφή")); b.clicked.connect(lambda: QApplication.clipboard().setText(tb.toPlainText())); h.addWidget(b)
+        b = QPushButton(tr("📂 Φάκελος")); b.clicked.connect(lambda: self.open_file(local_dir())); h.addWidget(b)
+        h.addStretch()
+        b = QPushButton(tr("Κλείσιμο")); b.clicked.connect(d.accept); h.addWidget(b)
+        v.addLayout(h)
+        d.exec()
+
     def show_help(self):
         d = QDialog(self); d.setWindowTitle("Οδηγός χρήσης"); d.resize(700, 680)
         l = QVBoxLayout(d)
@@ -29409,7 +29490,7 @@ class MainWindow(QMainWindow):
             try:
                 save_config(self.cfg)
             except Exception:
-                pass
+                log_quiet()
             if e:
                 if manual:
                     QMessageBox.warning(self, "Ενημερώσεις", f"Το GitHub δεν απαντά (internet;)\n{e}")
@@ -29716,7 +29797,7 @@ class MainWindow(QMainWindow):
                 meta["alt"] = [x.get("url") for x in st.get("urls", []) if x.get("url")]
                 meta["host"] = st.get("host", "")
             except Exception:
-                pass
+                log_quiet()
             j["_meta"] = meta
             try:      # φωτογραφίες: ό,τι λείπει από τη μία πλευρά πάει στην άλλη
                 rj = json.loads(http_call(url + "/api/photos", pin=pin).decode("utf-8"))
@@ -29749,7 +29830,7 @@ class MainWindow(QMainWindow):
                     with open(full, "wb") as f:
                         f.write(raw)
             except Exception:
-                pass
+                log_quiet()
             return j
 
         self._bg_sync = run_bg(self, work, self._sync_done)
@@ -30009,7 +30090,7 @@ class MainWindow(QMainWindow):
                     try:
                         os.remove(os.path.join(d, x))
                     except Exception:
-                        pass
+                        log_quiet()
                 size = len(raw)
             else:
                 fn, _n = make_backup(self.store, dest_dir=d, keep=keep, prefix="SiteLeader")
@@ -30027,7 +30108,7 @@ class MainWindow(QMainWindow):
                             z.write(pth, f"_pc_settings/{pc}/{os.path.basename(f_)}")
                 size = os.path.getsize(fn)
             except Exception:
-                pass
+                log_quiet()
             stamp_ = dt.datetime.now().strftime("%d/%m/%Y %H:%M")
             return f"{os.path.basename(fn)} · {size / 1048576:.1f} MB · {stamp_}"
         return work
@@ -30137,12 +30218,12 @@ class MainWindow(QMainWindow):
         try:
             self._save_ui()                       # 💾 πώς ήταν το παράθυρο
         except Exception:
-            pass
+            log_quiet()
         try:
             if not self.readonly:
                 self._autosave_tick()
         except Exception:
-            pass
+            log_quiet()
         self._sync_teardown()
         self._ts_on_exit()
         if not self.readonly:
@@ -30212,7 +30293,7 @@ class Splash(QWidget):
         try:
             self.MIN_SECONDS = max(1.0, min(SPLASH_MAX, float(load_config().get("splash_secs", self.MIN_SECONDS))))
         except Exception:
-            pass
+            log_quiet()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tr("Κλικ για παράλειψη"))
 
@@ -33242,6 +33323,11 @@ _I18N_ROWS = [
     ('🗂 Σχέδια', '', '🗂 Drawings', '🗂 Planșe', '🗂 Zeichnungen', '🗂 Plans', '🗂 Planos', '🗂 Disegni'),
     ('Τιμή', '', 'Value', 'Valoare', 'Wert', 'Valeur', 'Valor', 'Valore'),
     ('Μον.', '', 'Unit', 'U.M.', 'Einh.', 'Unité', 'Ud.', 'U.M.'),
+    ('🪲 Αρχείο σφαλμάτων…', '', '🪲 Error log…', '🪲 Jurnal de erori…', '🪲 Fehlerprotokoll…', '🪲 Journal des erreurs…', '🪲 Registro de errores…', '🪲 Registro errori…'),
+    ('🪲 Αρχείο σφαλμάτων', '', '🪲 Error log', '🪲 Jurnal de erori', '🪲 Fehlerprotokoll', '🪲 Journal des erreurs', '🪲 Registro de errores', '🪲 Registro errori'),
+    ('Σφάλματα που η εφαρμογή ξεπέρασε μόνη της (δεν χάθηκαν δεδομένα). Αν κάτι δεν δουλεύει σωστά, στείλε αυτό το αρχείο για διόρθωση.', '', 'Errors the app recovered from by itself (no data was lost). If something does not work properly, send this file for a fix.', 'Erori depășite automat de aplicație (nu s-au pierdut date). Dacă ceva nu merge, trimite acest fișier pentru remediere.', 'Fehler, die die App selbst abgefangen hat (keine Daten verloren). Wenn etwas nicht richtig funktioniert, sende diese Datei zur Behebung.', "Erreurs surmontées par l'application (aucune donnée perdue). Si quelque chose ne fonctionne pas, envoyez ce fichier pour correction.", 'Errores que la aplicación superó sola (no se perdieron datos). Si algo no funciona bien, envía este archivo para corregirlo.', "Errori superati dall'app da sola (nessun dato perso). Se qualcosa non funziona, invia questo file per la correzione."),
+    ('✔ Κανένα σφάλμα', '', '✔ No errors', '✔ Nicio eroare', '✔ Keine Fehler', '✔ Aucune erreur', '✔ Sin errores', '✔ Nessun errore'),
+    ('📂 Φάκελος', '', '📂 Folder', '📂 Dosar', '📂 Ordner', '📂 Dossier', '📂 Carpeta', '📂 Cartella'),
 ]
 
 
@@ -33340,7 +33426,7 @@ def main():
             QLocale.setDefault(QLocale({"en": "en_GB", "ro": "ro_RO", "de": "de_DE", "fr": "fr_FR",
                                         "es": "es_ES", "it": "it_IT"}.get(LANG, "en_GB")))
         except Exception:
-            pass
+            log_quiet()
     sp = None
     if cfg.get("splash", True) and not any(a in sys.argv for a in ("--no-splash",)):
         sp = Splash("✔ Η εγκατάσταση ολοκληρώθηκε – καλή δουλειά!" if "--after-install" in sys.argv else "")
