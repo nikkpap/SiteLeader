@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.48.0"
+APP_VERSION = "1.48.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -426,7 +426,7 @@ ROLE_DIRS = {"client": "Client", "host": "Server", "off": "Server"}
 ROLE_LABELS = {"client": "🍓 Client του server (RPi)", "host": "🖥 Server + Client (αυτό το PC)",
                "off": "💻 Μόνο αυτό το PC (χωρίς server)"}
 _ROLE_ITEMS = ("siteleader_data.json", "projects", "photos", "backups", "cache", "reports", "audit", "webapp", "bin",
-               "server.json", "security.json", "rclone.conf", "cloud_index.json")
+               "server.json", "security.json", "rclone.conf", "cloud_index.json", "ops_done.json")
 
 
 def role_dir(mode):
@@ -1955,8 +1955,13 @@ GITHUB_REPO = "nikkpap/SiteLeader"
 _NESTED = ("units", "tasks", "log", "stop_days", "weather")
 
 
+_CLOCK = {"off": 0}     # 🕒 διαφορά ρολογιού από τον server (ms) – μόνο όταν αυτό το PC είναι client
+
+
 def now_ms():
-    return int(time.time() * 1000)
+    """Χρονοσφραγίδα αλλαγών (_u). Σε client διορθώνεται με την ώρα του server, ώστε ένα λάθος ρολόι υπολογιστή
+    να μη κάνει τις αλλαγές του να «χάνουν» ή να «πατάνε» νεότερες αλλαγές άλλων."""
+    return int(time.time() * 1000) + int(_CLOCK["off"])
 
 
 def _proj_head(p):
@@ -5503,14 +5508,10 @@ class Security:
     def _save(self):
         with self.lock:
             tmp = self.fn + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # 🔐 ιδιωτικό από την πρώτη στιγμή
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.db, f, ensure_ascii=False, indent=1)
             os.replace(tmp, self.fn)
-            if os.name != "nt":
-                try:
-                    os.chmod(self.fn, 0o600)
-                except OSError:
-                    pass
 
     @staticmethod
     def _h(tok):
@@ -5745,8 +5746,13 @@ class SiteServer:
         self.run = run or self._run_locked
         self.diary = {}               # κλείδωμα ημερολογίου ανά έργο: {pid: {"by", "name", "since", "until"}}
         self.on_change = on_change
-        self.rev = 0
-        self.ops_done = []
+        self.rev = int(time.time())    # αύξων αριθμός αλλαγών – μοναδικός και μετά από επανεκκίνηση του server
+        self.ops_fn = os.path.join(store.dir, "ops_done.json")
+        try:                           # 📱 ενέργειες κινητών που εφαρμόστηκαν (να μη διπλοεγγραφούν ούτε μετά από επανεκκίνηση)
+            with open(self.ops_fn, "r", encoding="utf-8") as f:
+                self.ops_done = list(json.load(f))[-3000:]
+        except Exception:
+            self.ops_done = []
         self.httpd = None
         self.started = time.time()
         self.notify_cb = None          # 🔔 ειδοποιήσεις (π.χ. tray στο PC-server): fn(τίτλος, κείμενο)
@@ -5832,7 +5838,7 @@ class SiteServer:
                 if self.on_change:
                     self.on_change()
             return {"ok": True, "rev": self.rev, "data": strip_secrets(self.store.data, user), "me": me_info(user),
-                    "undone": undone}
+                    "undone": undone, "now": int(time.time() * 1000)}
         before_ = None
         try:
             before_ = self.run(lambda: {p_["id"]: {e["id"] for e in p_.get("log", [])} for p_ in self.store.data.get("projects", [])})
@@ -5939,6 +5945,7 @@ class SiteServer:
         def fn():
             res = []
             changed = False
+            n0, last0 = len(self.ops_done), self.ops_done[-1:]
             for op in ops:
                 oid = op.get("id")
                 if oid and oid in self.ops_done:
@@ -5964,6 +5971,14 @@ class SiteServer:
                     if oid:
                         self.ops_done.append(oid)
             self.ops_done = self.ops_done[-3000:]
+            if len(self.ops_done) != n0 or self.ops_done[-1:] != last0:
+                try:
+                    tmp = self.ops_fn + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(self.ops_done, f)
+                    os.replace(tmp, self.ops_fn)
+                except OSError:
+                    pass
             if changed:
                 self.changed(actor=user or {"name": who}, ip=ip, act="ops")
             return {"ok": True, "rev": self.rev, "results": res}
@@ -6098,9 +6113,43 @@ class SiteServer:
                 u = getattr(self, "user", None) or {}
                 return u.get("name") or self.headers.get("X-Device") or self.client_address[0]
 
+            MAX_BODY = 512 * 1048576          # 📦 όριο αποστολής (προστασία μνήμης του RPi)
+
             def _body(self):
                 n = int(self.headers.get("Content-Length") or 0)
-                return self.rfile.read(n) if n > 0 else b""
+                if n > self.MAX_BODY:
+                    raise ConnectionAbortedError(f"πολύ μεγάλο αρχείο ({n / 1048576:.0f} MB)")
+                b = self.rfile.read(n) if n > 0 else b""
+                if len(b) != n:                    # κόπηκε η σύνδεση στη μέση → ΟΧΙ μισό αρχείο / μισή φωτογραφία
+                    raise ConnectionError(f"ελλιπής αποστολή ({len(b)}/{n} bytes)")
+                return b
+
+            def _body_to(self, path, limit=None):
+                """Αποθήκευση σώματος αίτησης κατευθείαν σε αρχείο (χωρίς να μπει όλο στη μνήμη) – πρώτα .part,
+                και μόνο αν ήρθε ολόκληρο γίνεται το τελικό αρχείο."""
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > (limit or self.MAX_BODY):
+                    raise ConnectionAbortedError(f"μη αποδεκτό μέγεθος ({n} bytes)")
+                tmp, got = path + ".part", 0
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                try:
+                    with open(tmp, "wb") as f:
+                        while got < n:
+                            ch = self.rfile.read(min(1 << 20, n - got))
+                            if not ch:
+                                break
+                            f.write(ch)
+                            got += len(ch)
+                    if got != n:
+                        raise ConnectionError(f"ελλιπής αποστολή ({got}/{n} bytes)")
+                    os.replace(tmp, path)
+                finally:
+                    if os.path.exists(tmp):
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
+                return n
 
             def _json(self):
                 try:
@@ -6182,14 +6231,23 @@ class SiteServer:
                 if path == "/api/admin/kill":
                     return self._send(200, srv.admin.kill(j.get("id")))
                 if path == "/api/admin/restore":
-                    n = int(self.headers.get("Content-Length") or 0)
-                    body = self.rfile.read(n) if n > 0 else b""
-                    if len(body) < 100:
+                    up = os.path.join(srv.store.dir, "backups", f"upload-restore-{int(time.time())}.zip")
+                    try:
+                        size = self._body_to(up, limit=8 * 1024 * 1048576)
+                    except (ConnectionError, ConnectionAbortedError) as ex:
+                        return self._send(400, {"ok": False, "msg": f"Το αρχείο δεν ήρθε ολόκληρο: {ex}"})
+                    if size < 100:
                         return self._send(400, {"ok": False, "msg": "κενό αρχείο"})
-                    srv.admin.audit(self._ip(), "RESTORE", f"{len(body)} bytes")
+                    srv.admin.audit(self._ip(), "RESTORE", f"{size} bytes")
 
                     def fn_():
-                        cnt, safety = restore_backup(srv.store, body)
+                        try:
+                            cnt, safety = restore_backup(srv.store, up)
+                        finally:
+                            try:
+                                os.remove(up)
+                            except OSError:
+                                pass
                         srv.rev += 1
                         srv.store.snapshot = copy.deepcopy(srv.store.data)
                         if srv.on_change:
@@ -6245,8 +6303,12 @@ class SiteServer:
                                                                                    q.get("project", ""), q.get("q", ""),
                                                                                    min(5000, int(q.get("limit") or 500)))})
                 if path == "/api/data":
+                    if q.get("since") and q.get("since") == str(srv.rev):      # ⚡ τίποτα νέο → μικρή απάντηση
+                        return self._send(200, {"ok": True, "same": True, "rev": srv.rev, "me": me_info(self.user),
+                                                "now": int(time.time() * 1000)})
                     return self._send(200, srv.run(lambda: {"ok": True, "rev": srv.rev, "me": me_info(self.user),
-                                                            "data": strip_secrets(srv.store.data, self.user)}))
+                                                            "data": strip_secrets(srv.store.data, self.user),
+                                                            "now": int(time.time() * 1000)}))
                 if path == "/api/backup":
                     if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
                         return self._send(403, {"ok": False, "msg": "⛔ Backup μόνο για Admin / Site Manager"})
@@ -6387,9 +6449,7 @@ class SiteServer:
                         if not rel.startswith("photos/") or ".." in rel:
                             return self._send(403, {"ok": False})
                         full = os.path.join(srv.store.dir, rel)
-                        os.makedirs(os.path.dirname(full), exist_ok=True)
-                        with open(full, "wb") as f:
-                            f.write(self._body())
+                        self._body_to(full)
                         srv.sec.log(self.user, self._ip(), "file", m=rel)
                         return self._send(200, {"ok": True})
                 except RuntimeError as ex:      # π.χ. το PC έχει ανοιχτό παράθυρο → ξαναδοκίμασε
@@ -21587,7 +21647,8 @@ class HsTemplateDialog(QDialog):
                     for r in ws.iter_rows(values_only=True):
                         rows.append([("" if c_ is None else str(c_)).strip() for c_ in r[:4]])
             else:
-                txt = open(f, encoding=detect_text_encoding(f) if "detect_text_encoding" in globals() else "utf-8").read()
+                with open(f, encoding=detect_text_encoding(f) if "detect_text_encoding" in globals() else "utf-8") as fh_:
+                    txt = fh_.read()
                 for ln in txt.splitlines():
                     rows.append([x.strip() for x in re.split(r"[;\t]", ln)][:4])
         except Exception as ex:
@@ -23051,6 +23112,10 @@ class MainWindow(QMainWindow):
         if cur != prev:
             self.undo_stack.append((prev, dt.datetime.now()))
             del self.undo_stack[:-100]
+            # 🧠 όριο μνήμης: με μεγάλο ημερολόγιο 100 πλήρη αντίγραφα = εκατοντάδες MB → κρατάμε έως ~80 MB
+            tot = sum(len(x[0] or "") for x in self.undo_stack)
+            while len(self.undo_stack) > 10 and tot > 80 * 1048576:
+                tot -= len(self.undo_stack.pop(0)[0] or "")
             self.redo_stack.clear()
         self._last_state = cur
         self._undo_ui()
@@ -26719,8 +26784,19 @@ class MainWindow(QMainWindow):
             prim = norm_url(self.cfg["server_url"])
             if is_ts_url(url) and not is_ts_url(prim) and server_info(prim, 1.5):
                 url = prim                       # πάλι στο WiFi του server → τοπικά (χωρίς Tailscale)
+            # ⚡ αν εδώ δεν άλλαξε τίποτα από τον προηγούμενο συγχρονισμό → ρωτάμε μόνο «άλλαξε κάτι στον server;»
+            #    (ο server δεν ξανασυγκρίνει όλη τη βάση κάθε 15″ – σημαντικό για το RPi όσο μεγαλώνει το έργο)
+            sig_ = _hashlib.sha1(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+            last_ = getattr(self, "_sync_sig", None)
+
+            def call(u_):
+                if last_ and last_[0] == sig_ and last_[1]:
+                    return json.loads(http_call(u_ + f"/api/data?since={last_[1]}", pin=pin, device=self.me,
+                                                timeout=40).decode("utf-8"))
+                return json.loads(http_call(u_ + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
+            t0 = time.time()
             try:
-                j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
+                j = call(url)
             except urllib.error.HTTPError:
                 raise
             except Exception:
@@ -26731,7 +26807,12 @@ class MainWindow(QMainWindow):
                     raise
                 url = found
                 meta["found"] = True
-                j = json.loads(http_call(url + "/api/sync", "POST", body, pin, self.me, timeout=40).decode("utf-8"))
+                t0 = time.time()
+                j = call(url)
+            t1 = time.time()
+            meta["sig"] = (sig_, j.get("rev"))
+            if j.get("now") and t1 - t0 < 20:      # 🕒 διαφορά ρολογιού (με διόρθωση για τον χρόνο της αίτησης)
+                meta["clock_off"] = int(j["now"] - (t0 + t1) / 2 * 1000)
             meta["url"] = url
             try:
                 st = json.loads(http_call(url + "/api/status", timeout=5).decode("utf-8"))
@@ -26799,6 +26880,13 @@ class MainWindow(QMainWindow):
             upd["server_alt"] = meta["alt"]
         if meta.get("host") and meta["host"] != self.cfg.get("server_host"):
             upd["server_host"] = meta["host"]
+        if "clock_off" in meta:
+            off = meta["clock_off"]
+            _CLOCK["off"] = off if abs(off) > 2000 else 0
+            if abs(off) > 120000 and not getattr(self, "_clock_warned", False):
+                self._clock_warned = True
+                self.statusBar().showMessage(f"🕒 Η ώρα αυτού του υπολογιστή διαφέρει {abs(off) / 60000:.0f}΄ από τον server – "
+                                             "οι αλλαγές σφραγίζονται με την ώρα του server (διόρθωσε το ρολόι των Windows)", 20000)
         if "cloud_on" in meta and bool(meta["cloud_on"]) != bool(self.cfg.get("srv_cloud_on")):
             upd["srv_cloud_on"] = bool(meta["cloud_on"])
         # βρέθηκε σε άλλη τοπική IP (π.χ. το router έδωσε νέα) → διορθώνεται μόνη της η διεύθυνση
@@ -26814,7 +26902,10 @@ class MainWindow(QMainWindow):
             c_ = load_config(); c_["role_me"] = me_; save_config(c_); self.cfg["role_me"] = me_
             QTimer.singleShot(0, self.refresh_role)
             QTimer.singleShot(0, self.apply_role_ui)
-        self._sync_apply(j.get("data") or {})
+        if meta.get("sig"):
+            self._sync_sig = meta["sig"]
+        if not j.get("same"):
+            self._sync_apply(j.get("data") or {})
         if users_active(self.store.data) and not getattr(self, "login_user", None) and not getattr(self, "_login_asked", False):
             self._login_asked = True             # ήρθαν χρήστες από τον server → είσοδος
             QTimer.singleShot(300, lambda: self.do_login(startup=True))

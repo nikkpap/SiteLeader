@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.47.5";
+const APP_VER = "1.48.1";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -94,8 +94,15 @@ function* entities(d) {
     for (const s of p.stop_days || []) yield [`stop:${p.id}:${s.date}`, s, s];
   }
 }
+/* 🕒 οι αλλαγές σφραγίζονται με την ώρα του server (λάθος ρολόι συσκευής ≠ χαμένες αλλαγές) */
+const nowMs = () => Date.now() + (S.clockOff || 0);
+function clockFrom(j, t0, t1) {
+  if (!j || !j.now || t1 - t0 > 20000) return;
+  const off = Math.round(j.now - (t0 + t1) / 2);
+  S.clockOff = Math.abs(off) > 2000 ? off : 0;
+}
 function stamp(old, nw) {
-  const ts = Date.now();
+  const ts = nowMs();
   for (const p of nw.projects || []) { p.task_order = (p.tasks || []).map(t => t.id); p.unit_order = (p.units || []).map(u => u.id); }
   nw._deleted = nw._deleted || {};
   if (!old) { for (const [, e] of entities(nw)) if (!e._u) e._u = ts; return; }
@@ -395,8 +402,20 @@ async function syncNow(manual) {
   }
   S.syncing = true; setDot("busy", "Συγχρονισμός…");
   try {
-    const j = await api("/api/sync", { data: S.data });
-    applyServer(j); S.cfg.dirty = false; saveLS(LS.cfg, S.cfg);
+    const t0 = Date.now(), sig = canon(S.data);
+    // ⚡ τίποτα δεν άλλαξε εδώ από τον προηγούμενο συγχρονισμό → ρωτάμε μόνο αν άλλαξε κάτι στον server
+    const quick = S.sentSig === sig && S.rev;
+    const j = quick ? await api("/api/data?since=" + S.rev) : await api("/api/sync", { data: S.data });
+    clockFrom(j, t0, Date.now());
+    if (canon(S.data) !== sig) {
+      // ✍ άλλαξε κάτι ΕΝΩ περιμέναμε → δεν «πατάμε» την αλλαγή με την απάντηση· ξαναστέλνουμε αμέσως
+      S.sentSig = null; S.resync = true;
+    } else {
+      if (j.same) { S.me = j.me || S.me; S.lastSync = Date.now(); }
+      else { applyServer(j); }
+      S.sentSig = canon(S.data);
+    }
+    if (!S.resync) { S.cfg.dirty = false; saveLS(LS.cfg, S.cfg); }
     const wasOff = S.fails > 0; S.fails = 0;
     const qn = await flushPhotos();
     setDot("on", `✔ Συνδεδεμένο με ${serverUrl()} · ${new Date().toLocaleTimeString("el-GR")}${qn ? ` · 📷 ${qn} φωτό περιμένουν` : ""}`);
@@ -514,7 +533,9 @@ function applyServer(j) {
 async function connect(url, pin) {
   const old = { ...S.cfg }; S.cfg.server = url; S.cfg.pin = pin;
   try {
+    const t0 = Date.now();
     const j = await api("/api/data");
+    clockFrom(j, t0, Date.now());
     const local = S.data;
     const hasLocal = (local.projects || []).length && !old.connected;
     S.cfg.connected = true; S.me = j.me;
