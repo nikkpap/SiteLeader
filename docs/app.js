@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.48.1";
+const APP_VER = "1.49.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -487,7 +487,9 @@ async function flushPhotos(report) {
     q = await pdbAll(); let sent = 0;
     for (const o of q) {
       try {
-        const r = await fetch(serverUrl() + `/api/photo?project=${encodeURIComponent(o.project)}&task=${encodeURIComponent(o.task)}&caption=${encodeURIComponent(o.caption)}&date=${encodeURIComponent(o.date)}`,
+        const r = o.path ? await fetch(serverUrl() + `/api/file?path=${encodeURIComponent(o.path)}`,      // 📦 logistics: η κίνηση έχει ήδη τη διαδρομή
+          { method: "POST", headers: { "X-PIN": S.cfg.pin || "", ...devHeaders(), "Content-Type": "application/octet-stream" }, body: o.blob }) :
+          await fetch(serverUrl() + `/api/photo?project=${encodeURIComponent(o.project)}&task=${encodeURIComponent(o.task)}&caption=${encodeURIComponent(o.caption)}&date=${encodeURIComponent(o.date)}`,
           { method: "POST", headers: { "X-PIN": S.cfg.pin || "", ...devHeaders(), "Content-Type": "image/jpeg" }, body: o.blob });
         const j = await r.json().catch(() => ({}));
         if (r.status === 401 || r.status === 403) { toast(j.msg || "⛔ Δεν επιτρέπεται"); break; }
@@ -575,12 +577,12 @@ const bar = v => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v
 /* ───────────────────────── πλοήγηση */
 const NAV = [
   ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
-  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["project", "🏗", "Έργο"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
+  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["project", "🏗", "Έργο"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
 ];
 const navVisible = k => k !== "audit" || (isServer() && can("users"));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {
-  $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (n === 7 ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
+  $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (n === 8 ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
     + `<div class="sep"></div><div class="faint small" style="padding:6px 12px">SiteLeader web v${APP_VER}<br>Nikolaos K. Paridis (aka nikkpap)<br>ALU DEV TEAM</div>`;
   $("#bottom").innerHTML = BOTTOM.map(k => { const [, i, l] = NAV.find(x => x[0] === k); return `<a href="#${k}" class="${S.view === k ? "active" : ""}"><b>${i}</b>${l}</a>`; }).join("");
 }
@@ -1140,6 +1142,138 @@ function editHs(p, id) {
         if (!Object.keys(d).length) delete it.docs[n];
       });
       closeModal(); commit("🦺 Αποθηκεύτηκε");
+    };
+  });
+}
+
+/* ───────────────────────── 📦 Logistics (In-Out) – ίδια δεδομένα με PC / κινητό (p.lg_items, p.lg_moves) */
+const LG_TYPES = { in: "📥 Παραλαβή", out: "📤 Ανάλωση / έξοδος", checkout: "🔧 Χρέωση σε άτομο", return: "↩ Επιστροφή", gate_in: "🚚 Είσοδος πύλης", gate_out: "🚚 Έξοδος πύλης" };
+const LG_KINDS = { material: "🧱 Υλικό", tool: "🔧 Εργαλείο", vehicle: "🚚 Όχημα" };
+const lgNum = v => { const n = +v || 0; return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ""); };
+function lgFind(p, raw) {
+  let c = String(raw || "").trim(); if (/^slg:/i.test(c)) c = c.slice(4); if (!c) return null;
+  const items = p.lg_items || []; const f = c.replace(/\s/g, "").toUpperCase();
+  return items.find(x => x.id === c) || items.find(x => x.code && String(x.code).replace(/\s/g, "").toUpperCase() === f) || null;
+}
+const lgSorted = p => (p.lg_moves || []).slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time) || (a._u || 0) - (b._u || 0));
+function lgStock(p) { const s = {}; for (const m of p.lg_moves || []) { if (!m.item) continue; const q = +m.qty || 0; if (m.type === "in") s[m.item] = (s[m.item] || 0) + q; else if (m.type === "out") s[m.item] = (s[m.item] || 0) - q; } return s; }
+function lgHolders(p) {
+  const out = {};
+  for (const m of lgSorted(p)) {
+    if (!m.item) continue; const L = out[m.item] = out[m.item] || []; const q = +m.qty || 1;
+    if (m.type === "checkout") L.push([m.who || "", m.date, q]);
+    else if (m.type === "return") { const h = L.find(h => !m.who || fold(h[0]) === fold(m.who)) || L[0]; if (h) h[2] -= q; out[m.item] = L.filter(h => h[2] > 1e-9); }
+  }
+  return out;
+}
+function lgGate(p) { const o = new Map(); for (const m of lgSorted(p)) { if (!["gate_in", "gate_out"].includes(m.type) || m.date !== today()) continue; const k = (m.plate || m.item || "").replace(/\s/g, "").toUpperCase(); if (!k) continue; if (m.type === "gate_in") o.set(k, m); else o.delete(k); } return [...o.values()]; }
+const lgItemName = (p, m) => ((p.lg_items || []).find(x => x.id === m.item) || {}).name || m.plate || "—";
+
+VIEWS.lg = {
+  html(p) {
+    const st = lgStock(p), hold = lgHolders(p), items = p.lg_items || [], ed = can("diary");
+    const low = items.filter(x => x.min !== "" && x.min != null && (st[x.id] || 0) < +x.min);
+    const nHeld = Object.values(hold).reduce((a, L) => a + L.length, 0), gate = lgGate(p);
+    const q = fold(S.lgq || "");
+    const rows = items.filter(x => !q || fold([x.name, x.code, x.sub, ...(hold[x.id] || []).map(h => h[0])].join(" ")).includes(q))
+      .sort((a, b) => fold(a.name).localeCompare(fold(b.name)));
+    const mv = lgSorted(p).reverse().filter(m => !q || fold([lgItemName(p, m), m.who, m.doc, m.sub, m.plate].join(" ")).includes(q)).slice(0, 80);
+    const btn = (t, cls) => `<button class="btn ${cls || ""}" data-mv="${t}">${LG_TYPES[t].replace(" σε άτομο", "").replace(" / έξοδος", "")}</button>`;
+    return `<div class="row between"><h1>📦 Logistics (In-Out)</h1>${ed ? `<div class="row">${"BarcodeDetector" in window ? `<button class="btn primary" id="lgScan">📷 Σκανάρισμα</button>` : ""}${btn("in", "primary")}${btn("out")}${btn("checkout")}${btn("return")}${btn("gate_in")}${btn("gate_out")}</div>` : ""}</div>
+     <div class="row small" style="margin:6px 0 10px">📥 Σήμερα: <b>${(p.lg_moves || []).filter(m => m.type === "in" && m.date === today()).length}</b> παραλαβές
+       ${nHeld ? ` · 🔧 <b>${nHeld}</b> εργαλεία χρεωμένα` : ""}${gate.length ? ` · 🚚 μέσα: <b>${esc(gate.map(g => g.plate || lgItemName(p, g)).join(", "))}</b>` : ""}
+       ${low.length ? ` · <span class="chip bad">⚠ χαμηλό: ${esc(low.slice(0, 5).map(x => x.name).join(", "))}</span>` : ""}</div>
+     <input id="lgq" placeholder="🔍 Αναζήτηση ή barcode…" value="${esc(S.lgq || "")}" style="margin-bottom:10px">
+     <div class="grid cols-2"><div class="card"><h2>📦 Απόθεμα & εργαλεία</h2>${rows.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Είδος</th><th style="text-align:right">Απόθεμα</th><th>Χρεωμένα</th></tr>
+       ${rows.map(x => { const s = st[x.id] || 0, lw = x.min !== "" && x.min != null && s < +x.min;
+         return `<tr data-it="${x.id}" style="cursor:pointer"><td>${LG_KINDS[x.kind || "material"].slice(0, 2)} <b>${esc(x.name)}</b><div class="small faint">${esc([x.code, x.sub].filter(Boolean).join(" · "))}</div></td>
+         <td style="text-align:right;${lw ? "color:var(--bad);font-weight:700" : ""}">${x.kind === "vehicle" ? "" : lgNum(s) + " " + esc(x.unit || "")}</td><td class="small">${esc((hold[x.id] || []).map(h => h[0] + (h[2] !== 1 ? " (" + lgNum(h[2]) + ")" : "")).join(", "))}</td></tr>`; }).join("")}</table></div>`
+       : `<div class="empty">Δεν υπάρχουν είδη. ${ed ? "Πάτα «📥 Παραλαβή» – το είδος φτιάχνεται μόνο του." : ""}</div>`}</div>
+     <div class="card"><h2>🔁 Κινήσεις</h2>${mv.length ? `<div class="tbl-wrap"><table class="tbl">${mv.map(m => `<tr data-m="${m.id}"><td class="small">${esc(m.date.slice(8, 10) + "/" + m.date.slice(5, 7))}<br><span class="faint">${esc(m.time || "")}</span></td>
+       <td><b>${esc(LG_TYPES[m.type] || m.type)}</b><div>${esc(lgItemName(p, m))}${["gate_in", "gate_out"].includes(m.type) ? "" : " · " + lgNum(m.qty)}</div>
+       <div class="small faint">${esc([m.who && "👷 " + m.who, m.sub, m.doc && "📄 " + m.doc, m.plate && m.plate !== lgItemName(p, m) ? "🚚 " + m.plate : "", (m.photos || []).length ? "📷 " + m.photos.length : "", m.by && "✍ " + m.by].filter(Boolean).join(" · "))}</div></td>
+       ${ed ? `<td><button class="btn small" data-del="${m.id}" title="Διαγραφή">🗑</button></td>` : ""}</tr>`).join("")}</table></div>` : `<div class="empty">Δεν υπάρχουν κινήσεις.</div>`}</div></div>`;
+  },
+  bind(p, v) {
+    const qi = $("#lgq", v); qi.oninput = () => { S.lgq = qi.value; const pos = qi.selectionStart; render(); const n = $("#lgq"); n.focus(); n.setSelectionRange(pos, pos); };
+    qi.onkeydown = e => { if (e.key === "Enter" && qi.value.trim() && can("diary")) { const it = lgFind(p, qi.value); S.lgq = ""; lgMoveDlg(p, it ? (it.kind === "tool" ? "checkout" : it.kind === "vehicle" ? "gate_in" : "in") : "in", it, it ? "" : qi.value.trim()); } };
+    $$("[data-mv]", v).forEach(b => b.onclick = () => lgMoveDlg(p, b.dataset.mv));
+    $$("[data-it]", v).forEach(r => r.onclick = () => { if (!can("diary")) return; const it = (p.lg_items || []).find(x => x.id === r.dataset.it); lgMoveDlg(p, it.kind === "tool" ? ((lgHolders(p)[it.id] || []).length ? "return" : "checkout") : it.kind === "vehicle" ? "gate_in" : "in", it); });
+    $$("[data-del]", v).forEach(b => b.onclick = async () => { if (!await ask("🗑 Διαγραφή κίνησης", "Να σβηστεί η κίνηση;", "🗑 Διαγραφή", "Άκυρο", true)) return; p.lg_moves = (p.lg_moves || []).filter(m => m.id !== b.dataset.del); commit("🗑 Η κίνηση σβήστηκε"); });
+    const sc = $("#lgScan", v); if (sc) sc.onclick = () => lgScanCam(raw => { const it = lgFind(p, raw); lgMoveDlg(p, it ? (it.kind === "tool" ? ((lgHolders(p)[it.id] || []).length ? "return" : "checkout") : it.kind === "vehicle" ? "gate_in" : "in") : "in", it, it ? "" : raw); });
+  }
+};
+
+/** 📷 Σκανάρισμα με την κάμερα του browser (BarcodeDetector – Chrome / Android). */
+async function lgScanCam(done) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+  catch (e) { toast("✖ Η κάμερα δεν άνοιξε"); return; }
+  modal(`<h2>📷 Σκανάρισμα barcode / QR</h2><video id="lgv" autoplay playsinline muted style="width:100%;border-radius:10px;background:#000"></video>
+    <div class="acts"><button class="btn" id="lgx">Άκυρο</button></div>`, async b => {
+    const vd = $("#lgv", b); vd.srcObject = stream; let on = true;
+    const stop = () => { on = false; stream.getTracks().forEach(t => t.stop()); };
+    $("#lgx", b).onclick = () => { stop(); closeModal(); };
+    let det; try { det = new BarcodeDetector(); } catch (e) { stop(); closeModal(); toast("✖ Ο browser δεν υποστηρίζει σκανάρισμα"); return; }
+    const tick = async () => {
+      if (!on || $("#modal").hidden) { stop(); return; }
+      try { const r = await det.detect(vd); if (r.length && r[0].rawValue) { stop(); closeModal(); done(r[0].rawValue.trim()); return; } } catch (e) {}
+      setTimeout(tick, 250);
+    };
+    tick();
+  });
+}
+
+function lgMoveDlg(p, type, item, code) {
+  const items = (p.lg_items || []).slice().sort((a, b) => fold(a.name).localeCompare(fold(b.name)));
+  const subs = [...new Set([...(p.subs || []).map(s => s.name), ...(p.lg_moves || []).map(m => m.sub), ...items.map(x => x.sub)].filter(Boolean))];
+  const ppl = [...new Set([...(p.subs || []).flatMap(s => (s.people || []).map(x => x.name)), ...(p.lg_moves || []).map(m => m.who)].filter(Boolean))];
+  modal(`<h2>📦 Κίνηση</h2><div class="form">
+    ${fld("Κίνηση", `<select name="type">${Object.entries(LG_TYPES).map(([k, l]) => opt(k, l, k === type)).join("")}</select>`)}
+    ${fld("Είδος", `<select name="item"><option value="">—</option>${items.map(x => opt(x.id, LG_KINDS[x.kind || "material"].slice(0, 2) + " " + x.name + (x.code ? "  [" + x.code + "]" : ""), item && x.id === item.id)).join("")}<option value="__new"${code || (!item && !items.length) ? " selected" : ""}>➕ Νέο είδος…</option></select>`, true)}
+    <div id="lgNew" class="form full" style="display:none">${fld("Όνομα νέου είδους", inp("nname", ""))}${fld("Μονάδα", inp("nunit", type === "checkout" ? "τεμ." : ""))}${fld("Κωδικός / barcode", inp("ncode", code || ""))}
+      ${fld("Τύπος", `<select name="nkind">${Object.entries(LG_KINDS).map(([k, l]) => opt(k, l, k === (type === "checkout" || type === "return" ? "tool" : type.startsWith("gate") ? "vehicle" : "material"))).join("")}</select>`)}</div>
+    ${fld("Ποσότητα", inp("qty", type === "checkout" || type === "return" ? "1" : "", "text", 'inputmode="decimal"'))}
+    ${fld("Άτομο", inp("who", "", "text", 'list="lgppl"') + `<datalist id="lgppl">${ppl.map(n => `<option value="${esc(n)}">`).join("")}</datalist>`)}
+    ${fld("Προμηθευτής / μεταφορέας", inp("sub", (item && item.sub) || "", "text", 'list="lgsubs"') + `<datalist id="lgsubs">${subs.map(n => `<option value="${esc(n)}">`).join("")}</datalist>`)}
+    ${fld("📄 Αρ. δελτίου αποστολής", inp("doc", ""))}${fld("Πινακίδα", inp("plate", ""))}
+    ${fld("Σημειώσεις", inp("notes", ""), true)}
+    ${fld("📷 Φωτογραφίες (δελτίο, φορτίο, πινακίδα)", `<input type="file" name="ph" accept="image/*" capture="environment" multiple>`, true)}
+    </div><div id="lgErr" class="small" style="color:var(--bad)"></div>
+    <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">✔ Καταχώριση</button></div>`, b => {
+    const g = n => $(`[name="${n}"]`, b);
+    const upd = () => { const t = g("type").value, gt = t.startsWith("gate"); $("#lgNew", b).style.display = g("item").value === "__new" ? "" : "none";
+      g("qty").closest(".field").style.display = gt ? "none" : ""; g("plate").closest(".field").style.display = gt ? "" : "none";
+      g("who").closest(".field").style.display = ["checkout", "return", "out"].includes(t) ? "" : "none";
+      ["sub", "doc"].forEach(n => g(n).closest(".field").style.display = ["checkout", "return"].includes(t) ? "none" : ""); };
+    g("type").onchange = upd; g("item").onchange = upd; upd();
+    $("#ok", b).onclick = async () => {
+      const t = g("type").value, gt = t.startsWith("gate"), err = m => { $("#lgErr", b).textContent = m; };
+      let it = null;
+      if (g("item").value === "__new") {
+        const nm = g("nname").value.trim().replace(/\s+/g, " ");
+        if (nm) {
+          const cd = g("ncode").value.trim(); if (cd && lgFind(p, cd)) return err("Ο κωδικός υπάρχει ήδη");
+          it = { id: newId(), name: nm, kind: g("nkind").value, unit: g("nunit").value.trim(), code: cd, min: "", sub: g("sub").value.trim(), notes: "", by: (S.me || {}).name || "" };
+        } else if (!gt) return err("Γράψε όνομα για το νέο είδος");
+      } else if (g("item").value) it = items.find(x => x.id === g("item").value);
+      if (!it && !gt) return err("Διάλεξε είδος");
+      const qty = parseFloat(String(g("qty").value).replace(",", ".")) || (["checkout", "return"].includes(t) ? 1 : 0);
+      if (!gt && !(qty > 0)) return err("Γράψε ποσότητα");
+      if (t === "checkout" && !g("who").value.trim()) return err("Σε ποιον χρεώνεται;");
+      if (gt && !it && !g("plate").value.trim()) return err("Γράψε πινακίδα");
+      const photos = [];
+      for (const f of g("ph").files || []) {
+        try { const blob = await shrink(f); const path = `photos/${p.id}/lg_${newId()}.jpg`; await pdbPut({ id: newId(), path, project: p.id, blob, t: Date.now() }); photos.push(path); }
+        catch (e) { toast("✖ Μία φωτογραφία δεν διαβάστηκε"); }
+      }
+      if (it && !(p.lg_items || []).includes(it)) (p.lg_items = p.lg_items || []).push(it);
+      const d = new Date();
+      (p.lg_moves = p.lg_moves || []).push({ id: newId(), type: t, date: today(), time: String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"),
+        item: it ? it.id : "", qty: gt ? 0 : qty, who: g("who").value.trim(), sub: g("sub").value.trim(), doc: g("doc").value.trim(),
+        plate: g("plate").value.trim().toUpperCase(), notes: g("notes").value.trim(), photos, by: (S.me || {}).name || "" });
+      closeModal(); commit(`${LG_TYPES[t]}: ${it ? it.name : g("plate").value.trim().toUpperCase()}`);
+      if (photos.length) flushPhotos(true);
     };
   });
 }

@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.48.2"
+APP_VERSION = "1.49.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1952,7 +1952,7 @@ def weather_short(w):
 # ════════════════════════════════════════════════════════════════════
 SERVER_PORT = 8766
 GITHUB_REPO = "nikkpap/SiteLeader"
-_NESTED = ("units", "tasks", "log", "stop_days", "weather")
+_NESTED = ("units", "tasks", "log", "stop_days", "weather", "lg_items", "lg_moves")
 
 
 _CLOCK = {"off": 0}     # 🕒 διαφορά ρολογιού από τον server (ms) – μόνο όταν αυτό το PC είναι client
@@ -1991,6 +1991,10 @@ def _iter_entities(data):
             yield f"log:{e['id']}", e, e
         for s in p.get("stop_days", []):
             yield f"stop:{p['id']}:{s.get('date')}", s, s
+        for x in p.get("lg_items", []):
+            yield f"lgi:{x['id']}", x, x
+        for x in p.get("lg_moves", []):
+            yield f"lgm:{x['id']}", x, x
 
 
 def _photo_keys(data):
@@ -2094,6 +2098,10 @@ def merge(a, b):
             p["log"] = mlist(x.get("log", []), y.get("log", []), lambda e: f"log:{e['id']}")
             p["stop_days"] = mlist(x.get("stop_days", []), y.get("stop_days", []),
                                    lambda s, pid=pid: f"stop:{pid}:{s.get('date')}")
+            if x.get("lg_items") or y.get("lg_items"):       # 📦 logistics
+                p["lg_items"] = mlist(x.get("lg_items", []), y.get("lg_items", []), lambda e: f"lgi:{e['id']}")
+            if x.get("lg_moves") or y.get("lg_moves"):
+                p["lg_moves"] = mlist(x.get("lg_moves", []), y.get("lg_moves", []), lambda e: f"lgm:{e['id']}")
             wy, wx_ = y.get("weather", {}), x.get("weather", {})
             p["weather"] = {d: wx_merge_day(wx_.get(d), wy.get(d)) for d in set(wy) | set(wx_)}
         else:
@@ -2264,7 +2272,8 @@ OWNER = {"name": "", "role": "admin", "owner": True}      # το PC χωρίς �
 # ενέργειες κινητού → δικαίωμα που χρειάζονται
 OP_CAPS = {"log_add": "diary", "log_edit": "diary", "log_del": "diary", "start": "diary", "finish": "diary",
            "set": "diary", "reopen": "diary", "unstart": "diary", "progress": "diary", "check": "diary",
-           "next": "diary", "stop_add": "diary", "stop_del": "diary", "hs_doc": "hs"}
+           "next": "diary", "stop_add": "diary", "stop_del": "diary", "hs_doc": "hs",
+           "lg_move": "diary", "lg_item": "diary", "lg_del": "diary"}
 
 
 def shared_role(data):
@@ -2375,7 +2384,7 @@ def op_allowed(data, op, user):
     return True, ""
 
 
-_PROJ_PLAN_KEYS_KEEP = ("log", "hs", "weather", "stop_days", "daily", "_u")
+_PROJ_PLAN_KEYS_KEEP = ("log", "hs", "weather", "stop_days", "daily", "_u", "lg_items", "lg_moves")
 
 
 def restrict_merge(old, new, user):
@@ -2457,6 +2466,14 @@ def restrict_merge(old, new, user):
             else:
                 p.pop("hs", None)
             undone.append("H&S")
+        if "diary" not in caps:                    # 📦 logistics: όποιος γράφει ημερολόγιο
+            for k in ("lg_items", "lg_moves"):
+                if p.get(k) != o.get(k):
+                    undone.append("logistics")
+                    if k in o:
+                        p[k] = copy.deepcopy(o[k])
+                    else:
+                        p.pop(k, None)
         # ημερολόγιο
         olog = {e["id"]: e for e in o.get("log", [])}
         if "diary" not in caps:
@@ -2496,9 +2513,231 @@ def strip_secrets(data, user):
     return d
 
 
+# ════════════════════════════════════════════════════════════════════
+#  📦 LOGISTICS – είσοδοι / έξοδοι εργοταξίου
+#  • υλικά: παραλαβές / αναλώσεις → απόθεμα · • εργαλεία & εξοπλισμός: χρέωση σε άτομο / επιστροφή
+#  • πύλη: οχήματα είσοδος / έξοδος · • δελτία αποστολής (αριθμός, προμηθευτής, φωτογραφία)
+#  Κωδικός είδους = barcode προϊόντος (EAN), δική μας ετικέτα QR, ή ό,τι γράψεις.
+# ════════════════════════════════════════════════════════════════════
+LG_KINDS = {"material": "🧱 Υλικό", "tool": "🔧 Εργαλείο / εξοπλισμός", "vehicle": "🚚 Όχημα"}
+LG_TYPES = {"in": "📥 Παραλαβή", "out": "📤 Ανάλωση / έξοδος", "checkout": "🔧 Χρέωση σε άτομο",
+            "return": "↩ Επιστροφή", "gate_in": "🚚 Είσοδος πύλης", "gate_out": "🚚 Έξοδος πύλης"}
+LG_QR_PREFIX = "SLG:"          # δικές μας ετικέτες: SLG:<id είδους>
+
+
+def lg_code_norm(code):
+    c = str(code or "").strip()
+    return c[len(LG_QR_PREFIX):] if c.upper().startswith(LG_QR_PREFIX) else c
+
+
+def lg_find_item(p, code=None, iid=None):
+    """Είδος από id, από δική μας ετικέτα QR (SLG:id) ή από barcode / κωδικό (χωρίς κεφαλαία/κενά)."""
+    items = p.get("lg_items", [])
+    if iid:
+        return next((x for x in items if x["id"] == iid), None)
+    c = lg_code_norm(code)
+    if not c:
+        return None
+    hit = next((x for x in items if x["id"] == c), None)
+    if hit:
+        return hit
+    cf = c.replace(" ", "").upper()
+    return next((x for x in items if str(x.get("code") or "").replace(" ", "").upper() == cf), None)
+
+
+def lg_moves_sorted(p):
+    return sorted(p.get("lg_moves", []), key=lambda m: (m.get("date", ""), m.get("time", ""), m.get("_u", 0)))
+
+
+def lg_stock(p):
+    """Απόθεμα υλικών {id είδους: ποσότητα} = παραλαβές − αναλώσεις (και εργαλεία σε τεμάχια)."""
+    st = {}
+    for m in p.get("lg_moves", []):
+        iid = m.get("item")
+        if not iid:
+            continue
+        q = float(m.get("qty") or 0)
+        if m.get("type") == "in":
+            st[iid] = st.get(iid, 0) + q
+        elif m.get("type") == "out":
+            st[iid] = st.get(iid, 0) - q
+    return st
+
+
+def lg_holders(p):
+    """Εργαλεία που είναι χρεωμένα: {id είδους: [(σε ποιον, ημ/νία, ποσότητα)]} (χρέωση χωρίς επιστροφή)."""
+    out = {}
+    for m in lg_moves_sorted(p):
+        iid, who = m.get("item"), (m.get("who") or "").strip()
+        if not iid:
+            continue
+        q = float(m.get("qty") or 1)
+        lst = out.setdefault(iid, [])
+        if m.get("type") == "checkout":
+            lst.append([who, m.get("date", ""), q])
+        elif m.get("type") == "return":
+            for h in lst:                                   # πρώτα από τον ίδιο, αλλιώς το παλαιότερο
+                if not who or _sfold(h[0]) == _sfold(who):
+                    h[2] -= q
+                    break
+            else:
+                if lst:
+                    lst[0][2] -= q
+            out[iid] = [h for h in lst if h[2] > 1e-9]
+    return {k: v for k, v in out.items() if v}
+
+
+def lg_gate_open(p, day=None):
+    """Οχήματα που μπήκαν και δεν έχουν βγει (σήμερα ή την ημέρα που δίνεται)."""
+    open_ = {}
+    for m in lg_moves_sorted(p):
+        if m.get("type") not in ("gate_in", "gate_out"):
+            continue
+        if day and m.get("date") != day:
+            continue
+        key = (m.get("plate") or m.get("item") or "").replace(" ", "").upper()
+        if not key:
+            continue
+        if m["type"] == "gate_in":
+            open_[key] = m
+        else:
+            open_.pop(key, None)
+    return list(open_.values())
+
+
+def lg_item_label(p, m):
+    it = lg_find_item(p, iid=m.get("item")) if m.get("item") else None
+    return (it or {}).get("name") or m.get("plate") or "—"
+
+
+def lg_day_materials(p, day):
+    """🚚 Παραλαβές της ημέρας για το ημερολόγιο έργου (ομαδοποίηση ανά δελτίο αποστολής)."""
+    groups = {}
+    for m in lg_moves_sorted(p):
+        if m.get("date") != day or m.get("type") not in ("in", "gate_in"):
+            continue
+        if m["type"] == "gate_in" and not (m.get("doc") or m.get("notes")):
+            continue
+        k = (m.get("doc") or "", m.get("sub") or "")
+        g = groups.setdefault(k, [])
+        if m["type"] == "in":
+            it = lg_find_item(p, iid=m.get("item")) or {}
+            g.append(f"{it.get('name') or '—'} {float(m.get('qty') or 0):g} {it.get('unit') or ''}".strip())
+        elif m.get("notes"):
+            g.append(m["notes"])
+    lines = []
+    for (doc, sub), g in groups.items():
+        head = " · ".join(x for x in (sub, f"Δελτίο {doc}" if doc else "") if x)
+        lines.append((head + ": " if head else "") + ", ".join(g))
+    return "\n".join(lines)
+
+
+def lg_add_item(p, it, who=""):
+    """Νέο είδος (ή ενημέρωση υπάρχοντος με το ίδιο id). → (ok, μήνυμα, είδος)"""
+    name = " ".join(str(it.get("name") or "").split())
+    if not name:
+        return False, "Το είδος θέλει όνομα", None
+    code = str(it.get("code") or "").strip()
+    items = p.setdefault("lg_items", [])
+    ex = lg_find_item(p, iid=it.get("id")) if it.get("id") else None
+    if ex is None and code:
+        ex = lg_find_item(p, code=code)
+    if ex is not None:
+        for k in ("name", "kind", "unit", "code", "min", "sub", "notes"):
+            if k in it and it[k] not in (None, ""):
+                ex[k] = name if k == "name" else it[k]
+        return True, f"✏ {ex['name']}", ex
+    x = {"id": it.get("id") or new_id(), "name": name, "kind": it.get("kind") if it.get("kind") in LG_KINDS else "material",
+         "unit": str(it.get("unit") or ("τεμ." if it.get("kind") == "tool" else "")).strip(), "code": code,
+         "min": it.get("min") or "", "sub": it.get("sub") or "", "notes": it.get("notes") or "", "by": who}
+    items.append(x)
+    return True, f"➕ {name}", x
+
+
+def lg_add_move(p, mv, who=""):
+    """Νέα κίνηση. Αν ήρθε με «item» = νέο είδος (dict), φτιάχνεται πρώτα το είδος. → (ok, μήνυμα, κίνηση)"""
+    typ = mv.get("type")
+    if typ not in LG_TYPES:
+        return False, "Άγνωστη κίνηση", None
+    moves = p.setdefault("lg_moves", [])
+    if mv.get("id") and any(m["id"] == mv["id"] for m in moves):
+        return True, "υπάρχει ήδη", next(m for m in moves if m["id"] == mv["id"])
+    it = None
+    if isinstance(mv.get("item"), dict):
+        ok, msg, it = lg_add_item(p, mv["item"], who)
+        if not ok:
+            return False, msg, None
+    elif mv.get("item"):
+        it = lg_find_item(p, iid=mv["item"]) or lg_find_item(p, code=mv["item"])
+    elif mv.get("code"):
+        it = lg_find_item(p, code=mv["code"])
+    if typ not in ("gate_in", "gate_out") and it is None:
+        return False, "Το είδος δεν βρέθηκε (σκάναρε ή γράψε όνομα)", None
+    if typ in ("gate_in", "gate_out") and it is None and not str(mv.get("plate") or "").strip():
+        return False, "Γράψε πινακίδα οχήματος", None
+    try:
+        qty = float(str(mv.get("qty") if mv.get("qty") not in (None, "") else (1 if typ in ("checkout", "return") else 0))
+                    .replace(",", "."))
+    except ValueError:
+        return False, "Λάθος ποσότητα", None
+    if typ in ("in", "out", "checkout", "return") and qty <= 0:
+        return False, "Η ποσότητα πρέπει να είναι πάνω από 0", None
+    if typ in ("checkout",) and not str(mv.get("who") or "").strip():
+        return False, "Σε ποιον χρεώνεται;", None
+    now = dt.datetime.now()
+    m = {"id": mv.get("id") or new_id(), "type": typ, "date": mv.get("date") or now.date().isoformat(),
+         "time": mv.get("time") or now.strftime("%H:%M"), "item": (it or {}).get("id", ""), "qty": qty,
+         "who": str(mv.get("who") or "").strip(), "sub": str(mv.get("sub") or "").strip(),
+         "doc": str(mv.get("doc") or "").strip(), "plate": str(mv.get("plate") or "").strip().upper(),
+         "notes": str(mv.get("notes") or "").strip(), "photos": list(mv.get("photos") or []), "by": who}
+    if it is not None and m["sub"] and not it.get("sub") and typ == "in":
+        it["sub"] = m["sub"]
+    moves.append(m)
+    lab = (it or {}).get("name") or m["plate"]
+    unit = (it or {}).get("unit") or ""
+    q = f" {qty:g} {unit}".rstrip() if typ in ("in", "out", "checkout", "return") else ""
+    return True, f"{LG_TYPES[typ]}: {lab}{q}" + (f" → {m['who']}" if m["who"] else ""), m
+
+
+def lg_summary(p):
+    """Για κινητό / web: είδη με απόθεμα & χρεώσεις, οχήματα μέσα, τελευταίες κινήσεις."""
+    st, hold = lg_stock(p), lg_holders(p)
+    items = []
+    for x in p.get("lg_items", []):
+        items.append({"id": x["id"], "name": x.get("name", ""), "kind": x.get("kind", "material"), "unit": x.get("unit", ""),
+                      "code": x.get("code", ""), "stock": round(st.get(x["id"], 0), 3),
+                      "min": x.get("min") or "", "sub": x.get("sub", ""),
+                      "holders": [{"who": h[0], "date": h[1], "qty": h[2]} for h in hold.get(x["id"], [])]})
+    rec = []
+    for m in lg_moves_sorted(p)[-40:][::-1]:
+        rec.append({"id": m["id"], "type": m["type"], "label": LG_TYPES.get(m["type"], m["type"]), "date": m.get("date"),
+                    "time": m.get("time"), "item": lg_item_label(p, m), "qty": m.get("qty"), "who": m.get("who", ""),
+                    "doc": m.get("doc", ""), "sub": m.get("sub", ""), "plate": m.get("plate", ""), "by": m.get("by", ""),
+                    "photos": len(m.get("photos") or [])})
+    gate = [{"plate": m.get("plate") or lg_item_label(p, m), "time": m.get("time"), "doc": m.get("doc", ""),
+             "sub": m.get("sub", "")} for m in lg_gate_open(p, today_iso())]
+    return {"items": items, "recent": rec, "gate": gate,
+            "subs": sorted({m.get("sub") for m in p.get("lg_moves", []) if m.get("sub")} |
+                           {x.get("sub") for x in p.get("lg_items", []) if x.get("sub")})}
+
+
 def apply_op(data, op, who=""):
     """Εφαρμόζει μία ενέργεια (από κινητό / server). → (ok, μήνυμα)"""
     typ = op.get("type")
+    if typ in ("lg_move", "lg_item", "lg_del"):          # 📦 logistics
+        p = next((x for x in data.get("projects", []) if x["id"] == op.get("project")), None)
+        if p is None:
+            return False, "Το έργο δεν βρέθηκε"
+        if typ == "lg_item":
+            ok, msg, _x = lg_add_item(p, op.get("item") or {}, who)
+            return ok, msg
+        if typ == "lg_del":
+            mid = op.get("id")
+            n0 = len(p.get("lg_moves", []))
+            p["lg_moves"] = [m for m in p.get("lg_moves", []) if m["id"] != mid]
+            return True, "🗑 Η κίνηση σβήστηκε" if len(p["lg_moves"]) < n0 else "δεν υπήρχε"
+        ok, msg, _m = lg_add_move(p, op.get("move") or {}, who)
+        return ok, msg
     date = op.get("date") or today_iso()
     force = bool(op.get("force"))
     if typ in ("start", "finish", "reopen", "unstart", "progress", "check", "log_add", "set"):
@@ -2995,6 +3234,7 @@ def build_view(data, pid=None):
         "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20],
     }
     out["project"].update(extra)
+    out["project"]["lg"] = lg_summary(p)              # 📦 logistics
     return out
 
 
@@ -6020,6 +6260,23 @@ class SiteServer:
             self.emit("✍ Ημερολόγιο", f"{name or who} γράφει τώρα στο ημερολόγιο")
         return out
 
+    def do_lg_photo(self, pid, mid, body, user=None, ip=""):
+        """📦 Φωτογραφία δελτίου / φορτίου / πινακίδας σε κίνηση logistics."""
+        def fn():
+            p = find_project(self.store.data, pid)
+            m = next((x for x in (p or {}).get("lg_moves", []) if x["id"] == mid), None)
+            if not m:
+                return {"ok": False, "msg": "Η κίνηση δεν βρέθηκε"}
+            name = "lg_" + new_id() + ".jpg"
+            with open(os.path.join(self.store.photo_dir(p["id"]), name), "wb") as f:
+                f.write(body)
+            rel = f"photos/{p['id']}/{name}"
+            m.setdefault("photos", []).append(rel)
+            m["_u"] = now_ms()
+            self.changed(actor=user or {}, ip=ip, act="photo")
+            return {"ok": True, "file": rel}
+        return self.run(fn, True)
+
     def do_photo(self, pid, tid, body, caption, date, user=None, ip=""):
         def fn():
             p, t = find_task(self.store.data, tid)
@@ -6438,6 +6695,13 @@ class SiteServer:
                                                                j.get("account", "")))
                     if not (user_can(self.user, "diary") or user_can(self.user, "hs") or user_can(self.user, "plan")):
                         return self._send(403, {"ok": False, "msg": "⛔ Ο ρόλος σου είναι μόνο για προβολή"})
+                    if path == "/api/lg/photo":
+                        if not user_can(self.user, "diary"):
+                            return self._send(403, {"ok": False, "msg": "⛔ Δεν επιτρέπεται"})
+                        body = self._body()
+                        if not body:
+                            return self._send(400, {"ok": False, "msg": "κενή φωτογραφία"})
+                        return self._send(200, srv.do_lg_photo(q.get("project"), q.get("move"), body, self.user, self._ip()))
                     if path == "/api/photo":
                         body = self._body()
                         if not body:
@@ -8694,6 +8958,7 @@ def ds_auto(p, d, store=None, civil=False):
             "staff": ds_order_staff([[k, v] for k, v in staff.items()]),
             "equipment": sorted([[v[0], f"{v[1]:g}", f"{v[2]:g}"] for v in mach.values()], key=lambda r: -ds_num(r[1])),
             "texts": {"works": block(works), "planned": block(planned),
+                      "materials": lg_day_materials(p, d.isoformat()),          # 📦 από τα Logistics
                       "incidents": (f"⛔ {stop}" if stop is not None else "")},
             "photos": photos, "stop": stop}
 
@@ -21743,6 +22008,686 @@ class HsReqTable(QTableWidget):
         e.acceptProposedAction()
 
 
+# ════════════════════════════════════════════════════════════════════
+#  📦 LOGISTICS – καρτέλα PC
+# ════════════════════════════════════════════════════════════════════
+def lg_people(p, data=None):
+    """Ονόματα για χρέωση εργαλείων: προσωπικό υπεργολάβων + χρήστες + όσοι έχουν ήδη χρεωθεί."""
+    names = []
+    for s in p.get("subs", []) or []:
+        if isinstance(s, dict):
+            names += [y.get("name") for y in s.get("people") or [] if isinstance(y, dict) and y.get("name")
+                      and not y.get("inactive")]
+    for u in (data or {}).get("users", []):
+        if u.get("name") and not u.get("inactive"):
+            names.append(u["name"])
+    names += [m.get("who") for m in p.get("lg_moves", []) if m.get("who")]
+    seen, out = set(), []
+    for n in names:
+        k = _sfold(n)
+        if k not in seen:
+            seen.add(k); out.append(n)
+    return sorted(out, key=_sfold)
+
+
+def lg_suppliers(p):
+    out = {s.get("name") for s in p.get("subs", []) or [] if isinstance(s, dict) and s.get("name")}
+    out |= {m.get("sub") for m in p.get("lg_moves", []) if m.get("sub")}
+    out |= {x.get("sub") for x in p.get("lg_items", []) if x.get("sub")}
+    return sorted(out, key=_sfold)
+
+
+def _lg_me(win):
+    try:
+        return (win.me_user() or {}).get("name", "") or ""
+    except Exception:
+        return ""
+
+
+def build_lg_labels_pdf(path, p, items, copies=1):
+    """🏷 Ετικέτες QR (A4, 3×8): QR «SLG:<id>» + όνομα + κωδικός. Σκανάρονται από το κινητό."""
+    import qrcode
+    from reportlab.pdfgen import canvas as rl_canvas
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib.utils import ImageReader
+    _register_fonts()
+    W, H = A4
+    cols, rows = 3, 8
+    mx, my = 7 * mm, 12 * mm
+    cw, ch = (W - 2 * mx) / cols, (H - 2 * my) / rows
+    c = rl_canvas.Canvas(path, pagesize=A4)
+    c.setTitle(f"{p.get('name', '')} – Ετικέτες QR")
+    n = 0
+    for it in items:
+        for _k in range(max(1, int(copies))):
+            if n and n % (cols * rows) == 0:
+                c.showPage()
+            i = n % (cols * rows)
+            x0, y0 = mx + (i % cols) * cw, H - my - (i // cols + 1) * ch
+            c.setStrokeColorRGB(.8, .8, .8); c.setDash(2, 2); c.rect(x0, y0, cw, ch); c.setDash()
+            img = qrcode.make(LG_QR_PREFIX + it["id"], box_size=6, border=1).get_image()
+            q = ch - 8 * mm
+            c.drawImage(ImageReader(img), x0 + 3 * mm, y0 + 4 * mm, q, q)
+            tx, tw = x0 + q + 6 * mm, cw - q - 9 * mm
+            c.setFillColorRGB(0, 0, 0)
+            words, lines, cur = str(it.get("name", "")).split(), [], ""
+            for w_ in words:
+                t = (cur + " " + w_).strip()
+                if c.stringWidth(t, "DejaVu-Bold", 9) > tw and cur:
+                    lines.append(cur); cur = w_
+                else:
+                    cur = t
+            if cur:
+                lines.append(cur)
+            y = y0 + ch - 9 * mm
+            c.setFont("DejaVu-Bold", 9)
+            for ln in lines[:3]:
+                c.drawString(tx, y, ln); y -= 11
+            c.setFont("DejaVu", 7)
+            c.setFillColorRGB(.35, .35, .35)
+            c.drawString(tx, y - 2, LG_KINDS.get(it.get("kind"), "")[2:].strip())
+            if it.get("code"):
+                c.drawString(tx, y - 12, str(it["code"])[:28])
+            pn = str(p.get("name", ""))
+            while pn and c.stringWidth(pn, "DejaVu", 7) > tw:
+                pn = pn[:-2] + "…" if len(pn) > 2 else ""
+            c.drawString(tx, y0 + 5 * mm, pn)
+            n += 1
+    c.save()
+
+
+def build_lg_xlsx(path, p):
+    """📊 Logistics σε Excel: απόθεμα + κινήσεις + εργαλεία χρεωμένα."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = openpyxl.Workbook()
+    hdr_f, hdr_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2F5597")
+
+    def sheet(ws, head, rows, widths):
+        ws.append(head)
+        for c_ in ws[1]:
+            c_.font, c_.fill, c_.alignment = hdr_f, hdr_fill, Alignment(vertical="center", wrap_text=True)
+        for r in rows:
+            ws.append(r)
+        for i, w_ in enumerate(widths):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w_
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+    st, hold = lg_stock(p), lg_holders(p)
+    ws = wb.active; ws.title = "Απόθεμα"
+    sheet(ws, ["Είδος", "Τύπος", "Κωδικός", "Απόθεμα", "Μονάδα", "Ελάχιστο", "Χρεωμένα σε", "Προμηθευτής"],
+          [[x.get("name"), LG_KINDS.get(x.get("kind"), "")[2:].strip(), x.get("code", ""), round(st.get(x["id"], 0), 3),
+            x.get("unit", ""), x.get("min") or "", ", ".join(f"{h[0]} ({h[2]:g})" for h in hold.get(x["id"], [])),
+            x.get("sub", "")] for x in sorted(p.get("lg_items", []), key=lambda x: _sfold(x.get("name")))],
+          [36, 18, 18, 11, 9, 10, 34, 24])
+    ws = wb.create_sheet("Κινήσεις")
+    rows = []
+    for m in lg_moves_sorted(p)[::-1]:
+        it = lg_find_item(p, iid=m.get("item")) or {}
+        rows.append([m.get("date"), m.get("time"), LG_TYPES.get(m.get("type"), "")[2:].strip(), lg_item_label(p, m),
+                     m.get("qty") if m.get("type") not in ("gate_in", "gate_out") else "", it.get("unit", ""),
+                     m.get("who", ""), m.get("sub", ""), m.get("doc", ""), m.get("plate", ""),
+                     len(m.get("photos") or []) or "", m.get("by", ""), m.get("notes", "")])
+    sheet(ws, ["Ημ/νία", "Ώρα", "Κίνηση", "Είδος / όχημα", "Ποσότητα", "Μονάδα", "Άτομο", "Προμηθευτής",
+               "Δελτίο", "Πινακίδα", "Φωτ.", "Καταχώρισε", "Σημειώσεις"], rows,
+          [11, 7, 18, 32, 10, 8, 20, 22, 14, 12, 6, 16, 40])
+    wb.save(path)
+
+
+class LgItemDialog(QDialog):
+    """📦 Είδος: όνομα, τύπος, μονάδα, barcode, ελάχιστο απόθεμα, προμηθευτής."""
+
+    def __init__(self, parent, p, it=None, code=""):
+        super().__init__(parent)
+        self.p, self.it = p, it
+        self.setWindowTitle("📦 Είδος" if it is None else f"📦 {it.get('name', '')}")
+        f = QFormLayout(self)
+        self.e_name = QLineEdit((it or {}).get("name", ""))
+        self.c_kind = QComboBox()
+        for k, v in LG_KINDS.items():
+            self.c_kind.addItem(v, k)
+        self.c_kind.setCurrentIndex(max(0, self.c_kind.findData((it or {}).get("kind", "material"))))
+        self.e_unit = QComboBox(); self.e_unit.setEditable(True)
+        self.e_unit.addItems(["τεμ.", "σακ.", "m", "m²", "m³", "kg", "t", "lt", "παλέτα", "ρολό", "κουτί"])
+        self.e_unit.setCurrentText((it or {}).get("unit", "") or "τεμ.")
+        self.e_code = QLineEdit((it or {}).get("code", "") or code)
+        self.e_code.setPlaceholderText("EAN barcode ή δικός σας κωδικός (προαιρετικό – υπάρχει και η ετικέτα QR)")
+        self.e_min = QLineEdit(str((it or {}).get("min", "") or ""))
+        self.e_min.setPlaceholderText("⚠ ειδοποίηση όταν πέσει κάτω από…")
+        self.e_sub = QComboBox(); self.e_sub.setEditable(True); self.e_sub.addItems([""] + lg_suppliers(p))
+        self.e_sub.setCurrentText((it or {}).get("sub", ""))
+        self.e_notes = QLineEdit((it or {}).get("notes", ""))
+        for lbl, w_ in (("Όνομα *", self.e_name), ("Τύπος", self.c_kind), ("Μονάδα", self.e_unit), ("Κωδικός / barcode", self.e_code),
+                        ("Ελάχιστο απόθεμα", self.e_min), ("Προμηθευτής", self.e_sub), ("Σημειώσεις", self.e_notes)):
+            f.addRow(lbl, w_)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+        self.setMinimumWidth(460)
+
+    def values(self):
+        mn = self.e_min.text().strip().replace(",", ".")
+        try:
+            mn = float(mn) if mn else ""
+        except ValueError:
+            mn = ""
+        return {"name": " ".join(self.e_name.text().split()), "kind": self.c_kind.currentData(),
+                "unit": self.e_unit.currentText().strip(), "code": self.e_code.text().strip(), "min": mn,
+                "sub": self.e_sub.currentText().strip(), "notes": self.e_notes.text().strip()}
+
+    def _ok(self):
+        v = self.values()
+        if not v["name"]:
+            QMessageBox.warning(self, "📦", "Γράψε όνομα είδους."); return
+        if v["code"]:
+            o = lg_find_item(self.p, code=v["code"])
+            if o is not None and o is not self.it:
+                QMessageBox.warning(self, "📦", f"Ο κωδικός υπάρχει ήδη στο είδος «{o['name']}»."); return
+        self.accept()
+
+
+class LgMoveDialog(QDialog):
+    """📥📤🔧🚚 Κίνηση logistics (νέα ή επεξεργασία)."""
+
+    def __init__(self, parent, win, p, typ="in", mv=None, item=None):
+        super().__init__(parent)
+        self.win, self.p, self.mv = win, p, mv
+        self.photos = list((mv or {}).get("photos") or [])
+        self.setWindowTitle(LG_TYPES.get((mv or {}).get("type", typ), "📦"))
+        v = QVBoxLayout(self)
+        f = QFormLayout(); v.addLayout(f)
+        self.c_type = QComboBox()
+        for k, t in LG_TYPES.items():
+            self.c_type.addItem(t, k)
+        self.c_type.setCurrentIndex(max(0, self.c_type.findData((mv or {}).get("type", typ))))
+        self.c_type.currentIndexChanged.connect(lambda _i: self._mode())
+        f.addRow("Κίνηση", self.c_type)
+        now = dt.datetime.now()
+        hd = QHBoxLayout()
+        self.e_date = QDateEdit(); self.e_date.setCalendarPopup(True); self.e_date.setDisplayFormat("dd/MM/yyyy")
+        d0 = dt.date.fromisoformat((mv or {}).get("date") or now.date().isoformat())
+        self.e_date.setDate(QDate(d0.year, d0.month, d0.day))
+        self.e_time = QLineEdit((mv or {}).get("time") or now.strftime("%H:%M")); self.e_time.setMaximumWidth(70)
+        hd.addWidget(self.e_date); hd.addWidget(self.e_time); hd.addStretch()
+        f.addRow("Ημ/νία · ώρα", hd)
+        hi = QHBoxLayout()
+        self.c_item = QComboBox(); self.c_item.setEditable(True)
+        self.c_item.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.c_item.lineEdit().setPlaceholderText("Γράψε ή σκάναρε barcode / QR…")
+        self._fill_items()
+        sel = (mv or {}).get("item") or (item or {}).get("id")
+        if sel:
+            self.c_item.setCurrentIndex(max(0, self.c_item.findData(sel)))
+        else:
+            self.c_item.setCurrentIndex(-1); self.c_item.setEditText("")
+        self.c_item.currentIndexChanged.connect(lambda _i: self._unit())
+        hi.addWidget(self.c_item, 1)
+        b = QPushButton("➕ Νέο είδος"); b.clicked.connect(self._new_item); hi.addWidget(b)
+        self.l_item = QLabel("Είδος"); f.addRow(self.l_item, hi)
+        hq = QHBoxLayout()
+        self.e_qty = QLineEdit(f"{float((mv or {}).get('qty') or 1):g}" if mv or typ in ("checkout", "return") else "")
+        self.e_qty.setPlaceholderText("ποσότητα"); self.e_qty.setMaximumWidth(120)
+        self.l_unit = QLabel()
+        hq.addWidget(self.e_qty); hq.addWidget(self.l_unit); hq.addStretch()
+        self.l_qty = QLabel("Ποσότητα"); f.addRow(self.l_qty, hq)
+        self.c_who = QComboBox(); self.c_who.setEditable(True); self.c_who.addItems([""] + lg_people(p, win.store.data))
+        self.c_who.setCurrentText((mv or {}).get("who", ""))
+        self.l_who = QLabel("Άτομο"); f.addRow(self.l_who, self.c_who)
+        self.c_sub = QComboBox(); self.c_sub.setEditable(True); self.c_sub.addItems([""] + lg_suppliers(p))
+        self.c_sub.setCurrentText((mv or {}).get("sub", ""))
+        self.l_sub = QLabel("Προμηθευτής / υπεργολάβος"); f.addRow(self.l_sub, self.c_sub)
+        self.e_doc = QLineEdit((mv or {}).get("doc", "")); self.e_doc.setPlaceholderText("αρ. δελτίου αποστολής / τιμολογίου")
+        self.l_doc = QLabel("Δελτίο αποστολής"); f.addRow(self.l_doc, self.e_doc)
+        self.e_plate = QLineEdit((mv or {}).get("plate", "")); self.e_plate.setPlaceholderText("π.χ. ΚΖΧ 1234")
+        self.l_plate = QLabel("Πινακίδα"); f.addRow(self.l_plate, self.e_plate)
+        self.e_notes = QLineEdit((mv or {}).get("notes", ""))
+        f.addRow("Σημειώσεις", self.e_notes)
+        hp = QHBoxLayout()
+        self.l_ph = QLabel(); hp.addWidget(self.l_ph, 1)
+        b = QPushButton("📷 Φωτογραφίες…"); b.setToolTip("Δελτίο, φορτίο, πινακίδα κ.λπ."); b.clicked.connect(self._add_photos)
+        hp.addWidget(b)
+        b = QPushButton("📂"); b.setToolTip("Άνοιγμα φωτογραφιών"); b.setFixedWidth(38); b.clicked.connect(self._open_photos)
+        hp.addWidget(b)
+        f.addRow("Φωτογραφίες", hp)
+        self.l_hint = QLabel(); self.l_hint.setWordWrap(True); self.l_hint.setStyleSheet("color:#888")
+        v.addWidget(self.l_hint)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.setMinimumWidth(560)
+        self._mode(); self._unit(); self._ph_lbl()
+
+    def _fill_items(self):
+        self.c_item.blockSignals(True)
+        self.c_item.clear()
+        for x in sorted(self.p.get("lg_items", []), key=lambda x: _sfold(x.get("name"))):
+            self.c_item.addItem(f"{x.get('name')}" + (f"   [{x['code']}]" if x.get("code") else ""), x["id"])
+        self.c_item.blockSignals(False)
+
+    def typ(self):
+        return self.c_type.currentData()
+
+    def _mode(self):
+        t = self.typ()
+        gate = t in ("gate_in", "gate_out")
+        for w_ in (self.l_who, self.c_who):
+            w_.setVisible(t in ("checkout", "return", "out"))
+        for w_ in (self.l_plate, self.e_plate):
+            w_.setVisible(gate)
+        for w_ in (self.l_qty, self.e_qty, self.l_unit):
+            w_.setVisible(not gate)
+        for w_ in (self.l_sub, self.c_sub, self.l_doc, self.e_doc):
+            w_.setVisible(t in ("in", "gate_in", "gate_out", "out"))
+        self.l_item.setText("Όχημα (προαιρετικό)" if gate else "Είδος *")
+        self.l_who.setText("Σε ποιον *" if t == "checkout" else "Άτομο")
+        self.l_hint.setText({
+            "in": "📥 Η παραλαβή μπαίνει αυτόματα στο ημερολόγιο έργου («🚚 Παραλαβές υλικών») της ημέρας.",
+            "out": "📤 Ανάλωση στο έργο ή έξοδος από το εργοτάξιο – μειώνει το απόθεμα.",
+            "checkout": "🔧 Το εργαλείο χρεώνεται στο άτομο μέχρι να γίνει «↩ Επιστροφή».",
+            "return": "↩ Επιστροφή εργαλείου (αν δεν γράψεις άτομο, κλείνει η παλαιότερη χρέωση).",
+            "gate_in": "🚚 Είσοδος οχήματος στην πύλη. Με αριθμό δελτίου μπαίνει και στο ημερολόγιο.",
+            "gate_out": "🚚 Έξοδος οχήματος από την πύλη."}.get(t, ""))
+        self.adjustSize()
+
+    def _unit(self):
+        it = lg_find_item(self.p, iid=self.c_item.currentData()) if self.c_item.currentIndex() >= 0 else None
+        self.l_unit.setText((it or {}).get("unit", ""))
+
+    def _new_item(self):
+        txt = self.c_item.currentText().strip()
+        code = txt if txt and not any(ch.isspace() for ch in txt) and any(ch.isdigit() for ch in txt) else ""
+        d = LgItemDialog(self, self.p, code=code)
+        if not code and txt:
+            d.e_name.setText(txt)
+        if self.typ() in ("checkout", "return"):
+            d.c_kind.setCurrentIndex(d.c_kind.findData("tool"))
+        elif self.typ() in ("gate_in", "gate_out"):
+            d.c_kind.setCurrentIndex(d.c_kind.findData("vehicle"))
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        _ok, _m, it = lg_add_item(self.p, d.values(), _lg_me(self.win))
+        self._fill_items()
+        self.c_item.setCurrentIndex(self.c_item.findData(it["id"]))
+
+    def _resolve_item(self):
+        if self.c_item.currentIndex() >= 0 and self.c_item.currentText() == self.c_item.itemText(self.c_item.currentIndex()):
+            return lg_find_item(self.p, iid=self.c_item.currentData())
+        txt = self.c_item.currentText().strip()
+        if not txt:
+            return None
+        it = lg_find_item(self.p, code=txt)
+        if it is None:
+            it = next((x for x in self.p.get("lg_items", []) if _sfold(x.get("name")) == _sfold(txt)), None)
+        return it
+
+    def _add_photos(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Φωτογραφίες", "", IMG_FILTER)
+        pid = self.p["id"]
+        for fpath in files:
+            name = "lg_" + new_id() + ".jpg"
+            try:
+                prepare_photo(fpath, os.path.join(self.win.store.photo_dir(pid), name))
+                self.photos.append(f"photos/{pid}/{name}")
+            except Exception as ex:
+                QMessageBox.warning(self, "📷", f"{fpath}\n{ex}")
+        self._ph_lbl()
+
+    def _ph_lbl(self):
+        self.l_ph.setText(f"📷 {len(self.photos)}" if self.photos else "—")
+
+    def _open_photos(self):
+        for rel in self.photos[:6]:
+            self.win.open_file(os.path.join(self.win.store.dir, *rel.split("/")))
+
+    def _ok(self):
+        t = self.typ()
+        it = self._resolve_item()
+        txt = self.c_item.currentText().strip()
+        if it is None and txt and t not in ("gate_in", "gate_out"):
+            if QMessageBox.question(self, "📦", f"Το «{txt}» δεν υπάρχει. Νέο είδος;") == QMessageBox.StandardButton.Yes:
+                self._new_item()
+                it = self._resolve_item()
+            if it is None:
+                return
+        mv = {"type": t, "date": self.e_date.date().toPyDate().isoformat(), "time": self.e_time.text().strip(),
+              "item": (it or {}).get("id", ""), "qty": self.e_qty.text().strip(), "who": self.c_who.currentText(),
+              "sub": self.c_sub.currentText(), "doc": self.e_doc.text(), "plate": self.e_plate.text(),
+              "notes": self.e_notes.text(), "photos": self.photos}
+        if t in ("gate_in", "gate_out") and it is None and txt and not mv["plate"].strip():
+            mv["plate"] = txt
+        if self.mv is not None:            # επεξεργασία: έλεγχος σε αντίγραφο, μετά αλλαγή επί τόπου
+            mv["id"] = "__chk__"
+            tmp = {"lg_items": self.p.get("lg_items", []), "lg_moves": []}
+        else:
+            tmp = self.p
+        ok, msg, m = lg_add_move(tmp, mv, _lg_me(self.win))
+        if not ok:
+            QMessageBox.warning(self, "📦", msg); return
+        if self.mv is not None:
+            m.pop("id", None); m.pop("by", None)
+            self.mv.update(m)
+        self.result_msg = msg
+        self.accept()
+
+
+class LogisticsPanel(QWidget):
+    """📦 Logistics (In-Out): απόθεμα υλικών, εργαλεία σε άτομα, πύλη, δελτία αποστολής."""
+    FILTERS = (("all", "Όλες οι κινήσεις"), ("mat", "📥📤 Υλικά"), ("tool", "🔧 Εργαλεία"), ("gate", "🚚 Πύλη"),
+               ("today", "📅 Σήμερα"), ("photo", "📷 Με φωτογραφία"))
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+
+        def btn(txt, fn, tip="", lay=h, edit=True):
+            b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); lay.addWidget(b)
+            if edit:
+                win.edit_widgets.append(b)
+            return b
+        btn("📥 Παραλαβή", lambda: self.new_move("in"), "Παραλαβή υλικού / εξοπλισμού (μπαίνει στο ημερολόγιο)")
+        btn("📤 Ανάλωση", lambda: self.new_move("out"), "Ανάλωση στο έργο ή έξοδος από το εργοτάξιο")
+        btn("🔧 Χρέωση", lambda: self.new_move("checkout"), "Χρέωση εργαλείου σε άτομο")
+        btn("↩ Επιστροφή", lambda: self.new_move("return"), "Επιστροφή εργαλείου")
+        btn("🚚 Πύλη μέσα", lambda: self.new_move("gate_in"), "Όχημα μπαίνει στο εργοτάξιο")
+        btn("🚚 Πύλη έξω", lambda: self.new_move("gate_out"), "Όχημα βγαίνει από το εργοτάξιο")
+        h.addSpacing(8)
+        self.q = QLineEdit(); self.q.setPlaceholderText("🔍 Αναζήτηση ή σκανάρισμα barcode (Enter)…")
+        self.q.textChanged.connect(lambda _t: self.refresh())
+        self.q.returnPressed.connect(self.scan_enter)
+        h.addWidget(self.q, 1)
+        v.addLayout(h)
+        self.lbl = QLabel(); self.lbl.setWordWrap(True); self.lbl.setTextFormat(Qt.TextFormat.RichText)
+        v.addWidget(self.lbl)
+        self.inner = QTabWidget()
+        # 📦 απόθεμα
+        w1 = QWidget(); l1 = QVBoxLayout(w1); l1.setContentsMargins(0, 4, 0, 0)
+        h1 = QHBoxLayout()
+        btn("➕ Νέο είδος", self.item_new, lay=h1)
+        btn("✏️ Επεξεργασία", self.item_edit, "Ή διπλό κλικ", lay=h1)
+        btn("🗑", self.item_delete, "Διαγραφή είδους (μόνο αν δεν έχει κινήσεις)", lay=h1).setFixedWidth(38)
+        btn("🏷 Ετικέτες QR…", self.labels, "PDF με ετικέτες QR για τα επιλεγμένα είδη (ή όλα) – σκανάρονται από το κινητό",
+            lay=h1, edit=False)
+        h1.addSpacing(8)
+        self.ck_low = QCheckBox("⚠ Μόνο χαμηλό απόθεμα / χρεωμένα"); self.ck_low.toggled.connect(lambda _b: self.refresh())
+        h1.addWidget(self.ck_low)
+        h1.addStretch()
+        btn("📊 Excel", self.export_xlsx, "Απόθεμα + κινήσεις σε Excel", lay=h1, edit=False)
+        l1.addLayout(h1)
+        self.t_items = QTreeWidget()
+        self.t_items.setHeaderLabels(["Είδος", "Τύπος", "Κωδικός", "Απόθεμα", "Μονάδα", "Ελάχ.", "Χρεωμένα σε", "Προμηθευτής"])
+        self._tree(self.t_items)
+        self.t_items.itemDoubleClicked.connect(lambda *_: self.item_edit())
+        l1.addWidget(self.t_items, 1)
+        self.inner.addTab(w1, "📦 Απόθεμα && εργαλεία")
+        # 🔁 κινήσεις
+        w2 = QWidget(); l2 = QVBoxLayout(w2); l2.setContentsMargins(0, 4, 0, 0)
+        h2 = QHBoxLayout()
+        btn("✏️ Επεξεργασία", self.move_edit, "Ή διπλό κλικ", lay=h2)
+        btn("🗑", self.move_delete, "Διαγραφή κίνησης", lay=h2).setFixedWidth(38)
+        btn("📷 Φωτογραφίες", self.move_photos, "Άνοιγμα φωτογραφιών της κίνησης", lay=h2, edit=False)
+        h2.addSpacing(8)
+        self.c_f = QComboBox()
+        for k, t in self.FILTERS:
+            self.c_f.addItem(t, k)
+        self.c_f.currentIndexChanged.connect(lambda _i: self.refresh())
+        h2.addWidget(self.c_f)
+        h2.addStretch()
+        l2.addLayout(h2)
+        self.t_moves = QTreeWidget()
+        self.t_moves.setHeaderLabels(["Ημ/νία", "Ώρα", "Κίνηση", "Είδος / όχημα", "Ποσότητα", "Άτομο",
+                                      "Προμηθευτής", "Δελτίο", "Πινακίδα", "📷", "Καταχώρισε", "Σημειώσεις"])
+        self._tree(self.t_moves)
+        self.t_moves.sortByColumn(0, Qt.SortOrder.DescendingOrder)      # οι νεότερες πάνω
+        self.t_moves.itemDoubleClicked.connect(lambda it, col: self.move_photos() if col == 9 else self.move_edit())
+        l2.addWidget(self.t_moves, 1)
+        self.inner.addTab(w2, "🔁 Κινήσεις")
+        v.addWidget(self.inner, 1)
+
+    @staticmethod
+    def _tree(t):
+        t.setRootIsDecorated(False)
+        t.setAlternatingRowColors(True)
+        t.setSortingEnabled(True)
+        t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        t.setUniformRowHeights(True)
+        hh = t.header()
+        hh.setStretchLastSection(True)
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+
+    @property
+    def p(self):
+        return self.win.project
+
+    def _who(self):
+        return _lg_me(self.win)
+
+    def _save(self, msg=""):
+        self.win._save()
+        self.refresh()
+        if msg:
+            self.win.statusBar().showMessage(msg, 6000)
+
+    # ── λίστες
+    def refresh(self):
+        p = self.p
+        if not p:
+            return
+        st, hold = lg_stock(p), lg_holders(p)
+        qf = _sfold(self.q.text().strip())
+        low = []
+        sel_i = {it.data(0, Qt.ItemDataRole.UserRole) for it in self.t_items.selectedItems()}
+        self.t_items.setSortingEnabled(False)
+        self.t_items.clear()
+        for x in p.get("lg_items", []):
+            s = st.get(x["id"], 0)
+            h_ = hold.get(x["id"], [])
+            mn = x.get("min")
+            is_low = mn not in (None, "") and s < float(mn)
+            if is_low:
+                low.append(x)
+            if self.ck_low.isChecked() and not (is_low or h_):
+                continue
+            row = [x.get("name", ""), LG_KINDS.get(x.get("kind"), ""), x.get("code", ""), f"{s:g}", x.get("unit", ""),
+                   f"{float(mn):g}" if mn not in (None, "") else "", ", ".join(f"{a} ({q:g})" for a, _d, q in h_),
+                   x.get("sub", "")]
+            if qf and qf not in _sfold(" ".join(row)):
+                continue
+            it = SortItem(row)
+            it.setData(0, Qt.ItemDataRole.UserRole, x["id"])
+            it.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if is_low:
+                it.setForeground(3, QBrush(QColor("#d32f2f")))
+            if h_:
+                it.setForeground(6, QBrush(QColor("#e65100")))
+            self.t_items.addTopLevelItem(it)
+            if x["id"] in sel_i:
+                it.setSelected(True)
+        self.t_items.setSortingEnabled(True)
+        f = self.c_f.currentData()
+        tdy = today_iso()
+        self.t_moves.setSortingEnabled(False)
+        self.t_moves.clear()
+        for n_, m in enumerate(lg_moves_sorted(p)):
+            it_ = lg_find_item(p, iid=m.get("item")) or {}
+            t = m.get("type")
+            if f == "mat" and t not in ("in", "out"):
+                continue
+            if f == "tool" and t not in ("checkout", "return"):
+                continue
+            if f == "gate" and t not in ("gate_in", "gate_out"):
+                continue
+            if f == "today" and m.get("date") != tdy:
+                continue
+            if f == "photo" and not m.get("photos"):
+                continue
+            qty = "" if t in ("gate_in", "gate_out") else f"{float(m.get('qty') or 0):g} {it_.get('unit', '')}".strip()
+            row = [m.get("date", ""), m.get("time", ""), LG_TYPES.get(t, t), lg_item_label(p, m), qty, m.get("who", ""),
+                   m.get("sub", ""), m.get("doc", ""), m.get("plate", ""), str(len(m.get("photos") or [])) if m.get("photos") else "",
+                   m.get("by", ""), m.get("notes", "")]
+            if qf and qf not in _sfold(" ".join(row) + " " + str(it_.get("code", ""))):
+                continue
+            w_ = SortItem(row)
+            w_.setData(0, Qt.ItemDataRole.UserRole, m["id"])
+            w_.setData(0, SORT_ROLE, f"{m.get('date', '')} {n_:07d}")
+            w_.setData(1, SORT_ROLE, f"{m.get('time', '')} {n_:07d}")
+            w_.setForeground(2, QBrush(QColor({"in": "#2e7d32", "out": "#c62828", "checkout": "#e65100",
+                                               "return": "#1565c0"}.get(t, "#6a1b9a"))))
+            self.t_moves.addTopLevelItem(w_)
+        self.t_moves.setSortingEnabled(True)
+        for t_ in (self.t_items, self.t_moves):
+            for c_ in range(t_.columnCount() - 1):
+                t_.resizeColumnToContents(c_)
+                t_.setColumnWidth(c_, min(t_.columnWidth(c_) + 12, 320))
+        # σύνοψη
+        out_n = sum(len(v_) for v_ in hold.values())
+        gate = lg_gate_open(p, tdy)
+        today_in = sum(1 for m in p.get("lg_moves", []) if m.get("date") == tdy and m.get("type") == "in")
+        bits = [f"📥 Σήμερα: <b>{today_in}</b> παραλαβές"]
+        if out_n:
+            bits.append(f"🔧 <b style='color:#e65100'>{out_n}</b> εργαλεία χρεωμένα")
+        if gate:
+            bits.append("🚚 Μέσα τώρα: <b>" + ", ".join(html.escape(g.get("plate") or lg_item_label(p, g)) for g in gate) + "</b>")
+        if low:
+            bits.append("⚠ <b style='color:#d32f2f'>Χαμηλό απόθεμα:</b> " + ", ".join(html.escape(x["name"]) for x in low[:8]))
+        if not p.get("lg_items") and not p.get("lg_moves"):
+            bits = ["📱 Από το κινητό: <b>📦 Logistics → 📷 Σκανάρισμα</b> barcode / QR, φωτογραφία δελτίου, χρέωση εργαλείων."
+                    " Στο PC: «📥 Παραλαβή» ή σκανάρισμα με USB barcode reader στο πεδίο αναζήτησης."]
+        self.lbl.setText(" &nbsp;·&nbsp; ".join(tr(b) for b in bits))
+
+    def scan_enter(self):
+        """USB barcode reader (πληκτρολόγιο) → Enter: ανοίγει παραλαβή για το είδος (ή νέο είδος με αυτόν τον κωδικό)."""
+        code = self.q.text().strip()
+        if not code or not self.p:
+            return
+        it = lg_find_item(self.p, code=code)
+        self.q.clear()
+        if it is None:
+            if QMessageBox.question(self, "📦", f"Ο κωδικός «{code}» δεν υπάρχει.\nΝέο είδος με αυτόν τον κωδικό;") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+            d = LgItemDialog(self, self.p, code=lg_code_norm(code))
+            if d.exec() != QDialog.DialogCode.Accepted:
+                return
+            _ok, _m, it = lg_add_item(self.p, d.values(), self._who())
+            self._save()
+        self.new_move("checkout" if it.get("kind") == "tool" and lg_stock(self.p).get(it["id"], 0) > 0 else
+                      ("gate_in" if it.get("kind") == "vehicle" else "in"), it)
+
+    def new_move(self, typ, item=None):
+        if not self.p or self.win.readonly:
+            return
+        if item is None and typ in ("out", "checkout", "return"):
+            ids = [w_.data(0, Qt.ItemDataRole.UserRole) for w_ in self.t_items.selectedItems()]
+            item = lg_find_item(self.p, iid=ids[0]) if len(ids) == 1 else None
+        d = LgMoveDialog(self, self.win, self.p, typ, item=item)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self._save(getattr(d, "result_msg", ""))
+
+    def _cur(self, tree, coll):
+        ids = [w_.data(0, Qt.ItemDataRole.UserRole) for w_ in tree.selectedItems()]
+        return [x for x in self.p.get(coll, []) if x["id"] in ids] if self.p else []
+
+    def move_edit(self):
+        sel = self._cur(self.t_moves, "lg_moves")
+        if len(sel) != 1 or self.win.readonly:
+            return
+        d = LgMoveDialog(self, self.win, self.p, mv=sel[0])
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self._save("✏️ Η κίνηση ενημερώθηκε")
+
+    def move_delete(self):
+        sel = self._cur(self.t_moves, "lg_moves")
+        if not sel or self.win.readonly:
+            return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή {len(sel)} κινήσεων;") != QMessageBox.StandardButton.Yes:
+            return
+        ids = {m["id"] for m in sel}
+        self.p["lg_moves"] = [m for m in self.p.get("lg_moves", []) if m["id"] not in ids]
+        self._save(f"🗑 {len(ids)} κινήσεις")
+
+    def move_photos(self):
+        sel = self._cur(self.t_moves, "lg_moves")
+        rels = [r for m in sel for r in (m.get("photos") or [])]
+        if not rels:
+            self.win.statusBar().showMessage("Η κίνηση δεν έχει φωτογραφίες", 4000); return
+        for rel in rels[:8]:
+            fp = os.path.join(self.win.store.dir, *rel.split("/"))
+            if os.path.exists(fp):
+                self.win.open_file(fp)
+
+    def item_new(self):
+        if not self.p or self.win.readonly:
+            return
+        d = LgItemDialog(self, self.p)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            _ok, msg, _it = lg_add_item(self.p, d.values(), self._who())
+            self._save(msg)
+
+    def item_edit(self):
+        sel = self._cur(self.t_items, "lg_items")
+        if len(sel) != 1 or self.win.readonly:
+            return
+        d = LgItemDialog(self, self.p, sel[0])
+        if d.exec() == QDialog.DialogCode.Accepted:
+            sel[0].update(d.values())
+            self._save(f"✏️ {sel[0]['name']}")
+
+    def item_delete(self):
+        sel = self._cur(self.t_items, "lg_items")
+        if not sel or self.win.readonly:
+            return
+        used = {m.get("item") for m in self.p.get("lg_moves", [])}
+        busy = [x["name"] for x in sel if x["id"] in used]
+        if busy:
+            QMessageBox.information(self, "🗑", "Έχουν κινήσεις (σβήσε πρώτα τις κινήσεις):\n• " + "\n• ".join(busy[:12]))
+            return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή {len(sel)} ειδών;") != QMessageBox.StandardButton.Yes:
+            return
+        ids = {x["id"] for x in sel}
+        self.p["lg_items"] = [x for x in self.p.get("lg_items", []) if x["id"] not in ids]
+        self._save()
+
+    def labels(self):
+        if not self.p:
+            return
+        items = self._cur(self.t_items, "lg_items") or sorted(self.p.get("lg_items", []), key=lambda x: _sfold(x.get("name")))
+        if not items:
+            QMessageBox.information(self, "🏷", "Δεν υπάρχουν είδη. Πρόσθεσε πρώτα «➕ Νέο είδος»."); return
+        n, ok = QInputDialog.getInt(self, "🏷 Ετικέτες QR", f"{len(items)} είδη – αντίτυπα ανά είδος:", 1, 1, 50)
+        if not ok:
+            return
+        fn, _ = QFileDialog.getSaveFileName(self, "Ετικέτες QR", self.win._docs(f"{hs_fname(self.p['name'])}_Ετικέτες_QR.pdf"),
+                                            "PDF (*.pdf)")
+        if not fn:
+            return
+        fn = fn if fn.lower().endswith(".pdf") else fn + ".pdf"
+        try:
+            build_lg_labels_pdf(fn, self.p, items, n)
+        except Exception as ex:
+            QMessageBox.warning(self, "🏷", str(ex)); return
+        self.win._archive(fn, "exports", self.p)
+        self.win.open_file(fn)
+
+    def export_xlsx(self):
+        if not self.p:
+            return
+        fn, _ = QFileDialog.getSaveFileName(self, "Logistics σε Excel",
+                                            self.win._docs(f"{hs_fname(self.p['name'])}_Logistics_{dt.date.today():%Y%m%d}.xlsx"),
+                                            "Excel (*.xlsx)")
+        if not fn:
+            return
+        fn = fn if fn.lower().endswith(".xlsx") else fn + ".xlsx"
+        try:
+            build_lg_xlsx(fn, self.p)
+        except Exception as ex:
+            QMessageBox.warning(self, "📊", str(ex)); return
+        self.win._archive(fn, "exports", self.p)
+        self.win.open_file(fn)
+
+
 class HsPanel(QWidget):
     """🦺 Καρτέλα H&S."""
     COLS = ["Απαίτηση", "Κατάσταση", "Ημ. λήξης", "Αρχεία", "Σημειώσεις"]
@@ -22852,6 +23797,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tab_hs, "🦺 H&&S")
         self.tab_plan = PlanPanel(self)
         self.tabs.addTab(self.tab_plan, "🗺 Κάτοψη")
+        self.tab_lg = LogisticsPanel(self)
+        self.tabs.addTab(self.tab_lg, "📦 Logistics")
 
         # ── Tab διαγράμματα
         sa = QScrollArea(); sa.setWidgetResizable(True)
@@ -22943,10 +23890,10 @@ class MainWindow(QMainWindow):
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
                          "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs,
-                         "plan": self.tab_plan}
+                         "plan": self.tab_plan, "logistics": self.tab_lg}
         # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θέσεις)
         #                 · Διαγράμματα · Βιβλιοθήκη
-        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "plan", "tasks", "bd", "units",
+        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "logistics", "plan", "tasks", "bd", "units",
                                   "charts", "library")):
             self.tabs.tabBar().moveTab(self.tabs.indexOf(self._tab_ids[k_]), pos)
         self.tabs.setCurrentWidget(self.tab_today)
@@ -23912,6 +24859,8 @@ class MainWindow(QMainWindow):
             self.tab_hs.refresh()
         elif w is getattr(self, "tab_plan", None):
             self.tab_plan.refresh()
+        elif w is getattr(self, "tab_lg", None):
+            self.tab_lg.refresh()
         elif w is self.tab_charts:
             tasks = self.filtered()
             for ch in self.charts.values():
@@ -25454,7 +26403,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         mt = m.addMenu("🗂 Καρτέλες")
         names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θέσεις",
-                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
+                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "logistics": "📦 Logistics", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
         for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
             chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))
@@ -30032,6 +30981,111 @@ _I18N_ROWS = [
     ('✏ Άλλο…', '', '✏ Other…', '✏ Altele…', '✏ Andere…', '✏ Autre…', '✏ Otro…', '✏ Altro…'),
     ('{0} δευτ.', '', '{0} sec.', '{0} sec.', '{0} Sek.', '{0} s', '{0} s', '{0} sec.'),
     ('  (προεπιλογή)', '', '  (default)', '  (implicit)', '  (Standard)', '  (par défaut)', '  (predeterminado)', '  (predefinito)'),
+    ('🧱 Υλικό', '', '🧱 Material', '🧱 Material', '🧱 Material', '🧱 Matériau', '🧱 Material', '🧱 Materiale'),
+    ('🔧 Εργαλείο / εξοπλισμός', '', '🔧 Tool / equipment', '🔧 Unealtă / echipament', '🔧 Werkzeug / Ausrüstung', '🔧 Outil / équipement', '🔧 Herramienta / equipo', '🔧 Attrezzo / attrezzatura'),
+    ('🚚 Όχημα', '', '🚚 Vehicle', '🚚 Vehicul', '🚚 Fahrzeug', '🚚 Véhicule', '🚚 Vehículo', '🚚 Veicolo'),
+    ('📥 Παραλαβή', '', '📥 Receipt', '📥 Recepție', '📥 Wareneingang', '📥 Réception', '📥 Recepción', '📥 Ricevimento'),
+    ('📤 Ανάλωση / έξοδος', '', '📤 Use / issue', '📤 Consum / ieșire', '📤 Verbrauch / Ausgang', '📤 Consommation / sortie', '📤 Consumo / salida', '📤 Consumo / uscita'),
+    ('🔧 Χρέωση σε άτομο', '', '🔧 Check out to person', '🔧 Predare către persoană', '🔧 An Person ausgeben', '🔧 Attribuer à une personne', '🔧 Asignar a persona', '🔧 Assegna a persona'),
+    ('↩ Επιστροφή', '', '↩ Return', '↩ Returnare', '↩ Rückgabe', '↩ Retour', '↩ Devolución', '↩ Restituzione'),
+    ('🚚 Είσοδος πύλης', '', '🚚 Gate in', '🚚 Intrare poartă', '🚚 Tor Einfahrt', '🚚 Entrée portail', '🚚 Entrada portón', '🚚 Ingresso cancello'),
+    ('🚚 Έξοδος πύλης', '', '🚚 Gate out', '🚚 Ieșire poartă', '🚚 Tor Ausfahrt', '🚚 Sortie portail', '🚚 Salida portón', '🚚 Uscita cancello'),
+    ('Απόθεμα', '', 'Stock', 'Stoc', 'Bestand', 'Stock', 'Existencias', 'Giacenza'),
+    ('{0} – Ετικέτες QR', '', '{0} – QR labels', '{0} – Etichete QR', '{0} – QR-Etiketten', '{0} – Étiquettes QR', '{0} – Etiquetas QR', '{0} – Etichette QR'),
+    ('Κινήσεις', '', 'Movements', 'Mișcări', 'Bewegungen', 'Mouvements', 'Movimientos', 'Movimenti'),
+    ('Το είδος θέλει όνομα', '', 'The item needs a name', 'Articolul are nevoie de un nume', 'Der Artikel braucht einen Namen', "L'article doit avoir un nom", 'El artículo necesita un nombre', "L'articolo deve avere un nome"),
+    ('Άγνωστη κίνηση', '', 'Unknown movement', 'Mișcare necunoscută', 'Unbekannte Bewegung', 'Mouvement inconnu', 'Movimiento desconocido', 'Movimento sconosciuto'),
+    ('Το είδος δεν βρέθηκε (σκάναρε ή γράψε όνομα)', '', 'Item not found (scan or type a name)', 'Articol negăsit (scanează sau scrie un nume)', 'Artikel nicht gefunden (scannen oder Namen eingeben)', 'Article introuvable (scannez ou saisissez un nom)', 'Artículo no encontrado (escanea o escribe un nombre)', 'Articolo non trovato (scansiona o scrivi un nome)'),
+    ('Γράψε πινακίδα οχήματος', '', 'Enter the vehicle plate', 'Scrie numărul de înmatriculare', 'Kennzeichen eingeben', 'Saisissez la plaque', 'Escribe la matrícula', 'Inserisci la targa'),
+    ('Η ποσότητα πρέπει να είναι πάνω από 0', '', 'Quantity must be above 0', 'Cantitatea trebuie să fie peste 0', 'Menge muss größer als 0 sein', 'La quantité doit être supérieure à 0', 'La cantidad debe ser mayor que 0', 'La quantità deve essere maggiore di 0'),
+    ('Σε ποιον χρεώνεται;', '', 'Checked out to whom?', 'Cui i se predă?', 'An wen ausgegeben?', 'Attribué à qui ?', '¿A quién se asigna?', 'A chi viene assegnato?'),
+    ('Λάθος ποσότητα', '', 'Invalid quantity', 'Cantitate greșită', 'Ungültige Menge', 'Quantité invalide', 'Cantidad no válida', 'Quantità non valida'),
+    ('Είδος', '', 'Item', 'Articol', 'Artikel', 'Article', 'Artículo', 'Articolo'),
+    ('Κωδικός', '', 'Code', 'Cod', 'Code', 'Code', 'Código', 'Codice'),
+    ('Ελάχιστο', '', 'Minimum', 'Minim', 'Minimum', 'Minimum', 'Mínimo', 'Minimo'),
+    ('Χρεωμένα σε', '', 'Checked out to', 'Predate către', 'Ausgegeben an', 'Attribué à', 'Asignado a', 'Assegnato a'),
+    ('Προμηθευτής', '', 'Supplier', 'Furnizor', 'Lieferant', 'Fournisseur', 'Proveedor', 'Fornitore'),
+    ('Ημ/νία', '', 'Date', 'Data', 'Datum', 'Date', 'Fecha', 'Data'),
+    ('Κίνηση', '', 'Movement', 'Mișcare', 'Bewegung', 'Mouvement', 'Movimiento', 'Movimento'),
+    ('Είδος / όχημα', '', 'Item / vehicle', 'Articol / vehicul', 'Artikel / Fahrzeug', 'Article / véhicule', 'Artículo / vehículo', 'Articolo / veicolo'),
+    ('Δελτίο', '', 'Delivery note', 'Aviz', 'Lieferschein', 'Bon de livraison', 'Albarán', 'DDT'),
+    ('Πινακίδα', '', 'Plate', 'Nr. înmatriculare', 'Kennzeichen', 'Plaque', 'Matrícula', 'Targa'),
+    ('Φωτ.', '', 'Photos', 'Foto', 'Fotos', 'Photos', 'Fotos', 'Foto'),
+    ('Καταχώρισε', '', 'Entered by', 'Înregistrat de', 'Erfasst von', 'Saisi par', 'Registrado por', 'Registrato da'),
+    ('EAN barcode ή δικός σας κωδικός (προαιρετικό – υπάρχει και η ετικέτα QR)', '', 'EAN barcode or your own code (optional – there is also the QR label)', 'Cod de bare EAN sau codul propriu (opțional – există și eticheta QR)', 'EAN-Barcode oder eigener Code (optional – es gibt auch das QR-Etikett)', "Code-barres EAN ou votre code (facultatif – il y a aussi l'étiquette QR)", 'Código de barras EAN o código propio (opcional – también está la etiqueta QR)', "Codice a barre EAN o codice proprio (facoltativo – c'è anche l'etichetta QR)"),
+    ('⚠ ειδοποίηση όταν πέσει κάτω από…', '', '⚠ alert when it drops below…', '⚠ alertă când scade sub…', '⚠ Hinweis, wenn unter…', '⚠ alerte en dessous de…', '⚠ aviso cuando baje de…', '⚠ avviso quando scende sotto…'),
+    ('Ημ/νία · ώρα', '', 'Date · time', 'Data · ora', 'Datum · Uhrzeit', 'Date · heure', 'Fecha · hora', 'Data · ora'),
+    ('Γράψε ή σκάναρε barcode / QR…', '', 'Type or scan barcode / QR…', 'Scrie sau scanează cod de bare / QR…', 'Barcode / QR eingeben oder scannen…', 'Saisissez ou scannez code-barres / QR…', 'Escribe o escanea código / QR…', 'Scrivi o scansiona codice / QR…'),
+    ('➕ Νέο είδος', '', '➕ New item', '➕ Articol nou', '➕ Neuer Artikel', '➕ Nouvel article', '➕ Nuevo artículo', '➕ Nuovo articolo'),
+    ('Προμηθευτής / υπεργολάβος', '', 'Supplier / subcontractor', 'Furnizor / subcontractant', 'Lieferant / Subunternehmer', 'Fournisseur / sous-traitant', 'Proveedor / subcontratista', 'Fornitore / subappaltatore'),
+    ('αρ. δελτίου αποστολής / τιμολογίου', '', 'delivery note / invoice no.', 'nr. aviz / factură', 'Lieferschein- / Rechnungsnr.', 'n° bon de livraison / facture', 'n.º albarán / factura', 'n. DDT / fattura'),
+    ('Δελτίο αποστολής', '', 'Delivery note', 'Aviz de însoțire', 'Lieferschein', 'Bon de livraison', 'Albarán', 'DDT'),
+    ('π.χ. ΚΖΧ 1234', '', 'e.g. ABC 1234', 'ex. B 123 ABC', 'z. B. M-AB 1234', 'p. ex. AB-123-CD', 'p. ej. 1234 ABC', 'es. AB 123 CD'),
+    ('📷 Φωτογραφίες…', '', '📷 Photos…', '📷 Fotografii…', '📷 Fotos…', '📷 Photos…', '📷 Fotos…', '📷 Foto…'),
+    ('Δελτίο, φορτίο, πινακίδα κ.λπ.', '', 'Delivery note, load, plate etc.', 'Aviz, încărcătură, număr etc.', 'Lieferschein, Ladung, Kennzeichen usw.', 'Bon, chargement, plaque etc.', 'Albarán, carga, matrícula, etc.', 'DDT, carico, targa ecc.'),
+    ('Άνοιγμα φωτογραφιών', '', 'Open photos', 'Deschide fotografiile', 'Fotos öffnen', 'Ouvrir les photos', 'Abrir fotos', 'Apri foto'),
+    ('Όλες οι κινήσεις', '', 'All movements', 'Toate mișcările', 'Alle Bewegungen', 'Tous les mouvements', 'Todos los movimientos', 'Tutti i movimenti'),
+    ('📥📤 Υλικά', '', '📥📤 Materials', '📥📤 Materiale', '📥📤 Material', '📥📤 Matériaux', '📥📤 Materiales', '📥📤 Materiali'),
+    ('🔧 Εργαλεία', '', '🔧 Tools', '🔧 Unelte', '🔧 Werkzeuge', '🔧 Outils', '🔧 Herramientas', '🔧 Attrezzi'),
+    ('🚚 Πύλη', '', '🚚 Gate', '🚚 Poartă', '🚚 Tor', '🚚 Portail', '🚚 Portón', '🚚 Cancello'),
+    ('📷 Με φωτογραφία', '', '📷 With photo', '📷 Cu fotografie', '📷 Mit Foto', '📷 Avec photo', '📷 Con foto', '📷 Con foto'),
+    ('Παραλαβή υλικού / εξοπλισμού (μπαίνει στο ημερολόγιο)', '', 'Receive material / equipment (goes into the diary)', 'Recepție material / echipament (intră în jurnal)', 'Material / Ausrüstung annehmen (kommt ins Tagebuch)', 'Réception matériau / équipement (va dans le journal)', 'Recepción de material / equipo (entra en el diario)', 'Ricevimento materiale / attrezzatura (va nel giornale)'),
+    ('📤 Ανάλωση', '', '📤 Use', '📤 Consum', '📤 Verbrauch', '📤 Consommation', '📤 Consumo', '📤 Consumo'),
+    ('Ανάλωση στο έργο ή έξοδος από το εργοτάξιο', '', 'Used on the project or taken off site', 'Consum în proiect sau ieșire din șantier', 'Verbrauch im Projekt oder Abgang von der Baustelle', 'Consommé sur le projet ou sorti du chantier', 'Consumo en la obra o salida de la obra', 'Consumo nel progetto o uscita dal cantiere'),
+    ('🔧 Χρέωση', '', '🔧 Check out', '🔧 Predare', '🔧 Ausgabe', '🔧 Attribuer', '🔧 Asignar', '🔧 Assegna'),
+    ('Χρέωση εργαλείου σε άτομο', '', 'Check a tool out to a person', 'Predă o unealtă unei persoane', 'Werkzeug an Person ausgeben', 'Attribuer un outil à une personne', 'Asignar herramienta a una persona', 'Assegna un attrezzo a una persona'),
+    ('Επιστροφή εργαλείου', '', 'Tool return', 'Returnare unealtă', 'Werkzeugrückgabe', "Retour d'outil", 'Devolución de herramienta', 'Restituzione attrezzo'),
+    ('🚚 Πύλη μέσα', '', '🚚 Gate in', '🚚 Intrare', '🚚 Einfahrt', '🚚 Entrée', '🚚 Entrada', '🚚 Ingresso'),
+    ('Όχημα μπαίνει στο εργοτάξιο', '', 'Vehicle enters the site', 'Vehiculul intră pe șantier', 'Fahrzeug fährt auf die Baustelle', 'Le véhicule entre sur le chantier', 'El vehículo entra en la obra', 'Il veicolo entra in cantiere'),
+    ('🚚 Πύλη έξω', '', '🚚 Gate out', '🚚 Ieșire', '🚚 Ausfahrt', '🚚 Sortie', '🚚 Salida', '🚚 Uscita'),
+    ('Όχημα βγαίνει από το εργοτάξιο', '', 'Vehicle leaves the site', 'Vehiculul iese de pe șantier', 'Fahrzeug verlässt die Baustelle', 'Le véhicule quitte le chantier', 'El vehículo sale de la obra', 'Il veicolo lascia il cantiere'),
+    ('🔍 Αναζήτηση ή σκανάρισμα barcode (Enter)…', '', '🔍 Search or scan barcode (Enter)…', '🔍 Caută sau scanează cod (Enter)…', '🔍 Suchen oder Barcode scannen (Enter)…', '🔍 Rechercher ou scanner (Entrée)…', '🔍 Buscar o escanear código (Intro)…', '🔍 Cerca o scansiona codice (Invio)…'),
+    ('🏷 Ετικέτες QR…', '', '🏷 QR labels…', '🏷 Etichete QR…', '🏷 QR-Etiketten…', '🏷 Étiquettes QR…', '🏷 Etiquetas QR…', '🏷 Etichette QR…'),
+    ('PDF με ετικέτες QR για τα επιλεγμένα είδη (ή όλα) – σκανάρονται από το κινητό', '', 'PDF with QR labels for the selected items (or all) – scanned by the phone', 'PDF cu etichete QR pentru articolele selectate (sau toate) – se scanează cu telefonul', 'PDF mit QR-Etiketten für die gewählten Artikel (oder alle) – mit dem Handy scannbar', "PDF d'étiquettes QR pour les articles choisis (ou tous) – scannées par le téléphone", 'PDF con etiquetas QR de los artículos elegidos (o todos) – se escanean con el móvil', 'PDF con etichette QR per gli articoli scelti (o tutti) – si scansionano col telefono'),
+    ('⚠ Μόνο χαμηλό απόθεμα / χρεωμένα', '', '⚠ Only low stock / checked out', '⚠ Doar stoc scăzut / predate', '⚠ Nur niedriger Bestand / ausgegeben', '⚠ Seulement stock bas / attribués', '⚠ Solo existencias bajas / asignados', '⚠ Solo giacenza bassa / assegnati'),
+    ('Απόθεμα + κινήσεις σε Excel', '', 'Stock + movements to Excel', 'Stoc + mișcări în Excel', 'Bestand + Bewegungen nach Excel', 'Stock + mouvements vers Excel', 'Existencias + movimientos a Excel', 'Giacenza + movimenti in Excel'),
+    ('📦 Απόθεμα && εργαλεία', '', '📦 Stock && tools', '📦 Stoc && unelte', '📦 Bestand && Werkzeuge', '📦 Stock && outils', '📦 Existencias && herramientas', '📦 Giacenza && attrezzi'),
+    ('Άνοιγμα φωτογραφιών της κίνησης', '', "Open the movement's photos", 'Deschide fotografiile mișcării', 'Fotos der Bewegung öffnen', 'Ouvrir les photos du mouvement', 'Abrir las fotos del movimiento', 'Apri le foto del movimento'),
+    ('🔁 Κινήσεις', '', '🔁 Movements', '🔁 Mișcări', '🔁 Bewegungen', '🔁 Mouvements', '🔁 Movimientos', '🔁 Movimenti'),
+    ('📥 Σήμερα: <b>{0}</b> παραλαβές', '', '📥 Today: <b>{0}</b> receipts', '📥 Azi: <b>{0}</b> recepții', '📥 Heute: <b>{0}</b> Eingänge', "📥 Aujourd'hui : <b>{0}</b> réceptions", '📥 Hoy: <b>{0}</b> recepciones', '📥 Oggi: <b>{0}</b> ricevimenti'),
+    ('🗑 {0} κινήσεις', '', '🗑 {0} movements', '🗑 {0} mișcări', '🗑 {0} Bewegungen', '🗑 {0} mouvements', '🗑 {0} movimientos', '🗑 {0} movimenti'),
+    ('🏷 Ετικέτες QR', '', '🏷 QR labels', '🏷 Etichete QR', '🏷 QR-Etiketten', '🏷 Étiquettes QR', '🏷 Etiquetas QR', '🏷 Etichette QR'),
+    ('{0} είδη – αντίτυπα ανά είδος:', '', '{0} items – copies per item:', '{0} articole – copii per articol:', '{0} Artikel – Kopien je Artikel:', '{0} articles – copies par article :', '{0} artículos – copias por artículo:', '{0} articoli – copie per articolo:'),
+    ('Ετικέτες QR', '', 'QR labels', 'Etichete QR', 'QR-Etiketten', 'Étiquettes QR', 'Etiquetas QR', 'Etichette QR'),
+    ('Logistics σε Excel', '', 'Logistics to Excel', 'Logistică în Excel', 'Logistik nach Excel', 'Logistique vers Excel', 'Logística a Excel', 'Logistica in Excel'),
+    ('📦 Είδος', '', '📦 Item', '📦 Articol', '📦 Artikel', '📦 Article', '📦 Artículo', '📦 Articolo'),
+    ('Όνομα *', '', 'Name *', 'Nume *', 'Name *', 'Nom *', 'Nombre *', 'Nome *'),
+    ('Κωδικός / barcode', '', 'Code / barcode', 'Cod / cod de bare', 'Code / Barcode', 'Code / code-barres', 'Código / código de barras', 'Codice / codice a barre'),
+    ('Ελάχιστο απόθεμα', '', 'Minimum stock', 'Stoc minim', 'Mindestbestand', 'Stock minimum', 'Existencias mínimas', 'Scorta minima'),
+    ('Γράψε όνομα είδους.', '', 'Enter an item name.', 'Scrie numele articolului.', 'Artikelnamen eingeben.', "Saisissez un nom d'article.", 'Escribe el nombre del artículo.', "Inserisci il nome dell'articolo."),
+    ('Όχημα (προαιρετικό)', '', 'Vehicle (optional)', 'Vehicul (opțional)', 'Fahrzeug (optional)', 'Véhicule (facultatif)', 'Vehículo (opcional)', 'Veicolo (facoltativo)'),
+    ('Είδος *', '', 'Item *', 'Articol *', 'Artikel *', 'Article *', 'Artículo *', 'Articolo *'),
+    ('Σε ποιον *', '', 'To whom *', 'Cui *', 'An wen *', 'À qui *', 'A quién *', 'A chi *'),
+    ('Ελάχ.', '', 'Min.', 'Min.', 'Min.', 'Min.', 'Mín.', 'Min.'),
+    ("🔧 <b style='color:#e65100'>{0}</b> εργαλεία χρεωμένα", '', "🔧 <b style='color:#e65100'>{0}</b> tools checked out", "🔧 <b style='color:#e65100'>{0}</b> unelte predate", "🔧 <b style='color:#e65100'>{0}</b> Werkzeuge ausgegeben", "🔧 <b style='color:#e65100'>{0}</b> outils attribués", "🔧 <b style='color:#e65100'>{0}</b> herramientas asignadas", "🔧 <b style='color:#e65100'>{0}</b> attrezzi assegnati"),
+    ('✏️ Η κίνηση ενημερώθηκε', '', '✏️ Movement updated', '✏️ Mișcarea a fost actualizată', '✏️ Bewegung aktualisiert', '✏️ Mouvement mis à jour', '✏️ Movimiento actualizado', '✏️ Movimento aggiornato'),
+    ('Διαγραφή {0} κινήσεων;', '', 'Delete {0} movements?', 'Ștergi {0} mișcări?', '{0} Bewegungen löschen?', 'Supprimer {0} mouvements ?', '¿Eliminar {0} movimientos?', 'Eliminare {0} movimenti?'),
+    ('Η κίνηση δεν έχει φωτογραφίες', '', 'The movement has no photos', 'Mișcarea nu are fotografii', 'Die Bewegung hat keine Fotos', "Le mouvement n'a pas de photos", 'El movimiento no tiene fotos', 'Il movimento non ha foto'),
+    ('Διαγραφή {0} ειδών;', '', 'Delete {0} items?', 'Ștergi {0} articole?', '{0} Artikel löschen?', 'Supprimer {0} articles ?', '¿Eliminar {0} artículos?', 'Eliminare {0} articoli?'),
+    ('Δεν υπάρχουν είδη. Πρόσθεσε πρώτα «➕ Νέο είδος».', '', 'No items. Add one first with «➕ New item».', 'Nu există articole. Adaugă întâi «➕ Articol nou».', 'Keine Artikel. Zuerst «➕ Neuer Artikel» anlegen.', "Aucun article. Ajoutez d'abord «➕ Nouvel article».", 'No hay artículos. Añade primero «➕ Nuevo artículo».', 'Nessun articolo. Aggiungi prima «➕ Nuovo articolo».'),
+    ('Ο κωδικός υπάρχει ήδη στο είδος «{0}».', '', 'The code already exists on item «{0}».', 'Codul există deja la articolul «{0}».', 'Der Code existiert bereits bei «{0}».', "Le code existe déjà pour l'article «{0}».", 'El código ya existe en el artículo «{0}».', "Il codice esiste già nell'articolo «{0}»."),
+    ('Το «{0}» δεν υπάρχει. Νέο είδος;', '', '«{0}» does not exist. New item?', '«{0}» nu există. Articol nou?', '«{0}» existiert nicht. Neuer Artikel?', "«{0}» n'existe pas. Nouvel article ?", '«{0}» no existe. ¿Nuevo artículo?', '«{0}» non esiste. Nuovo articolo?'),
+    ('Διαγραφή είδους (μόνο αν δεν έχει κινήσεις)', '', 'Delete item (only if it has no movements)', 'Șterge articolul (doar dacă nu are mișcări)', 'Artikel löschen (nur ohne Bewegungen)', "Supprimer l'article (seulement sans mouvements)", 'Eliminar artículo (solo si no tiene movimientos)', 'Elimina articolo (solo se senza movimenti)'),
+    ('Διαγραφή κίνησης', '', 'Delete movement', 'Șterge mișcarea', 'Bewegung löschen', 'Supprimer le mouvement', 'Eliminar movimiento', 'Elimina movimento'),
+    ("⚠ <b style='color:#d32f2f'>Χαμηλό απόθεμα:</b> ", 'f', "⚠ <b style='color:#d32f2f'>Low stock:</b> ", "⚠ <b style='color:#d32f2f'>Stoc scăzut:</b> ", "⚠ <b style='color:#d32f2f'>Niedriger Bestand:</b> ", "⚠ <b style='color:#d32f2f'>Stock bas :</b> ", "⚠ <b style='color:#d32f2f'>Existencias bajas:</b> ", "⚠ <b style='color:#d32f2f'>Giacenza bassa:</b> "),
+    ('Ο κωδικός «{0}» δεν υπάρχει.\nΝέο είδος με αυτόν τον κωδικό;', '', 'Code «{0}» does not exist.\nNew item with this code?', 'Codul «{0}» nu există.\nArticol nou cu acest cod?', 'Code «{0}» existiert nicht.\nNeuer Artikel mit diesem Code?', "Le code «{0}» n'existe pas.\nNouvel article avec ce code ?", 'El código «{0}» no existe.\n¿Nuevo artículo con este código?', 'Il codice «{0}» non esiste.\nNuovo articolo con questo codice?'),
+    ('Έχουν κινήσεις (σβήσε πρώτα τις κινήσεις):\n• ', 'f', 'They have movements (delete the movements first):\n• ', 'Au mișcări (șterge întâi mișcările):\n• ', 'Haben Bewegungen (zuerst die Bewegungen löschen):\n• ', "Ils ont des mouvements (supprimez d'abord les mouvements) :\n• ", 'Tienen movimientos (borra primero los movimientos):\n• ', 'Hanno movimenti (elimina prima i movimenti):\n• '),
+    ('📥 Η παραλαβή μπαίνει αυτόματα στο ημερολόγιο έργου («🚚 Παραλαβές υλικών») της ημέρας.', '', "📥 The receipt is added automatically to the day's site diary («🚚 Material deliveries»).", '📥 Recepția intră automat în jurnalul zilei («🚚 Recepții de materiale»).', '📥 Der Eingang kommt automatisch ins Bautagebuch des Tages («🚚 Materiallieferungen»).', '📥 La réception est ajoutée automatiquement au journal du jour («🚚 Réceptions de matériaux»).', '📥 La recepción se añade automáticamente al diario del día («🚚 Recepción de materiales»).', '📥 Il ricevimento entra automaticamente nel giornale del giorno («🚚 Consegne di materiali»).'),
+    ('📤 Ανάλωση στο έργο ή έξοδος από το εργοτάξιο – μειώνει το απόθεμα.', '', '📤 Used on the project or taken off site – reduces stock.', '📤 Consum în proiect sau ieșire din șantier – scade stocul.', '📤 Verbrauch oder Abgang von der Baustelle – verringert den Bestand.', '📤 Consommé ou sorti du chantier – réduit le stock.', '📤 Consumo en obra o salida – reduce las existencias.', '📤 Consumo o uscita dal cantiere – riduce la giacenza.'),
+    ('🔧 Το εργαλείο χρεώνεται στο άτομο μέχρι να γίνει «↩ Επιστροφή».', '', '🔧 The tool stays checked out to the person until «↩ Return».', '🔧 Unealta rămâne la persoană până la «↩ Returnare».', '🔧 Das Werkzeug bleibt bei der Person bis zur «↩ Rückgabe».', "🔧 L'outil reste attribué à la personne jusqu'au «↩ Retour».", '🔧 La herramienta queda asignada hasta la «↩ Devolución».', "🔧 L'attrezzo resta assegnato fino alla «↩ Restituzione»."),
+    ('↩ Επιστροφή εργαλείου (αν δεν γράψεις άτομο, κλείνει η παλαιότερη χρέωση).', '', '↩ Tool return (with no person, the oldest checkout is closed).', '↩ Returnare unealtă (fără persoană se închide cea mai veche predare).', '↩ Werkzeugrückgabe (ohne Person wird die älteste Ausgabe geschlossen).', "↩ Retour d'outil (sans personne, l'attribution la plus ancienne est close).", '↩ Devolución (sin persona se cierra la asignación más antigua).', "↩ Restituzione (senza persona si chiude l'assegnazione più vecchia)."),
+    ('🚚 Είσοδος οχήματος στην πύλη. Με αριθμό δελτίου μπαίνει και στο ημερολόγιο.', '', '🚚 Vehicle in at the gate. With a delivery note no. it also goes into the diary.', '🚚 Intrare vehicul pe poartă. Cu nr. de aviz intră și în jurnal.', '🚚 Fahrzeug fährt ein. Mit Lieferscheinnr. auch ins Tagebuch.', '🚚 Entrée du véhicule. Avec un n° de bon, il va aussi au journal.', '🚚 Entrada del vehículo. Con n.º de albarán también va al diario.', '🚚 Ingresso del veicolo. Con n. DDT va anche nel giornale.'),
+    ('🚚 Έξοδος οχήματος από την πύλη.', '', '🚚 Vehicle out at the gate.', '🚚 Ieșire vehicul pe poartă.', '🚚 Fahrzeug fährt aus.', '🚚 Sortie du véhicule.', '🚚 Salida del vehículo.', '🚚 Uscita del veicolo.'),
+    ('🚚 Μέσα τώρα: <b>', 'f', '🚚 Inside now: <b>', '🚚 Înăuntru acum: <b>', '🚚 Jetzt drinnen: <b>', "🚚 À l'intérieur : <b>", '🚚 Dentro ahora: <b>', '🚚 Dentro ora: <b>'),
+    ('📦 Logistics', '', '📦 Logistics', '📦 Logistică', '📦 Logistik', '📦 Logistique', '📦 Logística', '📦 Logistica'),
+    ('📊 Excel', '', '📊 Excel', '📊 Excel', '📊 Excel', '📊 Excel', '📊 Excel', '📊 Excel'),
+    ('📅 Σήμερα', '', '📅 Today', '📅 Azi', '📅 Heute', "📅 Aujourd'hui", '📅 Hoy', '📅 Oggi'),
+    ('📱 Από το κινητό: <b>📦 Logistics → 📷 Σκανάρισμα</b> barcode / QR, φωτογραφία δελτίου, χρέωση εργαλείων. Στο PC: «📥 Παραλαβή» ή σκανάρισμα με USB barcode reader στο πεδίο αναζήτησης.', '', '📱 From the phone: <b>📦 Logistics → 📷 Scan</b> barcode / QR, delivery-note photo, tool checkout. On the PC: «📥 Receipt» or scan with a USB barcode reader into the search box.', '📱 De pe telefon: <b>📦 Logistics → 📷 Scanare</b> cod de bare / QR, foto aviz, predare unelte. Pe PC: «📥 Recepție» sau scanare cu cititor USB în câmpul de căutare.', '📱 Vom Handy: <b>📦 Logistics → 📷 Scannen</b> Barcode / QR, Lieferschein-Foto, Werkzeugausgabe. Am PC: «📥 Wareneingang» oder mit USB-Barcodeleser ins Suchfeld scannen.', "📱 Depuis le téléphone : <b>📦 Logistics → 📷 Scanner</b> code-barres / QR, photo du bon, attribution d'outils. Sur le PC : «📥 Réception» ou lecteur USB dans le champ de recherche.", '📱 Desde el móvil: <b>📦 Logistics → 📷 Escanear</b> código / QR, foto del albarán, asignación de herramientas. En el PC: «📥 Recepción» o lector USB en el campo de búsqueda.', '📱 Dal telefono: <b>📦 Logistics → 📷 Scansiona</b> codice / QR, foto DDT, assegnazione attrezzi. Sul PC: «📥 Ricevimento» o lettore USB nel campo di ricerca.'),
 ]
 
 

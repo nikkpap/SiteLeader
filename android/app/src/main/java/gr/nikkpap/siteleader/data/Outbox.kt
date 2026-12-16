@@ -62,7 +62,7 @@ object Outbox {
         var pin = false
         var offline = false
         var sent = 0
-        val ops = q.filter { it.optString("type") !in setOf("photo", "hs_photo") }
+        val ops = q.filter { it.optString("type") !in setOf("photo", "hs_photo", "lg_file") }
         if (ops.isNotEmpty()) {
             try {
                 val r = api.ops(ops)
@@ -107,6 +107,24 @@ object Outbox {
                         .put("req", ph.optString("req")).put("add_file", path)
                     val r = api.ops(listOf(op)).optJSONArray("results")?.optJSONObject(0)
                     if (r != null && !r.optBoolean("ok")) errors.add(pretty(r.optString("msg")))
+                    hold(prefs, f, path)
+                    sent++
+                }
+            } catch (e: HttpError) {
+                if (e.code == 401) pin = true
+                if (e.code == 403) errors.add(e.message ?: "403") else { keep.add(ph); offline = true }
+            } catch (e: Exception) {
+                keep.add(ph); offline = true
+            }
+        }
+        // 📦 φωτογραφίες logistics (δελτίο, φορτίο, πινακίδα): η κίνηση έχει ήδη τη διαδρομή → ανεβαίνει μόνο το αρχείο
+        for (ph in q.filter { it.optString("type") == "lg_file" }) {
+            if (offline || pin) { keep.add(ph); continue }
+            try {
+                val f = File(ph.optString("file"))
+                if (f.exists()) {
+                    val path = ph.optString("path")
+                    api.post("/api/file?path=" + Api.enc(path), f.readBytes(), "application/octet-stream", 60000)
                     hold(prefs, f, path)
                     sent++
                 }

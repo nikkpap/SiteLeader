@@ -40,6 +40,29 @@ data class HsReqV(val name: String, val exp: Boolean, val state: String, val day
 data class HsItemV(val id: String, val name: String, val kind: String, val sub: String, val state: String,
                    val bad: Int, val next: String, val info: String, val reqs: List<HsReqV>)
 
+/** 📦 Logistics: είδη (απόθεμα, χρεώσεις εργαλείων), τελευταίες κινήσεις, οχήματα μέσα στο εργοτάξιο. */
+data class LgHolder(val who: String, val date: String, val qty: Double)
+data class LgItemV(val id: String, val name: String, val kind: String, val unit: String, val code: String,
+                   val stock: Double, val min: Double?, val sub: String, val holders: List<LgHolder>) {
+    val low: Boolean get() = min != null && stock < min
+    val held: Double get() = holders.sumOf { it.qty }
+}
+data class LgMoveV(val id: String, val type: String, val label: String, val date: String, val time: String,
+                   val item: String, val qty: Double, val who: String, val doc: String, val sub: String,
+                   val plate: String, val by: String, val photos: Int, val pending: Boolean = false)
+data class LgGateV(val plate: String, val time: String, val doc: String, val sub: String)
+data class LgV(val items: List<LgItemV> = emptyList(), val recent: List<LgMoveV> = emptyList(),
+               val gate: List<LgGateV> = emptyList(), val subs: List<String> = emptyList()) {
+    /** Είδος από δική μας ετικέτα QR (SLG:id), id ή barcode/κωδικό (χωρίς κενά/κεφαλαία). */
+    fun find(raw: String): LgItemV? {
+        val c = raw.trim().let { if (it.startsWith("SLG:", true)) it.substring(4) else it }
+        if (c.isBlank()) return null
+        items.firstOrNull { it.id == c }?.let { return it }
+        val f = c.replace(" ", "").uppercase()
+        return items.firstOrNull { it.code.replace(" ", "").uppercase() == f && it.code.isNotBlank() }
+    }
+}
+
 /** Ποιος γράφει τώρα στο ημερολόγιο (ένας-ένας). */
 data class LockV(val by: String, val name: String, val since: Int, val mine: Boolean)
 
@@ -52,7 +75,7 @@ data class ProjectV(
     val crews: List<String>, val machines: List<String>,
     val subs: List<SubV> = emptyList(), val trades: List<String> = emptyList(), val lastCrew: List<CrewLine> = emptyList(),
     val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
-    val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null,
+    val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null, val lg: LgV = LgV(),
 ) {
     fun task(id: String): Pair<UnitV, TaskV>? {
         for (u in units) for (t in u.tasks) if (t.id == id) return u to t
@@ -132,6 +155,23 @@ fun parseProject(p: JSONObject): ProjectV {
                         r.optJSONArray("files").strings(), r.optString("notes"), r.optString("hint"))
                 })
         },
+        lg = p.optJSONObject("lg")?.let { o ->
+            LgV(
+                items = o.optJSONArray("items").objs().map { x ->
+                    LgItemV(x.optString("id"), x.optString("name"), x.optString("kind", "material"), x.optString("unit"),
+                        x.optString("code"), x.optDouble("stock", 0.0),
+                        x.optString("min").toDoubleOrNull(), x.optString("sub"),
+                        x.optJSONArray("holders").objs().map { h -> LgHolder(h.optString("who"), h.optString("date"), h.optDouble("qty", 1.0)) })
+                },
+                recent = o.optJSONArray("recent").objs().map { m ->
+                    LgMoveV(m.optString("id"), m.optString("type"), m.optString("label"), m.optString("date"), m.optString("time"),
+                        m.optString("item"), m.optDouble("qty", 0.0), m.optString("who"), m.optString("doc"), m.optString("sub"),
+                        m.optString("plate"), m.optString("by"), m.optInt("photos"))
+                },
+                gate = o.optJSONArray("gate").objs().map { g -> LgGateV(g.optString("plate"), g.optString("time"), g.optString("doc"), g.optString("sub")) },
+                subs = o.optJSONArray("subs").strings(),
+            )
+        } ?: LgV(),
         lock = p.optJSONObject("lock")?.let { LockV(it.optString("by"), it.optString("name"), it.optInt("since"), it.optBoolean("mine")) },
     )
 }

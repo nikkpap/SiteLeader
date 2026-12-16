@@ -74,6 +74,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var diaryChecking by mutableStateOf(false); private set
     private var diaryJob: Job? = null
 
+    companion object {
+        val LG_LABELS = mapOf("in" to "📥 Παραλαβή", "out" to "📤 Ανάλωση", "checkout" to "🔧 Χρέωση",
+            "return" to "↩ Επιστροφή", "gate_in" to "🚚 Είσοδος", "gate_out" to "🚚 Έξοδος")
+    }
+
     data class UiMsg(val text: String, val undo: List<JSONObject>? = null, val id: Long = System.nanoTime())
 
     val project: ProjectV? get() = view?.project
@@ -421,6 +426,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .put("path", path))
         pending = prefs.queue().size
         message = UiMsg("📷 Το έγγραφο στέλνεται…")
+        flush(); refresh()
+    }
+
+    // ── 📦 Logistics από το κινητό ──
+    /** Νέα κίνηση (παραλαβή / ανάλωση / χρέωση / επιστροφή / πύλη) + φωτογραφίες. newItem = νέο είδος (όνομα, μονάδα…). */
+    fun lgMove(pid: String, type: String, itemId: String?, newItem: JSONObject?, qty: String, who: String, sub: String,
+               doc: String, plate: String, notes: String, photos: List<File>, done: (Boolean) -> Unit = {}) = viewModelScope.launch {
+        val mid = UUID.randomUUID().toString().replace("-", "").take(12)
+        val paths = mutableListOf<String>()
+        val files = mutableListOf<Pair<File, String>>()
+        withContext(Dispatchers.IO) {
+            for (src in photos) {
+                val out = shrinkJpeg(src) ?: continue
+                val path = "photos/$pid/lg_${UUID.randomUUID().toString().replace("-", "").take(12)}.jpg"
+                paths.add(path); files.add(out to path)
+            }
+        }
+        val now = java.time.LocalTime.now()
+        val mv = JSONObject().put("id", mid).put("type", type).put("qty", qty.replace(',', '.'))
+            .put("who", who.trim()).put("sub", sub.trim()).put("doc", doc.trim()).put("plate", plate.trim())
+            .put("notes", notes.trim()).put("date", LocalDate.now().toString())
+            .put("time", "%02d:%02d".format(now.hour, now.minute)).put("photos", org.json.JSONArray(paths))
+        if (newItem != null) mv.put("item", newItem) else if (!itemId.isNullOrBlank()) mv.put("item", itemId)
+        val o = op("lg_move").put("project", pid).put("move", mv)
+        prefs.enqueue(o)
+        files.forEach { (f, path) -> prefs.enqueue(op("lg_file").put("file", f.absolutePath).put("path", path)) }
+        pending = prefs.queue().size
+        // άμεσα στην οθόνη (και χωρίς σήμα)
+        view = view?.let { v ->
+            val p = v.project
+            if (p == null || p.id != pid) v else {
+                val it0 = itemId?.let { id -> p.lg.items.firstOrNull { x -> x.id == id } }
+                val q = qty.replace(',', '.').toDoubleOrNull() ?: if (type in setOf("checkout", "return")) 1.0 else 0.0
+                val label = LG_LABELS[type] ?: type
+                val nm = it0?.name ?: newItem?.optString("name") ?: plate.uppercase()
+                val items = p.lg.items.map { x ->
+                    if (x.id != itemId) x else when (type) {
+                        "in" -> x.copy(stock = x.stock + q)
+                        "out" -> x.copy(stock = x.stock - q)
+                        "checkout" -> x.copy(holders = x.holders + gr.nikkpap.siteleader.data.LgHolder(who, LocalDate.now().toString(), q))
+                        "return" -> x.copy(holders = x.holders.drop(1))
+                        else -> x
+                    }
+                }
+                val mvV = gr.nikkpap.siteleader.data.LgMoveV(mid, type, label, LocalDate.now().toString(),
+                    "%02d:%02d".format(now.hour, now.minute), nm, q, who, doc, sub, plate.uppercase(), "", paths.size, pending = true)
+                v.copy(project = p.copy(lg = p.lg.copy(items = items, recent = listOf(mvV) + p.lg.recent)))
+            }
+        }
+        message = UiMsg("${LG_LABELS[type] ?: "📦"}: " + (itemId?.let { id -> project?.lg?.items?.firstOrNull { it.id == id }?.name }
+            ?: newItem?.optString("name") ?: plate.uppercase()) + if (paths.isNotEmpty()) " · 📷 ${paths.size}" else "")
+        done(true)
         flush(); refresh()
     }
 

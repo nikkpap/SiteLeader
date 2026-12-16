@@ -127,6 +127,8 @@ sealed class Scr {
     data object TasksS : Scr()
     data object DiaryS : Scr()
     data class HsItemS(val id: String) : Scr()
+    data object LgS : Scr()
+    data class LgMoveS(val type: String, val item: String?, val code: String?) : Scr()
 }
 
 @Composable
@@ -366,6 +368,7 @@ fun Main(vm: MainViewModel) {
         stop = { diary("ημέρες διακοπής") { stopDlg = true } },
         hs = { go(Scr.HsS) },
         plan = { go(Scr.PlanS) },
+        lg = { go(Scr.LgS) },
     )
 
     val p0 = vm.project
@@ -376,6 +379,7 @@ fun Main(vm: MainViewModel) {
         Triple(Scr.DiaryS as Scr, "📓", "Ημερολόγιο") to true,
         Triple(Scr.PlanS as Scr, "🗺", "Κάτοψη") to (p0?.plan != null),
         Triple(Scr.HsS as Scr, "🦺", "H&S") to (p0?.hs?.isNotEmpty() == true || vm.can("hs")),
+        Triple(Scr.LgS as Scr, "📦", "Logistics (In-Out)") to (p0 != null),
     ).filter { it.second }.map { it.first }
     val bottom = listOf(Scr.Home, Scr.TasksS, Scr.DiaryS) +
         (if (p0?.hs?.isNotEmpty() == true || vm.can("hs")) listOf(Scr.HsS) else if (p0?.plan != null) listOf(Scr.PlanS) else emptyList()) +
@@ -471,6 +475,10 @@ fun Main(vm: MainViewModel) {
                 Scr.PlanS -> if (p != null) PlanScreen(vm, p) { uid -> go(Scr.UnitS(uid)) } else Empty("Χωρίς έργο")
                 Scr.HsS -> if (p != null) HsScreen(p, offline = { vm.cacheHsFiles() }) { go(Scr.HsItemS(it.id)) } else Empty("Χωρίς έργο")
                 is Scr.HsItemS -> p?.hs?.firstOrNull { it.id == top.id }?.let { HsItemScreen(vm, p, it) } ?: Empty("Δεν βρέθηκε")
+                Scr.LgS -> if (p != null) LogisticsScreen(vm, p) { t, i, c ->
+                    if (vm.can("diary")) go(Scr.LgMoveS(t, i, c)) else vm.denied("κινήσεις logistics")
+                } else Empty("Χωρίς έργο")
+                is Scr.LgMoveS -> if (p != null) LgMoveScreen(vm, p, top.type, top.item, top.code) { back() } else Empty("Χωρίς έργο")
             }
         }
     }
@@ -486,6 +494,7 @@ data class Actions(
     val next: (UnitV) -> Unit, val start: (TaskV) -> Unit, val finish: (TaskV) -> Unit,
     val openUnit: (UnitV) -> Unit, val openTask: (TaskV) -> Unit, val log: (TaskV?) -> Unit,
     val pick: (Boolean) -> Unit, val stop: () -> Unit, val hs: () -> Unit = {}, val plan: () -> Unit = {},
+    val lg: () -> Unit = {},
 )
 
 @Composable
@@ -502,6 +511,8 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         Scr.DiaryS -> "📓 Ημερολόγιο"
         Scr.HsS -> "🦺 H&S"
         Scr.PlanS -> "🗺 Κάτοψη προόδου"
+        Scr.LgS -> "📦 Logistics"
+        is Scr.LgMoveS -> MainViewModel.LG_LABELS[top.type] ?: "📦"
         is Scr.HsItemS -> "🦺 " + (vm.project?.hs?.firstOrNull { it.id == top.id }?.name ?: "")
         Scr.Home -> vm.project?.name ?: "SiteLeader"
     }
@@ -592,6 +603,11 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
                 }
                 if (p.hs.isNotEmpty()) BigButton("🦺 H&S – έγγραφα, λήξεις, φωτογραφίες", Orange, Modifier.fillMaxWidth()) { a.hs() }
             }
+        }
+        item(span = full) {
+            val held = p.lg.items.sumOf { it.holders.size }
+            BigButton("📦 Logistics – παραλαβές, εργαλεία, πύλη" + (if (held > 0) " · 🔧 $held" else "") +
+                (if (p.lg.gate.isNotEmpty()) " · 🚚 ${p.lg.gate.size}" else ""), Purple, Modifier.fillMaxWidth()) { a.lg() }
         }
         if (vm.online == false) item(span = full) {
             val at = vm.prefs.cachedAt
