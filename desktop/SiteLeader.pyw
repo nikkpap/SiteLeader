@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.47.16"
+APP_VERSION = "1.48.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -420,12 +420,106 @@ def _cfg_disk():
 
 _SESSION = {"pin": ""}          # 🔑 PIN εισόδου: μόνο στη μνήμη – δεν γράφεται στο δίσκο
 
+# 📁 Φάκελοι ανά ρόλο του PC (μέσα στο %APPDATA%\SiteLeader):
+#    Server = αυτό το PC κρατά το κύριο αντίγραφο (server + client, ή μόνο αυτό το PC) · Client = client του RPi
+ROLE_DIRS = {"client": "Client", "host": "Server", "off": "Server"}
+ROLE_LABELS = {"client": "🍓 Client του server (RPi)", "host": "🖥 Server + Client (αυτό το PC)",
+               "off": "💻 Μόνο αυτό το PC (χωρίς server)"}
+_ROLE_ITEMS = ("siteleader_data.json", "projects", "photos", "backups", "cache", "reports", "audit", "webapp", "bin",
+               "server.json", "security.json", "rclone.conf", "cloud_index.json")
+
+
+def role_dir(mode):
+    return os.path.join(local_dir(), ROLE_DIRS.get(mode or "off", "Server"))
+
+
+def same_dir(a, b):
+    return os.path.normcase(os.path.abspath(a or ".")) == os.path.normcase(os.path.abspath(b or "."))
+
+
+def _cfg_put(**kw):
+    d = _cfg_disk()
+    d.update(kw)
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_FILE)
+
+
+def migrate_role_layout(mode):
+    """Μία φορά: τα δεδομένα που ήταν «χύμα» στον κεντρικό φάκελο μετακινούνται στον φάκελο του ρόλου (Server / Client)."""
+    root, dst = local_dir(), role_dir(mode)
+    lk = os.path.join(root, "siteleader.lock")
+    try:
+        with open(lk, "r", encoding="utf-8") as f:
+            if time.time() - float(json.load(f).get("beat", 0)) < 180:
+                return False                     # ανοιχτό αυτή τη στιγμή σε άλλο παράθυρο → την επόμενη φορά
+    except Exception:
+        pass
+    os.makedirs(dst, exist_ok=True)
+    for n in _ROLE_ITEMS:
+        a_, b_ = os.path.join(root, n), os.path.join(dst, n)
+        if os.path.exists(a_) and not os.path.exists(b_):
+            try:
+                os.replace(a_, b_)
+            except OSError:
+                pass
+    try:
+        os.remove(lk)
+    except OSError:
+        pass
+    return True
+
+
+def copy_role_data(src, dst, replace=False):
+    """Αντιγραφή δεδομένων (έργα, βιβλιοθήκη, χρήστες, φωτογραφίες) σε άλλον φάκελο ρόλου. Δεν σβήνει τίποτα:
+    αν ζητηθεί αντικατάσταση, τα προηγούμενα του προορισμού κρατιούνται πρώτα σε zip (backups/πριν-την-αλλαγή-…)."""
+    import zipfile
+    os.makedirs(dst, exist_ok=True)
+    if replace and os.path.exists(os.path.join(dst, "siteleader_data.json")):
+        bd = os.path.join(dst, "backups")
+        os.makedirs(bd, exist_ok=True)
+        with zipfile.ZipFile(os.path.join(bd, f"πριν-την-αλλαγή-{dt.datetime.now():%Y%m%d-%H%M%S}.zip"), "w",
+                             zipfile.ZIP_DEFLATED) as z:
+            for n in ("siteleader_data.json", "projects"):
+                full = os.path.join(dst, n)
+                if os.path.isfile(full):
+                    z.write(full, n)
+                elif os.path.isdir(full):
+                    for r_, _d, fs in os.walk(full):
+                        for f in fs:
+                            z.write(os.path.join(r_, f), os.path.relpath(os.path.join(r_, f), dst).replace("\\", "/"))
+        for f in os.listdir(os.path.join(dst, "projects")) if os.path.isdir(os.path.join(dst, "projects")) else []:
+            if f.endswith(".sqlite"):
+                os.remove(os.path.join(dst, "projects", f))
+    shutil.copy2(os.path.join(src, "siteleader_data.json"), os.path.join(dst, "siteleader_data.json"))
+    os.makedirs(os.path.join(dst, "projects"), exist_ok=True)
+    for f in os.listdir(os.path.join(src, "projects")):
+        if f.endswith(".sqlite"):
+            shutil.copy2(os.path.join(src, "projects", f), os.path.join(dst, "projects", f))
+    if os.path.isdir(os.path.join(src, "photos")):
+        shutil.copytree(os.path.join(src, "photos"), os.path.join(dst, "photos"), dirs_exist_ok=True)
+
 
 def load_config():
     cfg = CfgDict({"data_dir": local_dir(), "readonly": False, "user": getpass.getuser()})
     cfg.update(_cfg_disk())
     if not cfg.get("data_dir") or not os.path.isdir(cfg["data_dir"]):
         cfg["data_dir"] = local_dir()
+    if not cfg.get("data_layout"):              # 📁 μία φορά: φάκελοι ανά ρόλο (Server / Client)
+        try:
+            if same_dir(cfg["data_dir"], local_dir()):
+                if migrate_role_layout(cfg.get("sync_mode", "off")):
+                    cfg["data_layout"] = "role"
+            else:
+                cfg["data_layout"] = "custom"   # δικός σου φάκελος (π.χ. δίκτυο) → δεν πειράζεται
+            if cfg.get("data_layout"):
+                _cfg_put(data_layout=cfg["data_layout"])
+        except Exception:
+            cfg.pop("data_layout", None)
+    if cfg.get("data_layout") == "role":
+        cfg["data_dir"] = role_dir(cfg.get("sync_mode", "off"))
+        os.makedirs(cfg["data_dir"], exist_ok=True)
     cfg._orig = copy.deepcopy(dict(cfg))
     if cfg.get("login_pin") or (cfg.get("login_remember") and cfg.get("server_pin") and not cfg.get("pin_is_login")):
         # παλιά έκδοση: το PIN ήταν γραμμένο απλό → φεύγει, μένει μόνο αποτύπωμα για έλεγχο χωρίς δίκτυο
@@ -2617,6 +2711,14 @@ def hs_fname(s_):
     return " ".join(out.split()).strip(" .")[:80] or "έγγραφο"
 
 
+def safe_fname(name, n=90):
+    """Όπως hs_fname, αλλά κρατά πάντα την κατάληξη (.pdf, .mpp…) ακόμα κι όταν κόβει μεγάλο όνομα."""
+    base, ext = os.path.splitext(str(name or ""))
+    ext = hs_fname(ext)[:10] if ext else ""
+    ext = ("." + ext.lstrip(".")) if ext and ext != "έγγραφο" else ""
+    return hs_fname(base)[:max(10, n - len(ext))].rstrip(" .") + ext
+
+
 def hs_root(p, store=None):
     hs = p.setdefault("hs", {})
     hs.setdefault("items", [])
@@ -3573,10 +3675,26 @@ def _gateway():
 _BK_SKIP_DIRS = ("backups", "__pycache__", "reports", "cache", "webapp", "bin")
 
 
-def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader"):
-    """💾 Πλήρες αντίγραφο (δεδομένα + βάσεις έργων + φωτογραφίες/αρχεία) σε zip. → (διαδρομή, αρχεία)"""
+_BK_STORED = (".jpg", ".jpeg", ".png", ".webp", ".heic", ".pdf", ".zip", ".xlsx", ".docx", ".gz", ".mp4", ".7z")
+
+
+def _bk_ctype():
+    """🗜 Βάσεις / json / κείμενα με LZMA (η πιο δυνατή συμπίεση που ξέρει το zip, ~6-10× στις βάσεις SQLite)."""
+    import zipfile
+    try:
+        import lzma  # noqa: F401
+        return zipfile.ZIP_LZMA
+    except ImportError:
+        return zipfile.ZIP_DEFLATED
+
+
+def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader", photos=True):
+    """💾 Πλήρες αντίγραφο (δεδομένα + βάσεις έργων + ρυθμίσεις server + φωτογραφίες/αρχεία) σε zip. → (διαδρομή, αρχεία)
+    🗜 Βάσεις/κείμενα: LZMA · φωτογραφίες/PDF (ήδη συμπιεσμένα): χωρίς ξανά-συμπίεση (γρήγορο, ίδιο μέγεθος).
+    photos=False → μόνο δεδομένα (ημερήσιο, μικρό) – οι φωτογραφίες μπαίνουν στο εβδομαδιαίο πλήρες."""
     import zipfile
     import contextlib
+    ct = _bk_ctype()
     bdir = dest_dir or os.path.join(store.dir, "backups")
     os.makedirs(bdir, exist_ok=True)
     fn = os.path.join(bdir, f"{prefix}-{dt.datetime.now():%Y%m%d-%H%M%S}.zip")
@@ -3584,12 +3702,15 @@ def make_backup(store, dest_dir=None, keep=15, lock=None, prefix="siteleader"):
     tmp = fn + ".part"
     with (lock or contextlib.nullcontext()), store.lock, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for root, ds, fs in os.walk(store.dir):
-            ds[:] = [d for d in ds if d not in _BK_SKIP_DIRS and not d.startswith(".")]
+            ds[:] = [d for d in ds if d not in _BK_SKIP_DIRS and not d.startswith(".")
+                     and not (not photos and d not in ("_logos",) and os.path.relpath(os.path.join(root, d), store.dir)
+                              .replace("\\", "/").startswith("photos/"))]
             for f in fs:
                 full = os.path.join(root, f)
                 if f.endswith((".log", ".tmp", ".part", ".new")) or f == "rclone.conf" or os.path.abspath(bdir) in os.path.abspath(full):
                     continue
-                z.write(full, os.path.relpath(full, store.dir).replace("\\", "/")); n += 1
+                z.write(full, os.path.relpath(full, store.dir).replace("\\", "/"),
+                        compress_type=zipfile.ZIP_STORED if f.lower().endswith(_BK_STORED) else ct); n += 1
     os.replace(tmp, fn)
     olds = sorted(f for f in os.listdir(bdir) if f.startswith(prefix + "-") and f.endswith(".zip"))
     for f in olds[:-max(1, int(keep))]:
@@ -4785,7 +4906,11 @@ class CloudSync:
         self.st.update(pending=n, pending_mb=round(b / 1048576, 1))
         return n
 
-    # ── χαρτογράφηση: photos/<pid>/… → <Έργο>/Φωτογραφίες/<Θέση>/<Εργασία>/<ημ/νία>_<αρχείο>
+    # ── χαρτογράφηση στο cloud – ένας φάκελος ανά έργο, με όλα μέσα:
+    #    Έργα/<Έργο>/{Φωτογραφίες/<Θέση>/<Εργασία>, Ημερολόγιο, H&S, Κατόψεις, Αναφορές, Χρονοδιαγράμματα, Backup, Αρχεία}
+    #    Σύστημα/{Backups, Αναφορές κινητών, Λογότυπα}
+    KIND_DIRS = {"hs": "H&S", "plan": "Κατόψεις", "exports": "Αναφορές", "msp": "Χρονοδιαγράμματα"}
+
     def _remote_names(self, rels):
         def fn():
             out = {}
@@ -4796,25 +4921,71 @@ class CloudSync:
                 un = {u["id"]: u.get("name", "") for u in p.get("units", [])}
                 for t in p.get("tasks", []):
                     for ph in t.get("photos", []) or []:
-                        meta[ph.get("file")] = (un.get(t.get("unit"), ""), t.get("name", ""), ph.get("date", ""))
+                        meta[ph.get("file")] = ("t", un.get(t.get("unit"), ""), t.get("name", ""), ph.get("date", ""))
+                for day, o in (p.get("daily") or {}).items():
+                    for ph in (o or {}).get("photos", []) or []:
+                        meta[ph.get("file")] = ("d", "", "", day)
             for rel in rels:
-                parts = rel.split("/")
-                name = parts[-1]
-                if parts[0] == "reports":
-                    out[rel] = "_reports/" + "/".join(parts[1:])
-                    continue
-                pid = parts[1] if len(parts) > 2 else ""
-                p = projs.get(pid)
-                pf = hs_fname(p["name"])[:50] if p else (hs_fname(pid) or "Έργο")
-                if len(parts) > 3 and parts[2] == "hs":
-                    out[rel] = f"{pf}/H&S/" + "/".join(hs_fname(x) for x in parts[3:])
-                elif rel in meta:
-                    u, t, d = meta[rel]
-                    out[rel] = f"{pf}/Φωτογραφίες/{hs_fname(u or 'Γενικά')}/{hs_fname(t or 'Εργασία')}/{(d or today_iso())}_{name}"
-                else:
-                    out[rel] = f"{pf}/Αρχεία/" + "/".join(parts[2:])
+                out[rel] = self.remote_name(rel, projs, meta)
             return out
         return self.srv.run(fn)
+
+    def remote_name(self, rel, projs, meta):
+        parts = rel.split("/")
+        name = parts[-1]
+        if parts[0] == "reports":
+            return "Σύστημα/Αναφορές κινητών/" + "/".join(parts[1:])
+        if len(parts) > 2 and parts[1] == "_logos":
+            return "Σύστημα/Λογότυπα/" + name
+        pid = parts[1] if len(parts) > 2 else ""
+        p = projs.get(pid)
+        pf = "Έργα/" + (hs_fname(p["name"])[:50].strip() if p else (hs_fname(pid) or "Έργο"))
+        if len(parts) > 3 and parts[2] in self.KIND_DIRS:
+            return f"{pf}/{self.KIND_DIRS[parts[2]]}/" + "/".join(safe_fname(x) for x in parts[3:])
+        m = meta.get(rel)
+        if m and m[0] == "t":
+            return f"{pf}/Φωτογραφίες/{hs_fname(m[1] or 'Γενικά')}/{hs_fname(m[2] or 'Εργασία')}/{(m[3] or today_iso())}_{name}"
+        if m and m[0] == "d":
+            return f"{pf}/Ημερολόγιο/{m[3]}_{name}"
+        return f"{pf}/Αρχεία/" + "/".join(parts[2:])
+
+    def _relayout(self, b):
+        """Μία φορά: ό,τι είχε ανέβει με την παλιά δομή (<Έργο>/…, _backups) μετακινείται στη νέα (Έργα/<Έργο>/…, Σύστημα/…)."""
+        if self.idx.get("_layout") == 2:
+            return
+        rels = [k for k in self.idx if not k.startswith("_")]
+
+        def fn():
+            data = self.srv.store.data
+            projs = {p["id"]: p for p in data.get("projects", [])}
+            meta = {}
+            for p in data.get("projects", []):
+                un = {u["id"]: u.get("name", "") for u in p.get("units", [])}
+                for t in p.get("tasks", []):
+                    for ph in t.get("photos", []) or []:
+                        meta[ph.get("file")] = ("t", un.get(t.get("unit"), ""), t.get("name", ""), ph.get("date", ""))
+                for day, o in (p.get("daily") or {}).items():
+                    for ph in (o or {}).get("photos", []) or []:
+                        meta[ph.get("file")] = ("d", "", "", day)
+            return projs, meta
+        projs, meta = self.srv.run(fn)
+        for i, rel in enumerate(rels):
+            if self.stop_ev.is_set():
+                return
+            old = self.idx[rel].get("r", "")
+            if old.startswith(("Έργα/", "Σύστημα/")):
+                continue
+            new = self.remote_name(rel, projs, meta)
+            self.st["msg"] = f"☁ Νέα οργάνωση φακέλων {i + 1}/{len(rels)}"
+            rc, out, err = rclone_run(b, self.conf, ["moveto", self.dst(old), self.dst(new), "--contimeout", "20s"], timeout=600)
+            if rc != 0 and "not found" not in (err or "").lower() and "doesn't exist" not in (err or "").lower():
+                raise RuntimeError(err or out or f"rclone {rc}")
+            self.idx[rel]["r"] = new
+            self._save_idx()
+        rclone_run(b, self.conf, ["move", self.dst("_backups"), self.dst("Σύστημα/Backups"), "--contimeout", "20s"], timeout=3600)
+        rclone_run(b, self.conf, ["rmdirs", self.dst(""), "--leave-root", "--contimeout", "20s"], timeout=600)
+        self.idx["_layout"] = 2
+        self._save_idx()
 
     def ensure_bin(self):
         if not self.binp or not os.path.exists(self.binp):
@@ -4825,6 +4996,7 @@ class CloudSync:
 
     def run_once(self):
         b = self.ensure_bin()
+        self._relayout(b)
         now = time.time()
         todo = []
         for sub in self.SCAN:
@@ -4848,6 +5020,7 @@ class CloudSync:
                     return
                 full = os.path.join(self.dir, *rel.split("/"))
                 remote = (self.idx.get(rel) or {}).get("r") or names[rel]
+                self._optimize(rel, full)
                 size = os.path.getsize(full)
                 self.st["msg"] = f"☁ Ανεβαίνει {i + 1}/{len(todo)}: {os.path.basename(remote)}"
                 rc, out, err = rclone_run(b, self.conf, ["moveto", full, self.dst(remote), "--retries", "2",
@@ -4860,6 +5033,15 @@ class CloudSync:
                 self.st["sent"] = self.st.get("sent", 0) + 1
                 self._prune_dirs(os.path.dirname(full))
         self._backups(b)
+        if todo or self.idx.get("_idx_up") != self.idx.get("_n"):
+            # 🗂 το ευρετήριο (ποιο αρχείο είναι πού στο cloud) ανεβαίνει κι αυτό → νέα συσκευή τα βρίσκει όλα
+            self.idx["_n"] = len([k for k in self.idx if not k.startswith("_")])
+            self._save_idx()
+            rc, out, err = rclone_run(b, self.conf, ["copyto", self.idx_fn, self.dst("Σύστημα/cloud_index.json"),
+                                                     "--contimeout", "20s"], timeout=300)
+            if rc == 0:
+                self.idx["_idx_up"] = self.idx["_n"]
+                self._save_idx()
         self._count()
         self.st.update(state="ok", last_ok=int(time.time()),
                        msg=f"✔ Όλα στο cloud ({CLOUD_KINDS.get(self.cfg().get('kind'), 'cloud')})" if not self.st["pending"]
@@ -4876,33 +5058,217 @@ class CloudSync:
                 break
             d = os.path.dirname(d)
 
-    def _backups(self, b):
-        """💾 Νυχτερινά backups της βάσης → cloud/_backups (μένουν τοπικά τα 2 τελευταία, στο cloud 45 ημέρες)."""
-        bdir = os.path.join(self.dir, "backups")
-        if not os.path.isdir(bdir):
+    OPT_PX, OPT_Q, OPT_MIN = 1920, 80, 450 * 1024
+
+    def _optimize(self, rel, full):
+        """🗜 Φωτογραφίες εργασιών / ημέρας: πριν ανέβουν, σμίκρυνση σε 1920 px και JPEG 80% (συνήθως −40…70%).
+        Δεν αγγίζει έγγραφα H&S, κατόψεις, αναφορές (πρέπει να διαβάζονται όπως είναι)."""
+        parts = rel.split("/")
+        if parts[0] != "photos" or len(parts) != 3 or not full.lower().endswith((".jpg", ".jpeg")):
             return
+        try:
+            if os.path.getsize(full) < self.OPT_MIN:
+                return
+            from PIL import Image as PILImage, ImageOps
+        except Exception:
+            return                                   # χωρίς Pillow: ανεβαίνει όπως είναι
+        tmp = full + ".opt.tmp"
+        try:
+            with PILImage.open(full) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((self.OPT_PX, self.OPT_PX), PILImage.LANCZOS)
+                im.save(tmp, "JPEG", quality=self.OPT_Q, optimize=True, progressive=True)
+            if os.path.getsize(tmp) < os.path.getsize(full):
+                os.replace(tmp, full)
+        except Exception:
+            pass
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+    def _backups(self, b):
+        """💾 Backups → cloud: όλο το σύστημα → Σύστημα/Backups (επαναφορά σε νέο PC / RPi) ·
+        κάθε έργο → Έργα/<Έργο>/Backup/<έργο>_<ημ/νία>.sqlite (μία φορά τη μέρα, αν άλλαξε). Στο cloud: 45 ημέρες."""
+        bdir = os.path.join(self.dir, "backups")
         done = self.idx.setdefault("_bk", {})
-        fs = sorted(f for f in os.listdir(bdir) if f.endswith(".zip") and not f.endswith(".part"))
+        fs = sorted(f for f in os.listdir(bdir) if f.endswith(".zip") and not f.endswith(".part")
+                    and not f.startswith(("pre-restore", "πριν-", "cloud-"))) if os.path.isdir(bdir) else []
         for f in fs:
             if f in done:
                 continue
-            rc, out, err = rclone_run(b, self.conf, ["copyto", os.path.join(bdir, f), self.dst("_backups/" + f),
+            rc, out, err = rclone_run(b, self.conf, ["copyto", os.path.join(bdir, f), self.dst("Σύστημα/Backups/" + f),
                                                      "--retries", "2", "--contimeout", "20s"], timeout=3600)
             if rc != 0:
                 raise RuntimeError(err or out or f"rclone {rc}")
             done[f] = int(time.time())
             self._save_idx()
-        for f in fs[:-2]:
-            if f in done:
+        for pre in ("siteleader-", "sldata-"):          # τοπικά μένουν τα 2 τελευταία κάθε είδους (τα άλλα είναι στο cloud)
+            mine = [f for f in fs if f.startswith(pre)]
+            for f in mine[:-2]:
+                if f in done:
+                    try:
+                        os.remove(os.path.join(bdir, f))
+                    except OSError:
+                        pass
+        day = today_iso()
+        pbk = self.idx.setdefault("_pbk", {})
+        for p in list(self.srv.store.data.get("projects", [])):
+            src = self.srv.store.db_path(p["id"])
+            if not os.path.isfile(src):
+                continue
+            mt = int(os.path.getmtime(src))
+            last = pbk.get(p["id"]) or {}
+            if last.get("d") == day or last.get("m") == mt:
+                continue
+            pf = hs_fname(p.get("name", "Έργο"))[:50].strip()
+            tmp = os.path.join(self.dir, f".pbk-{p['id']}.sqlite")
+            try:
+                import sqlite3
+                a_, b_ = sqlite3.connect(src), sqlite3.connect(tmp)
+                with b_:
+                    a_.backup(b_)                     # συνεπές αντίγραφο ακόμα κι αν γράφεται εκείνη τη στιγμή
+                a_.close(); b_.close()
+                rc, out, err = rclone_run(b, self.conf, ["copyto", tmp, self.dst(f"Έργα/{pf}/Backup/{pf}_{day}.sqlite"),
+                                                         "--retries", "2", "--contimeout", "20s"], timeout=1800)
+                if rc != 0:
+                    raise RuntimeError(err or out or f"rclone {rc}")
+                pbk[p["id"]] = {"d": day, "m": mt}
+                self._save_idx()
+            finally:
                 try:
-                    os.remove(os.path.join(bdir, f))
+                    os.remove(tmp)
                 except OSError:
                     pass
-        day = today_iso()
         if self.idx.get("_prune") != day:
-            rclone_run(b, self.conf, ["delete", self.dst("_backups"), "--min-age", "45d"], timeout=300)
+            rclone_run(b, self.conf, ["delete", self.dst("Σύστημα/Backups"), "--min-age", "45d"], timeout=300)
+            rclone_run(b, self.conf, ["delete", self.dst("Έργα"), "--min-age", "45d", "--include", "/*/Backup/**"], timeout=300)
             self.idx["_prune"] = day
             self._save_idx()
+
+    # ── ♻ επαναφορά από το cloud (νέο PC / νέο RPi)
+    def list_backups(self):
+        b = self.ensure_bin()
+        out = []
+        for folder in ("Σύστημα/Backups", "_backups"):
+            rc, o, _e = rclone_run(b, self.conf, ["lsjson", self.dst(folder), "--files-only", "--contimeout", "20s"], timeout=120)
+            if rc != 0:
+                continue
+            try:
+                for x in json.loads(o or "[]"):
+                    nm = x.get("Name", "")
+                    if nm.endswith(".zip") and nm.startswith(("siteleader-", "sldata-")):
+                        out.append({"name": nm, "dir": folder, "size": x.get("Size", 0), "full": nm.startswith("siteleader-"),
+                                    "stamp": nm.split("-", 1)[1][:15]})
+            except ValueError:
+                pass
+        return sorted(out, key=lambda x: x["stamp"])
+
+    def restore_plan(self, name=None, lst=None):
+        """Ποια backups χρειάζονται: το τελευταίο πλήρες (με φωτογραφίες) + το νεότερο ημερήσιο μετά από αυτό."""
+        lst = self.list_backups() if lst is None else lst
+        if name:
+            pick = next((x for x in lst if x["name"] == name), None)
+            if not pick:
+                return []
+            if pick["full"]:
+                return [pick]
+            full = [x for x in lst if x["full"] and x["stamp"] <= pick["stamp"]]
+            return ([full[-1]] if full else []) + [pick]
+        full = [x for x in lst if x["full"]]
+        if not full:
+            data = [x for x in lst if not x["full"]]
+            return data[-1:]
+        newer = [x for x in lst if not x["full"] and x["stamp"] > full[-1]["stamp"]]
+        return [full[-1]] + newer[-1:]
+
+    def restore(self, name=None):
+        """♻ Κατεβάζει και επαναφέρει ΟΛΟ το σύστημα (έργα, χρήστες, συσκευές, ρυθμίσεις server, ευρετήριο cloud).
+        Η τωρινή κατάσταση κρατιέται πρώτα σε zip (pre-restore). Η σύνδεση cloud αυτής της συσκευής μένει."""
+        plan = self.restore_plan(name)
+        if not plan:
+            return {"ok": False, "msg": "Δεν βρέθηκε backup στο cloud"}
+        b = self.ensure_bin()
+        bdir = os.path.join(self.dir, "backups")
+        os.makedirs(bdir, exist_ok=True)
+        keep_cloud = (load_server_cfg(self.dir).get("cloud") or {})
+        keep_idx = dict(self.idx)
+        srv = self.srv
+        sec_now = dict((srv.sec.db.get("devices") or {})) if getattr(srv, "sec", None) else {}
+        got = []
+        for x in plan:
+            loc = os.path.join(bdir, "cloud-" + x["name"])
+            rc, out, err = rclone_run(b, self.conf, ["copyto", self.dst(f"{x['dir']}/{x['name']}"), loc + ".part",
+                                                     "--retries", "2", "--contimeout", "20s"], timeout=3600)
+            if rc != 0:
+                return {"ok": False, "msg": "Αποτυχία κατεβάσματος: " + cloud_err_text(err or out)}
+            os.replace(loc + ".part", loc)
+            got.append(loc)
+
+        cloud_idx = {}
+        tmpi = os.path.join(bdir, "cloud-index.json")
+        if rclone_run(b, self.conf, ["copyto", self.dst("Σύστημα/cloud_index.json"), tmpi, "--contimeout", "20s"], timeout=300)[0] == 0:
+            try:
+                with open(tmpi, "r", encoding="utf-8") as f:
+                    cloud_idx = json.load(f)
+            except Exception:
+                cloud_idx = {}
+            try:
+                os.remove(tmpi)
+            except OSError:
+                pass
+
+        def fn_():
+            n = 0
+            for loc in got:
+                cnt, _safety = restore_backup(srv.store, loc)
+                n += cnt
+            # η σύνδεση cloud ΑΥΤΗΣ της συσκευής μένει όπως είναι
+            c = load_server_cfg(self.dir)
+            c["cloud"] = keep_cloud
+            save_server_cfg(self.dir, c)
+            try:
+                with open(self.idx_fn, "r", encoding="utf-8") as f:
+                    restored = json.load(f)
+            except Exception:
+                restored = {}
+            restored.update({k: v for k, v in cloud_idx.items() if not k.startswith("_")})   # ό,τι ανέβηκε μετά το backup
+            restored.update({k: v for k, v in keep_idx.items() if not k.startswith("_")})
+            restored["_bk"] = dict(restored.get("_bk") or {}, **(keep_idx.get("_bk") or {}))
+            self.idx = restored
+            self._save_idx()
+            if getattr(srv, "sec", None):                 # συσκευές του backup + όσες συνδέθηκαν τώρα
+                try:
+                    with open(srv.sec.fn, "r", encoding="utf-8") as f:
+                        db = json.load(f)
+                except Exception:
+                    db = {}
+                db.setdefault("devices", {}).update(sec_now)
+                srv.sec.db = db
+                srv.sec.tok = {d["th"]: k for k, d in db["devices"].items() if d.get("th") and not d.get("revoked")}
+                srv.sec._save()
+            srv.rev += 1
+            srv.store.snapshot = copy.deepcopy(srv.store.data)
+            if srv.on_change:
+                srv.on_change()
+            return n
+        n = srv.run(fn_, True)
+        for loc in got:
+            try:
+                os.remove(loc)
+            except OSError:
+                pass
+        projs = [p.get("name", "") for p in srv.store.data.get("projects", [])]
+        print(f"♻ Επαναφορά από cloud: {', '.join(x['name'] for x in plan)} → {len(projs)} έργα", flush=True)
+        self.kick()
+        return {"ok": True, "files": n, "used": [x["name"] for x in plan], "projects": projs,
+                "msg": f"♻ Επαναφέρθηκαν όλα από το backup {plan[-1]['name']} – {len(projs)} έργα"}
+
+    def store_is_empty(self):
+        ps = self.srv.store.data.get("projects", [])
+        return not any(p.get("log") or (p.get("tasks") and not p.get("_placeholder")) for p in ps)
 
     # ── κατέβασμα όταν κάποιος ανοίξει αρχείο που είναι πλέον μόνο στο cloud (μένει στην cache του server)
     def fetch(self, rel):
@@ -4992,9 +5358,18 @@ class CloudSync:
         os.replace(tmp, self.conf)
         self.set_cfg(on=True, kind=kind, root=root, account=account, since=today_iso())
         self.fails = 0
-        self.kick()
         print(f"☁ Cloud αρχείων: {CLOUD_KINDS[kind]} → {root}", flush=True)
-        return {"ok": True, "msg": f"✔ Συνδέθηκε με {CLOUD_KINDS[kind]} – τα αρχεία ανεβαίνουν στον φάκελο «{root}»"}
+        res = {"ok": True, "msg": f"✔ Συνδέθηκε με {CLOUD_KINDS[kind]} – τα αρχεία ανεβαίνουν στον φάκελο «{root}»"}
+        # ♻ νέα / άδεια συσκευή (νέο RPi ή νέο PC-server) + υπάρχει backup στο cloud → επαναφορά όλων αυτόματα
+        try:
+            if self.store_is_empty() and self.restore_plan():
+                r = self.restore()
+                if r.get("ok"):
+                    res.update(restored=r, msg=res["msg"] + "\n" + r["msg"])
+        except Exception as ex:
+            print("♻ αυτόματη επαναφορά:", ex, flush=True)
+        self.kick()
+        return res
 
     def off(self):
         self.set_cfg(on=False)
@@ -5506,12 +5881,24 @@ class SiteServer:
         if now.hour < 2 or getattr(self, "_bk_day", None) == day:
             return
         bdir = os.path.join(self.store.dir, "backups")
-        if os.path.isdir(bdir) and any(f.startswith(f"siteleader-{now:%Y%m%d}") for f in os.listdir(bdir)):
+        have = os.listdir(bdir) if os.path.isdir(bdir) else []
+        if any(f.startswith((f"siteleader-{now:%Y%m%d}", f"sldata-{now:%Y%m%d}")) for f in have):
             self._bk_day = day
             return
         self._bk_day = day
-        fn, n = make_backup(self.store, lock=self.lock)
-        print(f"💾 Αυτόματο backup: {os.path.basename(fn)} ({n} αρχεία)", flush=True)
+        # 💾 κάθε βράδυ: δεδομένα (μικρό) · κάθε 7 ημέρες (ή αν δεν υπάρχει): πλήρες με φωτογραφίες
+        fulls = sorted(f for f in have if f.startswith("siteleader-") and f.endswith(".zip"))
+        last_full = None
+        if fulls:
+            try:
+                last_full = dt.datetime.strptime(fulls[-1][11:19], "%Y%m%d")
+            except ValueError:
+                pass
+        if last_full is None or (now - last_full).days >= 7:
+            fn, n = make_backup(self.store, lock=self.lock, keep=4)
+        else:
+            fn, n = make_backup(self.store, lock=self.lock, keep=15, prefix="sldata", photos=False)
+        print(f"💾 Αυτόματο backup: {os.path.basename(fn)} ({n} αρχεία, {os.path.getsize(fn) / 1048576:.1f} MB)", flush=True)
 
     def latest_backup(self, max_age=3600):
         bdir = os.path.join(self.store.dir, "backups")
@@ -5965,9 +6352,20 @@ class SiteServer:
                         fs = [str(x) for x in (j.get("files") or [])][:500]
                         on = srv.cloud.enabled()
                         return self._send(200, {"ok": True, "on": on, "done": [f for f in fs if srv.cloud.in_cloud(f)]})
-                    if path in ("/api/cloud/setup", "/api/cloud/off", "/api/cloud/now"):
+                    if path in ("/api/cloud/setup", "/api/cloud/off", "/api/cloud/now", "/api/cloud/backups", "/api/cloud/restore"):
                         if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
                             return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin ρυθμίζει το cloud"})
+                        if path == "/api/cloud/backups":
+                            try:
+                                lst = srv.cloud.list_backups()
+                                return self._send(200, {"ok": True, "backups": lst,
+                                                        "auto": [x["name"] for x in srv.cloud.restore_plan(lst=lst)]})
+                            except Exception as ex:
+                                return self._send(200, {"ok": False, "msg": cloud_err_text(str(ex))})
+                        if path == "/api/cloud/restore":
+                            j = self._json() or {}
+                            srv.sec.log(self.user, self._ip(), "restore", m=j.get("name") or "auto")
+                            return self._send(200, srv.cloud.restore(j.get("name") or None))
                         if path == "/api/cloud/now":
                             srv.cloud.kick()
                             return self._send(200, {"ok": True, "msg": "☁ Ξεκίνησε ανέβασμα"})
@@ -11733,42 +12131,40 @@ class LibraryItemDialog(QDialog):
                 "checklist": [l.strip() for l in self.ed_chk.toPlainText().splitlines() if l.strip()]}
 
 
-FOLDER_TREE = """① ΒΑΣΗ ΣΤΟ PC  (Παράμετροι → «Φάκελος δεδομένων», προεπιλογή %APPDATA%\\SiteLeader)
+FOLDER_TREE = """① ΣΤΟ PC  (%APPDATA%\\SiteLeader – ένας φάκελος ανά ρόλο του PC)
 📁 SiteLeader
-├── 📄 siteleader_data.json        ← βιβλιοθήκη εργασιών, σειρά έργων, χρήστες, ρυθμίσεις έργων
-├── 📄 config.json                 ← ρυθμίσεις αυτού του PC (server, θέμα, γλώσσα)
-├── 📄 ui_state.json               ← μέγεθος παραθύρων, στήλες, καρτέλες
-├── 📄 siteleader.lock             ← «ανοιχτό από…» (για να μη γράφουν 2 PC μαζί)
-├── 📁 projects                    ← ΤΟ ΕΡΓΟ: μία βάση SQLite ανά έργο
-│   ├── 🗄 <id έργου>.sqlite        ← θέσεις, εργασίες, ημερολόγιο, H&S, καιρός, διακοπές
-│   └── 📁 _deleted                 ← έργα που σβήστηκαν (κρατιούνται, δεν χάνονται)
-├── 📁 photos
-│   ├── 📁 <id έργου>               ← φωτογραφίες εργασιών / ημέρας, κατόψεις (plan), έγγραφα H&S (hs)
-│   └── 📁 _logos                   ← λογότυπα αναφορών
-├── 📁 backups                     ← αυτόματα zip (όλη η βάση, χωρίς cache)
-├── 📁 msp_cache                   ← αναγνωσμένα χρονοδιαγράμματα .mpp (για ταχύτητα)
-├── 📁 cache                       ← φωτογραφίες που κατέβηκαν από το ☁ (σβήνεται μόνο του, max 300 MB)
-└── 📁 theme                       ← εικονίδια θέματος
+├── 📄 config.json · ui_state.json   ← ρυθμίσεις & παράθυρα αυτού του PC (κοινά)
+├── 📁 msp_cache · theme             ← κοινά
+├── 📁 Server        ← όταν το PC είναι 🖥 Server + Client (ή 💻 χωρίς server): το ΚΥΡΙΟ αντίγραφο
+│   ├── 📄 siteleader_data.json      ← βιβλιοθήκη, σειρά έργων, χρήστες
+│   ├── 📁 projects                  ← μία βάση SQLite ανά έργο (+ _deleted)
+│   ├── 📁 photos/<έργο>             ← ό,τι δεν έχει ανέβει ακόμα στο ☁ (μετά σβήνεται)
+│   ├── 📁 backups                   ← κάθε βράδυ δεδομένα · κάθε εβδομάδα πλήρες (🗜 LZMA)
+│   └── 📄 server.json · security.json · audit/ · cloud_index.json   ← μόνο του server
+└── 📁 Client        ← όταν το PC είναι 🍓 Client του RPi: αντίγραφο για δουλειά χωρίς σύνδεση
+    ├── 📄 siteleader_data.json · 📁 projects
+    └── 📁 photos/<έργο>             ← ουρά: αναφορές, .mpp, φωτογραφίες → RPi → ☁
 
-② ΠΛΑΚΕΤΑ / SERVER  (/var/lib/siteleader – ίδια δομή με το ①, συν:)
-├── 📄 server.json                 ← ρυθμίσεις server, email, ☁ cloud
-├── 📄 security.json               ← συσκευές & tokens (μόνο hash) – δεν μπαίνει σε backup
-├── 📄 rclone.conf                 ← σύνδεση ☁ – δεν μπαίνει σε backup
-├── 📄 cloud_index.json            ← ποια αρχεία ανέβηκαν ήδη στο ☁
-├── 📁 audit                       ← 🕵 ιστορικό: ποιος έκανε τι (ένα αρχείο ανά μήνα)
-├── 📁 reports                     ← αναφορές σφαλμάτων από κινητά
-└── 📁 webapp                      ← η web εφαρμογή (http://<πλακέτα>:8766/app/)
+② RPi / SERVER 24/7  (/var/lib/siteleader – όπως ο «Server» του ①)
+   Κινητά ↔ RPi ↔ ☁ · PC (Client) ↔ RPi · χωρίς σύνδεση όλοι γράφουν κανονικά και στέλνουν μόλις συνδεθούν
 
-③ ☁ CLOUD  (OneDrive / Google Drive – ό,τι ανέβει σβήνεται από πλακέτα & κινητά)
+③ ☁ CLOUD  (OneDrive / Google Drive)
 📁 SiteLeader
-├── 📁 <Έργο>
-│   ├── 📁 Φωτογραφίες
-│   │   └── 📁 <Θέση>
-│   │       └── 📁 <Εργασία>
-│   │           └── 🖼 2026-12-15_<φωτογραφία>.jpg
-│   ├── 📁 H&S                      ← έγγραφα H&S όπως επισυνάπτονται
-│   └── 📁 Αρχεία                   ← λοιπά (κατόψεις κ.ά.)
-└── 📁 _backups                    ← backups της βάσης (κρατιούνται 45 ημέρες)
+├── 📁 Έργα
+│   ├── 📁 <Έργο AAAA>
+│   │   ├── 📁 Φωτογραφίες / <Θέση> / <Εργασία> / 2026-12-15_….jpg   (🗜 1920 px)
+│   │   ├── 📁 Ημερολόγιο                ← φωτογραφίες ημέρας
+│   │   ├── 📁 H&S / <Υπεργολάβος> / …
+│   │   ├── 📁 Κατόψεις
+│   │   ├── 📁 Αναφορές                  ← PDF Report, Weekly, Ημερολόγιο, Gantt, Excel (μόνα τους)
+│   │   ├── 📁 Χρονοδιαγράμματα          ← κάθε .mpp που εισάγεις
+│   │   └── 📁 Backup                    ← η βάση του έργου, μία ανά ημέρα (45 ημέρες)
+│   ├── 📁 <Έργο BBBB> …
+│   └── 📁 <Έργο CCCC> …
+└── 📁 Σύστημα
+    ├── 📁 Backups                       ← ΟΛΟ το σύστημα: ♻ επαναφορά σε νέο RPi / νέο PC (45 ημέρες)
+    ├── 📄 cloud_index.json              ← πού είναι κάθε αρχείο
+    └── 📁 Αναφορές κινητών · Λογότυπα
 
 ④ ΦΑΚΕΛΟΣ ΑΡΧΕΙΩΝ  (Παράμετροι → «Φάκελος αρχείων», π.χ. D:\\Εργοτάξιο – αναγνώσιμη δομή)
 📁 <Φάκελος αρχείων>
@@ -11800,7 +12196,7 @@ def show_folder_tree(parent):
     ag = (QApplication.primaryScreen() or d.screen()).availableGeometry()
     d.resize(min(900, int(ag.width() * 0.9)), min(720, int(ag.height() * 0.85)))
     v = QVBoxLayout(d)
-    v.addWidget(WrapLabel("Πού σώζονται όλα: <b>①</b> η βάση σε αυτό το PC · <b>②</b> η πλακέτα (server) · <b>③</b> το ☁ cloud · "
+    v.addWidget(WrapLabel("Πού σώζονται όλα: <b>①</b> αυτό το PC (Server ή Client) · <b>②</b> το RPi · <b>③</b> το ☁ cloud · "
                           "<b>④</b> ο «Φάκελος αρχείων» με αναγνώσιμη δομή (τα έγγραφα H&S αντιγράφονται εκεί μόνα τους, "
                           "με το όνομα του ατόμου / μηχανήματος). Τίποτα δεν σβήνεται χωρίς αντίγραφο."))
     tb = QPlainTextEdit(FOLDER_TREE); tb.setReadOnly(True)
@@ -19216,18 +19612,22 @@ class CloudDialog(QDialog):
         self.b_now = QPushButton("⬆ Ανέβασε τώρα"); self.b_now.clicked.connect(lambda: self._call("now"))
         self.b_off = QPushButton("⏸ Σταμάτημα"); self.b_off.clicked.connect(self._off)
         self.b_ref = QPushButton("🔄 Ανανέωση"); self.b_ref.clicked.connect(self.refresh)
+        self.b_rst = QPushButton("♻ Επαναφορά από backup…")
+        self.b_rst.setToolTip("Στήνει ΟΛΑ από το cloud (έργα, χρήστες, συσκευές, ρυθμίσεις) – π.χ. σε νέο RPi ή νέο PC-server")
+        self.b_rst.clicked.connect(self._restore)
         self.b_web = QPushButton("🌐 Άνοιγμα στο web")
         self.b_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
             "https://drive.google.com" if self.cb_kind.currentData() == "drive" else "https://onedrive.live.com")))
-        for b in (self.b_now, self.b_off, self.b_ref, self.b_web):
+        for b in (self.b_now, self.b_off, self.b_ref, self.b_rst, self.b_web):
             h.addWidget(b)
         w_ = QWidget(); w_.setLayout(h); v2.addWidget(w_)
         lay.addWidget(g2)
         lay.addWidget(WrapLabel(
             "<small>📱 Κινητά: κρατούν κάθε φωτογραφία μέχρι να φτάσει στο cloud και μετά τη σβήνουν. "
             "💻 PC: δεν κρατούν πια αντίγραφα – ό,τι χρειαστεί (π.χ. για PDF) κατεβαίνει όταν το ανοίξεις. "
-            "Δομή: <i>SiteLeader / Έργο / Φωτογραφίες / Θέση / Εργασία</i> · <i>H&S / Υπεργολάβος / Έγγραφο</i> · "
-            "<i>_backups</i> (45 ημέρες).</small>"))
+            "Δομή: <i>SiteLeader / Έργα / &lt;Έργο&gt; / Φωτογραφίες · Ημερολόγιο · H&S · Κατόψεις · Αναφορές · "
+            "Χρονοδιαγράμματα · Backup</i> · <i>SiteLeader / Σύστημα / Backups</i> (45 ημέρες).<br>"
+            "♻ Νέο RPi ή νέο PC-server: σύνδεσε τον ίδιο λογαριασμό – αν η συσκευή είναι άδεια, όλα επανέρχονται μόνα τους.</small>"))
         lay.addStretch(1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -19255,13 +19655,22 @@ class CloudDialog(QDialog):
                 return c.off()
             if action == "setup":
                 return c.setup(**payload)
+            if action == "backups":
+                lst = c.list_backups()
+                return {"ok": True, "backups": lst, "auto": [x["name"] for x in c.restore_plan(lst=lst)]}
+            if action == "restore":
+                return c.restore((payload or {}).get("name") or None)
         pin = self.cfg.get("server_pin", "") or _SESSION["pin"]
         try:
             if action == "status":
                 return json.loads(http_call(url + "/api/cloud", pin=pin, timeout=8).decode("utf-8"))
-            body = {} if payload is None else {"kind": payload["kind"], "conf": payload["conf_text"],
-                                                 "root": payload["root"], "account": payload.get("account", "")}
-            return json.loads(http_call(url + f"/api/cloud/{action}", "POST", body, pin, timeout=400 if action == "setup" else 30).decode("utf-8"))
+            if action in ("backups", "restore"):
+                body = dict(payload or {})
+            else:
+                body = {} if payload is None else {"kind": payload["kind"], "conf": payload["conf_text"],
+                                                     "root": payload["root"], "account": payload.get("account", "")}
+            tmo = {"setup": 3600, "restore": 3600, "backups": 150}.get(action, 30)
+            return json.loads(http_call(url + f"/api/cloud/{action}", "POST", body, pin, timeout=tmo).decode("utf-8"))
         except urllib.error.HTTPError as ex:
             try:
                 return json.loads(ex.read().decode("utf-8"))
@@ -19322,6 +19731,52 @@ class CloudDialog(QDialog):
             self.win.statusBar().showMessage(msg, 8000)
             if not err and (r or {}).get("ok") is False:
                 QMessageBox.warning(self, "☁ Cloud", msg)
+
+    def _restore(self):
+        """♻ Λίστα backups στο cloud → επιλογή → επαναφορά όλου του συστήματος."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        def cb(r, err):
+            QApplication.restoreOverrideCursor()
+            r = r or {}
+            if err or not r.get("ok"):
+                QMessageBox.warning(self, "♻ Επαναφορά", str(err) if err else r.get("msg", "Σφάλμα"))
+                return
+            lst = list(reversed(r.get("backups") or []))
+            if not lst:
+                QMessageBox.information(self, "♻ Επαναφορά", "Δεν υπάρχει ακόμα backup στο cloud.")
+                return
+            auto = r.get("auto") or []
+            items = [f"⭐ Αυτόματα – το πιο πρόσφατο ({' + '.join(auto)})"] + [
+                f"{'📦 Πλήρες' if x['full'] else '🗄 Δεδομένα'} · {x['stamp'][6:8]}/{x['stamp'][4:6]}/{x['stamp'][:4]} "
+                f"{x['stamp'][9:11]}:{x['stamp'][11:13]} · {x['size'] / 1048576:.1f} MB" for x in lst]
+            it, ok = QInputDialog.getItem(self, "♻ Επαναφορά από backup", "Ποιο backup;", items, 0, False)
+            if not ok:
+                return
+            name = None if items.index(it) == 0 else lst[items.index(it) - 1]["name"]
+            if not ask(self, "♻ Επαναφορά – είσαι σίγουρος;",
+                       "Ο server θα πάρει ΟΛΑ από το backup: έργα, ημερολόγια, H&S, χρήστες, συσκευές, ρυθμίσεις.\n\n"
+                       "Η τωρινή κατάσταση κρατιέται πρώτα σε αντίγραφο (pre-restore).\n"
+                       "Η σύνδεση cloud μένει όπως είναι.\n\nΣυνέχεια;"):
+                return
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            self.win.statusBar().showMessage("♻ Κατέβασμα και επαναφορά backup… (μπορεί να πάρει λίγα λεπτά)")
+
+            def cb2(r2, err2):
+                QApplication.restoreOverrideCursor()
+                r2 = r2 or {}
+                if err2 or not r2.get("ok"):
+                    QMessageBox.warning(self, "♻ Επαναφορά", str(err2) if err2 else r2.get("msg", "Σφάλμα"))
+                    return
+                QMessageBox.information(self, "♻ Επαναφορά", r2.get("msg", "✔") + "\n\n" + "\n".join(
+                    "• " + x for x in (r2.get("projects") or [])[:12]))
+                try:
+                    self.win.refresh() if getattr(self.win, "host", None) else self.win.sync_now()
+                except Exception:
+                    pass
+                self.refresh()
+            self._bg(lambda: self._do("restore", {"name": name}), cb2)
+        self._bg(lambda: self._do("backups", {}), cb)
 
     def _off(self):
         if ask(self, "☁ Σταμάτημα", "Να σταματήσει το ανέβασμα στο cloud;\n\nΌσα έχουν ανέβει μένουν στο cloud. "
@@ -19423,8 +19878,11 @@ class CloudDialog(QDialog):
                 mb.setIcon(QMessageBox.Icon.Information)
                 mb.setWindowTitle("☁ Επιτυχής σύνδεση")
                 mb.setTextFormat(Qt.TextFormat.RichText)
+                rs = (r or {}).get("restored") or {}
                 mb.setText(ok_ + "<br><br>Θα δεις στο cloud τον φάκελο <b>" + html.escape(root) +
-                           "</b> με το αρχείο <i>_SiteLeader_σύνδεση_OK.txt</i>.")
+                           "</b> με το αρχείο <i>_SiteLeader_σύνδεση_OK.txt</i>."
+                           + (f"<br><br>♻ <b>{html.escape(rs.get('msg', ''))}</b><br>" +
+                              "<br>".join("• " + html.escape(x) for x in (rs.get("projects") or [])[:12]) if rs else ""))
                 mb.exec()
             self.refresh()
         self._bg(work, cb)
@@ -20856,6 +21314,7 @@ class DailySheetDialog(QDialog):
                 for d in days:
                     f = os.path.join(folder, f"{tag}_{safe}_{d.isoformat()}_{ds_sheet_no(self.p, d):03d}.pdf")
                     build_daily_pdf(f, self.store, self.p, [d], lang, tr_)
+                    self.win._archive(f, "exports", self.p)
             except Exception as ex:
                 QApplication.restoreOverrideCursor()
                 QMessageBox.critical(self, "PDF", f"Σφάλμα δημιουργίας PDF:\n{ex}")
@@ -20870,7 +21329,7 @@ class DailySheetDialog(QDialog):
         if not f:
             return
         f = f if f.lower().endswith(".pdf") else f + ".pdf"
-        self.win._run_pdf(f, lambda: build_daily_pdf(f, self.store, self.p, days, lang, tr_))
+        self.win._run_pdf(f, lambda: build_daily_pdf(f, self.store, self.p, days, lang, tr_), self.p)
 
 
 class SiteDiaryImportDialog(QDialog):
@@ -24839,7 +25298,29 @@ class MainWindow(QMainWindow):
             self.open_file(base)
         return n
 
-    def _run_pdf(self, path, fn):
+    def _archive(self, path, kind="exports", p=None):
+        """☁ Αντίγραφο αναφοράς / χρονοδιαγράμματος στον φάκελο του έργου στο cloud (Έργα/<Έργο>/Αναφορές ή
+        Χρονοδιαγράμματα). Πάει μέσω του server· χωρίς σύνδεση περιμένει στην ουρά και φεύγει μόλις συνδεθεί."""
+        p = p or self.project
+        if not p or self.readonly or not path or not os.path.isfile(path) or self.cfg.get("cloud_archive") is False:
+            return
+        mode = self.cfg.get("sync_mode")
+        host = getattr(self, "host", None)
+        on = bool(host and host.cloud.enabled()) if mode == "host" else bool(self.cfg.get("srv_cloud_on")) if mode == "client" else False
+        if not on:
+            return
+        try:
+            d = os.path.join(self.store.dir, "photos", p["id"], kind)
+            os.makedirs(d, exist_ok=True)
+            shutil.copy2(path, os.path.join(d, safe_fname(os.path.basename(path))))
+            if host:
+                host.cloud.kick()
+            elif mode == "client":
+                self.sync_soon(4000)
+        except Exception:
+            pass
+
+    def _run_pdf(self, path, fn, p=None):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             fn()
@@ -24853,6 +25334,7 @@ class MainWindow(QMainWindow):
             return
         QApplication.restoreOverrideCursor()
         self.statusBar().showMessage(f"PDF: {path}", 8000)
+        self._archive(path, "exports", p)
         self.open_file(path)
 
     def export_pdf(self):
@@ -25196,6 +25678,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Excel", "Το αρχείο είναι ανοιχτό στο Excel. Κλείστε το και ξαναδοκιμάστε.")
             return
         self.statusBar().showMessage(f"Excel: {f}", 8000)
+        self._archive(f, "exports", p)
         self.open_file(f)
 
     def excel_template(self):
@@ -25288,6 +25771,7 @@ class MainWindow(QMainWindow):
         except Exception as ex:
             QMessageBox.critical(self, "Χρονοδιάγραμμα", f"Σφάλμα:\n{ex}")
             return
+        self._archive(path, "msp", p)               # ☁ κάθε .mpp που εισάγεται → Έργα/<Έργο>/Χρονοδιαγράμματα
         if p not in self.store.projects:
             self.store.projects.append(p)
         self._save()
@@ -25397,12 +25881,76 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Εισαγωγή", f"Σφάλμα:\n{ex}")
 
     # ── ρυθμίσεις
+    def _switch_role(self, new, nd):
+        """«Είσαι σίγουρος;» για αλλαγή ρόλου του PC + προετοιμασία του φακέλου του νέου ρόλου."""
+        mode = new.get("sync_mode", "off")
+        old = self.store.dir
+        lines = [f"Αυτό το PC γίνεται:  {ROLE_LABELS.get(mode, mode)}", ""]
+        if mode == "client":
+            lines += [f"• Server: {new.get('server_url') or '—'} (π.χ. το RPi – ανοιχτό 24/7)",
+                      "• Κινητά ↔ RPi ↔ cloud · αυτό το PC συγχρονίζεται με το RPi."]
+        else:
+            lines += ["• Το κύριο αντίγραφο του έργου μένει σε ΑΥΤΟ το PC.",
+                      "• Κινητά ↔ αυτό το PC ↔ cloud (όσο το PC είναι ανοιχτό)." if mode == "host" else
+                      "• Χωρίς κινητά / συγχρονισμό."]
+        lines += ["", f"📁 Φάκελος δεδομένων:\n{nd}",
+                  f"📁 Ο τωρινός φάκελος μένει όπως είναι (δεν σβήνεται τίποτα):\n{old}"]
+        has = os.path.exists(os.path.join(nd, DATA_NAME))
+        if has:
+            try:
+                when = dt.datetime.fromtimestamp(max(os.path.getmtime(os.path.join(r_, f)) for r_, _d, fs in os.walk(
+                    os.path.join(nd, PROJ_DIR)) for f in fs if f.endswith(".sqlite"))).strftime("%d/%m/%Y %H:%M")
+            except ValueError:
+                when = "—"
+            lines += ["", f"⚠ Ο φάκελος του νέου ρόλου έχει ήδη δεδομένα (τελευταία αλλαγή {when})."]
+        if mode == "host":
+            lines += ["", "💡 Αν το έργο ήταν σε RPi: για να μεταφερθούν ΚΑΙ οι συσκευές / ρυθμίσεις server, μετά την "
+                      "αλλαγή κάνε «☁ Cloud αρχείων → ♻ Επαναφορά από backup»."]
+        box = QMessageBox(self)
+        box.setWindowTitle("📁 Αλλαγή ρόλου – είσαι σίγουρος;")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("\n".join(lines))
+        b_copy = box.addButton("✔ Ναι – με τα τωρινά δεδομένα" if not has else "✔ Ναι – αντικατάσταση με τα τωρινά",
+                               QMessageBox.ButtonRole.AcceptRole)
+        b_keep = box.addButton("Ναι – κράτα ό,τι έχει ήδη ο φάκελος", QMessageBox.ButtonRole.YesRole) if has else None
+        box.addButton("Άκυρο", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        ch = box.clickedButton()
+        if ch not in (b_copy, b_keep) or ch is None:
+            return False
+        if ch is b_keep:
+            return True
+        try:
+            self._save()
+            copy_role_data(old, nd, replace=has)
+        except Exception as ex:
+            QMessageBox.critical(self, "Αλλαγή ρόλου", f"Αποτυχία αντιγραφής:\n{ex}")
+            return False
+        return True
+
     def settings(self):
         d = SettingsDialog(self, self.cfg)
         if not d.exec():
             return
         new = d.cfg
         old_dir = self.cfg["data_dir"]
+        # 📁 αλλαγή ρόλου (Server / Client) → άλλος φάκελος δεδομένων, με ερώτηση και αντιγραφή
+        if self.cfg.get("data_layout") == "role":
+            if not same_dir(new["data_dir"], old_dir):
+                new["data_layout"] = "custom"            # διάλεξες δικό σου φάκελο
+            elif new.get("sync_mode") != self.cfg.get("sync_mode"):
+                nd = role_dir(new.get("sync_mode"))
+                if not same_dir(nd, old_dir):
+                    if not self._switch_role(new, nd):
+                        return
+                    new["data_dir"] = nd
+                    save_config(new)
+                    if not self.readonly:
+                        remove_lock(old_dir, self.me)
+                    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--no-splash"])
+                    self._closing_restart = True
+                    QApplication.quit()
+                    return
         restart = (os.path.normcase(os.path.abspath(new["data_dir"])) != os.path.normcase(os.path.abspath(old_dir))
                    or bool(new.get("readonly")) != bool(self.cfg.get("readonly"))
                    or new.get("theme", "auto") != self.cfg.get("theme", "auto")
@@ -25963,6 +26511,16 @@ class MainWindow(QMainWindow):
             url, j = r[0]
             upd = {"sync_mode": "client", "server_url": url}
             c_ = load_config(); c_.update(upd); save_config(c_)
+            if self.cfg.get("data_layout") == "role" and not same_dir(role_dir("client"), self.store.dir):
+                QMessageBox.information(self, "🔎 Βρέθηκε server",
+                                        f"Βρέθηκε αυτόματα server στο δίκτυο:\n\n{kind_label(j)}\n{j.get('host')} · {url}\n\n"
+                                        "Αυτός ο υπολογιστής γίνεται Client (φάκελος «Client»).\nΗ εφαρμογή ξανανοίγει.")
+                if not self.readonly:
+                    remove_lock(self.store.dir, self.me)
+                subprocess.Popen([sys.executable, os.path.abspath(__file__), "--no-splash"])
+                self._closing_restart = True
+                QApplication.quit()
+                return
             self._sync_teardown()
             self.cfg.update(upd)
             self._sync_setup()
@@ -26113,9 +26671,10 @@ class MainWindow(QMainWindow):
         self.btn_sync.setText(txt)
         self.btn_sync.setStyleSheet(f"QPushButton{{border:none;color:{color};font-weight:bold;padding:0 8px;}}")
 
-    def sync_soon(self):
-        if self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url"):
-            self.sync_debounce.start(1500)
+    def sync_soon(self, ms=1500):
+        # (μπορεί να κληθεί και πριν στηθεί ο συγχρονισμός, π.χ. αποθήκευση στην εκκίνηση)
+        if self.cfg.get("sync_mode") == "client" and self.cfg.get("server_url") and hasattr(self, "sync_debounce"):
+            self.sync_debounce.start(ms)
 
     def _payload(self):
         d = dict(self.store.data)
@@ -26204,6 +26763,7 @@ class MainWindow(QMainWindow):
                         except OSError:
                             pass
                     meta["cloud"] = {"on": True, "freed": gone}
+                meta["cloud_on"] = cloud_on
                 for rel in ([] if cloud_on else sorted(remote - local)[:50]):
                     raw = http_call(url + "/files/" + urllib.parse.quote(rel), pin=pin, timeout=60)
                     full = os.path.join(self.store.dir, rel)
@@ -26239,6 +26799,8 @@ class MainWindow(QMainWindow):
             upd["server_alt"] = meta["alt"]
         if meta.get("host") and meta["host"] != self.cfg.get("server_host"):
             upd["server_host"] = meta["host"]
+        if "cloud_on" in meta and bool(meta["cloud_on"]) != bool(self.cfg.get("srv_cloud_on")):
+            upd["srv_cloud_on"] = bool(meta["cloud_on"])
         # βρέθηκε σε άλλη τοπική IP (π.χ. το router έδωσε νέα) → διορθώνεται μόνη της η διεύθυνση
         if meta.get("found") and meta.get("url") and not is_ts_url(meta["url"]) \
                 and norm_url(meta["url"]) != norm_url(self.cfg.get("server_url", "")):

@@ -94,6 +94,10 @@ online() { timeout 5 bash -c 'exec 3<>/dev/tcp/deb.debian.org/80' 2>/dev/null ||
 if ! command -v python3 >/dev/null; then
   echo "… installing python3"; online && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 || true
 fi
+# 🗜 Pillow: σμίκρυνση φωτογραφιών πριν ανέβουν στο cloud (προαιρετικό – χωρίς αυτό ανεβαίνουν όπως είναι)
+if ! python3 -c "import PIL" 2>/dev/null && [ ! -f "$DATA/.no-pil" ]; then
+  if online; then echo "… installing python3-pil"; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-pil >/dev/null 2>&1 || touch "$DATA/.no-pil"; fi
+fi
 
 # ── apply settings (once per change of the file) ──
 if [ -f "$DATA/settings.applied" ] && ! cmp -s "$DATA/settings.applied" "$DATA/settings.done" 2>/dev/null; then
