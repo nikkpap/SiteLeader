@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.49.0"
+APP_VERSION = "1.49.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -28290,6 +28290,7 @@ class Splash(QWidget):
                 "📅 Gantt & χρονοδιάγραμμα MS Project – εισαγωγή σε δευτερόλεπτα",
                 "👷 Υπεργολάβοι, προσωπικό & μηχανήματα – ⛽ καύσιμα αυτόματα",
                 "🦺 Φάκελοι H&S με λήξεις και ειδοποιήσεις",
+                "📦 Logistics – παραλαβές, εργαλεία & πύλη με barcode από το κινητό",
                 "📱 Κινητό, 🌐 web & PC – όλοι στα ίδια δεδομένα, και χωρίς σήμα",
                 "☁ Φωτογραφίες & αρχεία στο OneDrive / Google Drive – αυτόματα",
                 "🍓 Raspberry Pi server 24/7 – ο διαμεσολαβητής του εργοταξίου"]
@@ -28343,11 +28344,14 @@ class Splash(QWidget):
         txt(208, 114, "Πρόοδος εργασιών εργοταξίου", 13, "#9fc5e8")
         txt(208, 142, f"έκδοση {APP_VERSION}", 10, "#6c8db0")
         # 🎞 βιτρίνα: εναλλασσόμενα χαρακτηριστικά (σβήσιμο/εμφάνιση)
-        per = 1.6
+        per = 4.0                                      # 4″ ανά μήνυμα – προλαβαίνεις να το διαβάσεις
         el = time.time() - self._t0
-        k = int(el / per) % len(self.FEATURES)
+        if not hasattr(self, "_k0"):                   # κάθε εκκίνηση ξεκινά από άλλο μήνυμα → τα βλέπεις όλα σταδιακά
+            import random
+            self._k0 = random.randrange(len(self.FEATURES))
+        k = (self._k0 + int(el / per)) % len(self.FEATURES)
         ph = (el % per) / per
-        a = min(1.0, ph / 0.18, (1 - ph) / 0.18)
+        a = min(1.0, ph * per / 0.4, (1 - ph) * per / 0.4)     # ομαλό σβήσιμο/εμφάνιση 0.4″
         col = QColor("#ffd479"); col.setAlpha(int(255 * max(0.0, a)))
         f_ = QFont("Segoe UI", 11); f_.setBold(True); pn.setFont(f_); pn.setPen(col)
         pn.drawText(QRectF(208, 172, W - 208 - 30, 46), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter |
@@ -31086,6 +31090,7 @@ _I18N_ROWS = [
     ('📊 Excel', '', '📊 Excel', '📊 Excel', '📊 Excel', '📊 Excel', '📊 Excel', '📊 Excel'),
     ('📅 Σήμερα', '', '📅 Today', '📅 Azi', '📅 Heute', "📅 Aujourd'hui", '📅 Hoy', '📅 Oggi'),
     ('📱 Από το κινητό: <b>📦 Logistics → 📷 Σκανάρισμα</b> barcode / QR, φωτογραφία δελτίου, χρέωση εργαλείων. Στο PC: «📥 Παραλαβή» ή σκανάρισμα με USB barcode reader στο πεδίο αναζήτησης.', '', '📱 From the phone: <b>📦 Logistics → 📷 Scan</b> barcode / QR, delivery-note photo, tool checkout. On the PC: «📥 Receipt» or scan with a USB barcode reader into the search box.', '📱 De pe telefon: <b>📦 Logistics → 📷 Scanare</b> cod de bare / QR, foto aviz, predare unelte. Pe PC: «📥 Recepție» sau scanare cu cititor USB în câmpul de căutare.', '📱 Vom Handy: <b>📦 Logistics → 📷 Scannen</b> Barcode / QR, Lieferschein-Foto, Werkzeugausgabe. Am PC: «📥 Wareneingang» oder mit USB-Barcodeleser ins Suchfeld scannen.', "📱 Depuis le téléphone : <b>📦 Logistics → 📷 Scanner</b> code-barres / QR, photo du bon, attribution d'outils. Sur le PC : «📥 Réception» ou lecteur USB dans le champ de recherche.", '📱 Desde el móvil: <b>📦 Logistics → 📷 Escanear</b> código / QR, foto del albarán, asignación de herramientas. En el PC: «📥 Recepción» o lector USB en el campo de búsqueda.', '📱 Dal telefono: <b>📦 Logistics → 📷 Scansiona</b> codice / QR, foto DDT, assegnazione attrezzi. Sul PC: «📥 Ricevimento» o lettore USB nel campo di ricerca.'),
+    ('📦 Logistics – παραλαβές, εργαλεία & πύλη με barcode από το κινητό', '', '📦 Logistics – receipts, tools & gate with barcode from the phone', '📦 Logistică – recepții, unelte și poartă cu cod de bare de pe telefon', '📦 Logistik – Eingänge, Werkzeuge & Tor per Barcode vom Handy', '📦 Logistique – réceptions, outils et portail par code-barres depuis le téléphone', '📦 Logística – recepciones, herramientas y portón con código desde el móvil', '📦 Logistica – ricevimenti, attrezzi e cancello con codice a barre dal telefono'),
 ]
 
 
