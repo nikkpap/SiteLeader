@@ -481,6 +481,63 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         flush(); refresh()
     }
 
+    // ── 📌 Εκκρεμότητες από το κινητό ──
+    /** Σμίκρυνση φωτογραφιών → (αρχείο, διαδρομή στον server). Μπαίνουν στην ουρά ΜΕΤΑ την εγγραφή. */
+    private suspend fun prepPhotos(pid: String, photos: List<File>, prefix: String): List<Pair<File, String>> =
+        withContext(Dispatchers.IO) {
+            photos.mapNotNull { src ->
+                shrinkJpeg(src)?.let { it to "photos/$pid/${prefix}_${UUID.randomUUID().toString().replace("-", "").take(12)}.jpg" }
+            }
+        }
+
+    private fun queueFiles(files: List<Pair<File, String>>) =
+        files.forEach { (f, path) -> prefs.enqueue(op("lg_file").put("file", f.absolutePath).put("path", path)) }
+
+    /** Νέα εκκρεμότητα (με σημείο στην κάτοψη και φωτογραφίες «πριν»). */
+    fun punchAdd(pid: String, item: JSONObject, photos: List<File>, done: () -> Unit = {}) = viewModelScope.launch {
+        val id = UUID.randomUUID().toString().replace("-", "").take(12)
+        item.put("id", id)
+        val files = prepPhotos(pid, photos, "pn")
+        val paths = files.map { it.second }
+        if (paths.isNotEmpty()) item.put("photos", org.json.JSONArray(paths))
+        prefs.enqueue(op("punch_add").put("project", pid).put("item", item))     // πρώτα η εγγραφή, μετά τα αρχεία
+        queueFiles(files)
+        pending = prefs.queue().size
+        view = view?.let { v ->
+            val p = v.project
+            if (p == null || p.id != pid) v else {
+                val pv = gr.nikkpap.siteleader.data.PunchV(id, (p.punch.maxOfOrNull { it.no } ?: 0) + 1, item.optString("title"),
+                    item.optString("unit"), p.units.firstOrNull { it.id == item.optString("unit") }?.name ?: "", item.optString("sub"),
+                    item.optString("due"), item.optString("prio", "normal"), "open", item.optString("notes"),
+                    if (item.has("x")) item.optDouble("x").toFloat() else null, if (item.has("y")) item.optDouble("y").toFloat() else null,
+                    emptyList(), emptyList(), "", LocalDate.now().toString(), "", "", pending = true)
+                v.copy(project = p.copy(punch = listOf(pv) + p.punch))
+            }
+        }
+        message = UiMsg("📌 ${item.optString("title")}" + if (paths.isNotEmpty()) " · 📷 ${paths.size}" else "")
+        done()
+        flush(); refresh()
+    }
+
+    /** Αλλαγή κατάστασης (🟠 έγινε / 🟢 κλείσιμο / 🔴 ξανανοίγει) και φωτογραφίες. */
+    fun punchSet(pid: String, id: String, status: String?, photos: List<File>, note: String, done: () -> Unit = {}) = viewModelScope.launch {
+        val o = op("punch_set").put("project", pid).put("id", id).put("note", note)
+        if (status != null) o.put("status", status)
+        val files = prepPhotos(pid, photos, "pn")
+        if (files.isNotEmpty()) o.put("photos", org.json.JSONArray(files.map { it.second }))
+        prefs.enqueue(o)
+        queueFiles(files)
+        pending = prefs.queue().size
+        if (status != null) view = view?.let { v ->
+            val p = v.project
+            if (p == null || p.id != pid) v else v.copy(project = p.copy(punch = p.punch.map {
+                if (it.id == id) it.copy(status = status, pending = true) else it }))
+        }
+        message = UiMsg(when (status) { "done" -> "🟠 Έγινε – για έλεγχο"; "ok" -> "🟢 Έκλεισε"; "open" -> "🔴 Ξανανοίγει"; else -> "📷 Προστέθηκε" })
+        done()
+        flush(); refresh()
+    }
+
     // ── 📴 offline ──
     private var hsCacheAt = 0L
 

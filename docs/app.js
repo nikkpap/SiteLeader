@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.49.0";
+const APP_VER = "1.50.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -577,12 +577,12 @@ const bar = v => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v
 /* ───────────────────────── πλοήγηση */
 const NAV = [
   ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
-  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["project", "🏗", "Έργο"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
+  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["punch", "📌", "Εκκρεμότητες"], ["project", "🏗", "Έργο"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
 ];
-const navVisible = k => k !== "audit" || (isServer() && can("users"));
+const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (!NAV_MOD[k] || modOn(NAV_MOD[k]));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {
-  $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (n === 8 ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
+  $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (k === "project" ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
     + `<div class="sep"></div><div class="faint small" style="padding:6px 12px">SiteLeader web v${APP_VER}<br>Nikolaos K. Paridis (aka nikkpap)<br>ALU DEV TEAM</div>`;
   $("#bottom").innerHTML = BOTTOM.map(k => { const [, i, l] = NAV.find(x => x[0] === k); return `<a href="#${k}" class="${S.view === k ? "active" : ""}"><b>${i}</b>${l}</a>`; }).join("");
 }
@@ -600,6 +600,7 @@ function render() {
   const v = $("#view"); const p = P();
   if (ON_SERVER && !S.cfg.connected) { v.innerHTML = viewPin(); bindPin(); return; }
   if (S.view === "audit" && !navVisible("audit")) S.view = "settings";
+  if (NAV_MOD[S.view] && p && !modOn(NAV_MOD[S.view], p)) S.view = "today";      // 🧩 κλειστό module
   const needP = !["settings", "audit"].includes(S.view);
   if (needP && !p) { v.innerHTML = viewWelcome(); bindWelcome(); return; }
   const fn = VIEWS[S.view]; v.innerHTML = fn.html(p); if (fn.bind) fn.bind(p, v);
@@ -1277,6 +1278,79 @@ function lgMoveDlg(p, type, item, code) {
     };
   });
 }
+
+/* ───────────────────────── 🧩 Modules (ανά έργο ∩ ό,τι επιτρέπει ο Admin στον χρήστη) */
+const MOD_DEF = { plan: true, hs: true, logistics: true, punch: false };
+function modOn(k, p) {
+  p = p || P(); if (!p) return false;
+  const m = p.modules || {}; const on = k in m ? !!m[k] : !!MOD_DEF[k];
+  const mine = S.me && Array.isArray(S.me.mods) ? S.me.mods.includes(k) : true;
+  return on && mine;
+}
+const NAV_MOD = { hs: "hs", lg: "logistics", punch: "punch" };
+
+/* ───────────────────────── 📌 Εκκρεμότητες (punch list) */
+const PN_ST = { open: "🔴 Ανοιχτή", done: "🟠 Έγινε – για έλεγχο", ok: "🟢 Κλειστή" };
+VIEWS.punch = {
+  html(p) {
+    const ed = can("diary"), td = today(), f = S.pnf || "act", q = fold(S.pnq || "");
+    const units = Object.fromEntries((p.units || []).map(u => [u.id, u.name]));
+    const all = (p.punch || []).slice().sort((a, b) => (b.no || 0) - (a.no || 0));
+    const late = x => x.status !== "ok" && x.due && x.due < td;
+    const list = all.filter(x => (f === "act" ? x.status !== "ok" : f === "late" ? late(x) : f === "all" ? true : x.status === f) &&
+      (!q || fold([x.no, x.title, x.sub, x.notes, units[x.unit]].join(" ")).includes(q)));
+    const n = k => all.filter(x => k === "act" ? x.status !== "ok" : k === "late" ? late(x) : k === "all" ? true : x.status === k).length;
+    return `<div class="row between"><h1>📌 Εκκρεμότητες</h1>${ed ? `<button class="btn primary" id="pnNew">➕ Νέα</button>` : ""}</div>
+      <div class="row" style="margin:8px 0">${[["act", "🔴🟠 Ενεργές"], ["open", "🔴 Ανοιχτές"], ["done", "🟠 Για έλεγχο"], ["ok", "🟢 Κλειστές"], ["late", "⏰ Εκπρόθεσμες"], ["all", "Όλες"]]
+        .map(([k, l]) => `<button class="btn small ${f === k ? "primary" : ""}" data-pnf="${k}">${l} ${n(k)}</button>`).join("")}</div>
+      <input id="pnq" placeholder="🔍 Αναζήτηση…" value="${esc(S.pnq || "")}" style="margin-bottom:10px;max-width:420px">
+      <div class="card">${list.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>#</th><th>Εκκρεμότητα</th><th>Θέση</th><th>Υπεύθυνος</th><th>Προθεσμία</th><th>Κατάσταση</th>${ed ? "<th></th>" : ""}</tr>
+        ${list.map(x => `<tr><td><b>${x.no}</b></td><td>${x.prio === "high" ? "❗ " : ""}<b>${esc(x.title)}</b>${x.notes ? `<div class="small faint">${esc(x.notes)}</div>` : ""}
+          <div class="small faint">${(x.photos || []).length || (x.photos_done || []).length ? `📷 ${(x.photos || []).length}/${(x.photos_done || []).length}` : ""}</div></td>
+          <td class="small">${esc(units[x.unit] || "")}</td><td>${esc(x.sub || "")}</td>
+          <td class="small" style="${late(x) ? "color:var(--bad);font-weight:700" : ""}">${x.due ? (late(x) ? "⏰ " : "") + esc(x.due.slice(8, 10) + "/" + x.due.slice(5, 7)) : ""}</td>
+          <td class="small">${esc(PN_ST[x.status] || "")}</td>
+          ${ed ? `<td class="row">${x.status === "open" ? `<button class="btn small" data-pns="done" data-id="${x.id}">🟠 Έγινε</button>` : ""}
+            ${x.status === "done" ? `<button class="btn small" data-pns="ok" data-id="${x.id}">🟢 Κλείσιμο</button><button class="btn small" data-pns="open" data-id="${x.id}">↩</button>` : ""}
+            ${x.status === "ok" ? `<button class="btn small" data-pns="open" data-id="${x.id}">↩</button>` : ""}</td>` : ""}</tr>`).join("")}</table></div>`
+        : `<div class="empty">Καμία εκκρεμότητα εδώ.${ed ? " Πάτα «➕ Νέα»." : ""} Σημεία στην κάτοψη βάζεις από το κινητό ή το PC.</div>`}</div>`;
+  },
+  bind(p, v) {
+    $$("[data-pnf]", v).forEach(b => b.onclick = () => { S.pnf = b.dataset.pnf; render(); });
+    const qi = $("#pnq", v); qi.oninput = () => { S.pnq = qi.value; const pos = qi.selectionStart; render(); const n = $("#pnq"); n.focus(); n.setSelectionRange(pos, pos); };
+    $$("[data-pns]", v).forEach(b => b.onclick = async () => {
+      const x = (p.punch || []).find(e => e.id === b.dataset.id); if (!x) return;
+      const st = b.dataset.pns, who = (S.me || {}).name || "", d = today();
+      x.status = st; (x.hist = x.hist || []).push([d, who, st, ""]);
+      if (st === "done") { x.done_by = who; x.done_date = d; } if (st === "ok") { x.ok_by = who; x.ok_date = d; }
+      commit(`${PN_ST[st]} · #${x.no}`);
+    });
+    const nb = $("#pnNew", v); if (nb) nb.onclick = () => {
+      const subs = [...new Set([...(p.subs || []).map(s => s.name), ...(p.punch || []).map(x => x.sub)].filter(Boolean))];
+      modal(`<h2>📌 Νέα εκκρεμότητα</h2><div class="form">${fld("Τι πρέπει να γίνει *", inp("title", ""), true)}
+        ${fld("Υπεύθυνος / υπεργολάβος", inp("sub", "", "text", 'list="pnsubs"') + `<datalist id="pnsubs">${subs.map(n => `<option value="${esc(n)}">`).join("")}</datalist>`)}
+        ${fld("Προθεσμία", inp("due", "", "date"))}
+        ${fld("Θέση / ζώνη", `<select name="unit"><option value="">—</option>${(p.units || []).map(u => opt(u.id, u.name)).join("")}</select>`)}
+        ${fld("Προτεραιότητα", `<select name="prio">${opt("normal", "Κανονική", true)}${opt("high", "❗ Υψηλή")}</select>`)}
+        ${fld("Σημειώσεις", inp("notes", ""), true)}
+        ${fld("📷 Φωτογραφίες", `<input type="file" name="ph" accept="image/*" capture="environment" multiple>`, true)}</div>
+        <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">✔ Καταχώριση</button></div>`, b => {
+        $("#ok", b).onclick = async () => {
+          const g = n => $(`[name="${n}"]`, b), title = g("title").value.trim().replace(/\s+/g, " ");
+          if (!title) { toast("Γράψε τι πρέπει να γίνει"); return; }
+          const photos = [];
+          for (const f of g("ph").files || []) {
+            try { const blob = await shrink(f); const path = `photos/${p.id}/pn_${newId()}.jpg`; await pdbPut({ id: newId(), path, project: p.id, blob, t: Date.now() }); photos.push(path); } catch (e) {}
+          }
+          const who = (S.me || {}).name || "", no = Math.max(0, ...(p.punch || []).map(x => +x.no || 0)) + 1;
+          (p.punch = p.punch || []).push({ id: newId(), no, title, unit: g("unit").value, sub: g("sub").value.trim(), due: g("due").value,
+            prio: g("prio").value, status: "open", notes: g("notes").value.trim(), photos, photos_done: [], by: who, created: today(), hist: [[today(), who, "open", ""]] });
+          closeModal(); commit(`📌 #${no} ${title}`); if (photos.length) flushPhotos(true);
+        };
+      });
+    };
+  }
+};
 
 /* ───────────────────────── 🏗 Έργο */
 VIEWS.project = {

@@ -128,6 +128,9 @@ sealed class Scr {
     data object DiaryS : Scr()
     data class HsItemS(val id: String) : Scr()
     data object LgS : Scr()
+    data object PunchS : Scr()
+    data class PunchItemS(val id: String?, val x: Float? = null, val y: Float? = null) : Scr()
+    data object PunchPickS : Scr()
     data class LgMoveS(val type: String, val item: String?, val code: String?) : Scr()
 }
 
@@ -369,6 +372,7 @@ fun Main(vm: MainViewModel) {
         hs = { go(Scr.HsS) },
         plan = { go(Scr.PlanS) },
         lg = { go(Scr.LgS) },
+        punch = { go(Scr.PunchS) },
     )
 
     val p0 = vm.project
@@ -377,12 +381,14 @@ fun Main(vm: MainViewModel) {
         Triple(Scr.Home as Scr, "🏠", "Σήμερα") to true,
         Triple(Scr.TasksS as Scr, "🧱", "Εργασίες") to true,
         Triple(Scr.DiaryS as Scr, "📓", "Ημερολόγιο") to true,
-        Triple(Scr.PlanS as Scr, "🗺", "Κάτοψη") to (p0?.plan != null),
-        Triple(Scr.HsS as Scr, "🦺", "H&S") to (p0?.hs?.isNotEmpty() == true || vm.can("hs")),
-        Triple(Scr.LgS as Scr, "📦", "Logistics (In-Out)") to (p0 != null),
+        Triple(Scr.PlanS as Scr, "🗺", "Κάτοψη") to (p0?.plan != null && p0.mod("plan")),
+        Triple(Scr.HsS as Scr, "🦺", "H&S") to (p0 != null && p0.mod("hs") && (p0.hs.isNotEmpty() || vm.can("hs"))),
+        Triple(Scr.LgS as Scr, "📦", "Logistics (In-Out)") to (p0 != null && p0.mod("logistics")),
+        Triple(Scr.PunchS as Scr, "📌", "Εκκρεμότητες") to (p0 != null && p0.mod("punch")),
     ).filter { it.second }.map { it.first }
     val bottom = listOf(Scr.Home, Scr.TasksS, Scr.DiaryS) +
-        (if (p0?.hs?.isNotEmpty() == true || vm.can("hs")) listOf(Scr.HsS) else if (p0?.plan != null) listOf(Scr.PlanS) else emptyList()) +
+        (if (p0 != null && p0.mod("hs") && (p0.hs.isNotEmpty() || vm.can("hs"))) listOf(Scr.HsS)
+         else if (p0?.plan != null && p0.mod("plan")) listOf(Scr.PlanS) else emptyList()) +
         listOf(Scr.Settings)
     val rootOf = stack.first()
     val navCol = NavigationDrawerItemDefaults.colors(
@@ -478,6 +484,10 @@ fun Main(vm: MainViewModel) {
                 Scr.LgS -> if (p != null) LogisticsScreen(vm, p) { t, i, c ->
                     if (vm.can("diary")) go(Scr.LgMoveS(t, i, c)) else vm.denied("κινήσεις logistics")
                 } else Empty("Χωρίς έργο")
+                Scr.PunchS -> if (p != null) PunchScreen(vm, p, open = { go(Scr.PunchItemS(it)) },
+                    newOnPlan = { go(Scr.PunchPickS) }) else Empty("Χωρίς έργο")
+                Scr.PunchPickS -> if (p != null) PunchPickScreen(vm, p) { x, y -> back(); go(Scr.PunchItemS(null, x, y)) } else Empty("Χωρίς έργο")
+                is Scr.PunchItemS -> if (p != null) PunchItemScreen(vm, p, top.id, top.x, top.y) { back() } else Empty("Χωρίς έργο")
                 is Scr.LgMoveS -> if (p != null) LgMoveScreen(vm, p, top.type, top.item, top.code) { back() } else Empty("Χωρίς έργο")
             }
         }
@@ -494,7 +504,7 @@ data class Actions(
     val next: (UnitV) -> Unit, val start: (TaskV) -> Unit, val finish: (TaskV) -> Unit,
     val openUnit: (UnitV) -> Unit, val openTask: (TaskV) -> Unit, val log: (TaskV?) -> Unit,
     val pick: (Boolean) -> Unit, val stop: () -> Unit, val hs: () -> Unit = {}, val plan: () -> Unit = {},
-    val lg: () -> Unit = {},
+    val lg: () -> Unit = {}, val punch: () -> Unit = {},
 )
 
 @Composable
@@ -512,6 +522,9 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         Scr.HsS -> "🦺 H&S"
         Scr.PlanS -> "🗺 Κάτοψη προόδου"
         Scr.LgS -> "📦 Logistics"
+        Scr.PunchS -> "📌 Εκκρεμότητες"
+        Scr.PunchPickS -> "📍 Πάτα το σημείο"
+        is Scr.PunchItemS -> if (top.id == null) "📌 Νέα εκκρεμότητα" else "📌 Εκκρεμότητα"
         is Scr.LgMoveS -> MainViewModel.LG_LABELS[top.type] ?: "📦"
         is Scr.HsItemS -> "🦺 " + (vm.project?.hs?.firstOrNull { it.id == top.id }?.name ?: "")
         Scr.Home -> vm.project?.name ?: "SiteLeader"
@@ -594,17 +607,23 @@ fun HomeScreen(vm: MainViewModel, p: ProjectV?, a: Actions) {
         p.lock?.takeIf { !it.mine }?.let { lk ->
             item(span = full) { GuideCard("✍ Γράφει τώρα στο ημερολόγιο: ${lk.name}", Color(0xFFDCE9FB)) }
         }
-        if (p.hsAlerts.isNotEmpty() || p.hs.isNotEmpty()) item(span = full) {
+        if (p.mod("hs") && (p.hsAlerts.isNotEmpty() || p.hs.isNotEmpty())) item(span = full) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (p.hsAlerts.isNotEmpty()) Box(Modifier.clickable { a.hs() }) {
                     GuideCard("🦺 Λήξεις H&S: " + p.hsAlerts.take(4).joinToString(" · ") {
                         "${it.name} – ${it.req}: " + when { it.days < 0 -> "έληξε"; it.days == 0 -> "λήγει σήμερα"; else -> "σε ${it.days} ημ." }
                     } + (if (p.hsAlerts.size > 4) " …" else "") + "  ›", Color(0xFFFDEBD0))
                 }
-                if (p.hs.isNotEmpty()) BigButton("🦺 H&S – έγγραφα, λήξεις, φωτογραφίες", Orange, Modifier.fillMaxWidth()) { a.hs() }
+                if (p.hs.isNotEmpty() && p.mod("hs")) BigButton("🦺 H&S – έγγραφα, λήξεις, φωτογραφίες", Orange, Modifier.fillMaxWidth()) { a.hs() }
             }
         }
-        item(span = full) {
+        if (p.mod("punch")) item(span = full) {
+            val act = p.punch.count { it.status != "ok" }
+            val late = p.punch.count { it.late }
+            BigButton("📌 Εκκρεμότητες" + (if (act > 0) " · $act ανοιχτές" else "") + (if (late > 0) " · ⏰ $late" else ""),
+                if (late > 0) Red else Navy, Modifier.fillMaxWidth()) { a.punch() }
+        }
+        if (p.mod("logistics")) item(span = full) {
             val held = p.lg.items.sumOf { it.holders.size }
             BigButton("📦 Logistics – παραλαβές, εργαλεία, πύλη" + (if (held > 0) " · 🔧 $held" else "") +
                 (if (p.lg.gate.isNotEmpty()) " · 🚚 ${p.lg.gate.size}" else ""), Purple, Modifier.fillMaxWidth()) { a.lg() }

@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.49.1"
+APP_VERSION = "1.50.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1952,7 +1952,7 @@ def weather_short(w):
 # ════════════════════════════════════════════════════════════════════
 SERVER_PORT = 8766
 GITHUB_REPO = "nikkpap/SiteLeader"
-_NESTED = ("units", "tasks", "log", "stop_days", "weather", "lg_items", "lg_moves")
+_NESTED = ("units", "tasks", "log", "stop_days", "weather", "lg_items", "lg_moves", "punch")
 
 
 _CLOCK = {"off": 0}     # 🕒 διαφορά ρολογιού από τον server (ms) – μόνο όταν αυτό το PC είναι client
@@ -1995,6 +1995,8 @@ def _iter_entities(data):
             yield f"lgi:{x['id']}", x, x
         for x in p.get("lg_moves", []):
             yield f"lgm:{x['id']}", x, x
+        for x in p.get("punch", []):
+            yield f"pun:{x['id']}", x, x
 
 
 def _photo_keys(data):
@@ -2102,6 +2104,8 @@ def merge(a, b):
                 p["lg_items"] = mlist(x.get("lg_items", []), y.get("lg_items", []), lambda e: f"lgi:{e['id']}")
             if x.get("lg_moves") or y.get("lg_moves"):
                 p["lg_moves"] = mlist(x.get("lg_moves", []), y.get("lg_moves", []), lambda e: f"lgm:{e['id']}")
+            if x.get("punch") or y.get("punch"):             # 📌 εκκρεμότητες
+                p["punch"] = mlist(x.get("punch", []), y.get("punch", []), lambda e: f"pun:{e['id']}")
             wy, wx_ = y.get("weather", {}), x.get("weather", {})
             p["weather"] = {d: wx_merge_day(wx_.get(d), wy.get(d)) for d in set(wy) | set(wx_)}
         else:
@@ -2273,7 +2277,7 @@ OWNER = {"name": "", "role": "admin", "owner": True}      # το PC χωρίς �
 OP_CAPS = {"log_add": "diary", "log_edit": "diary", "log_del": "diary", "start": "diary", "finish": "diary",
            "set": "diary", "reopen": "diary", "unstart": "diary", "progress": "diary", "check": "diary",
            "next": "diary", "stop_add": "diary", "stop_del": "diary", "hs_doc": "hs",
-           "lg_move": "diary", "lg_item": "diary", "lg_del": "diary"}
+           "lg_move": "diary", "lg_item": "diary", "lg_del": "diary", "punch_add": "diary", "punch_set": "diary"}
 
 
 def shared_role(data):
@@ -2360,11 +2364,30 @@ def me_info(user):
         return {"name": "", "role": "viewer", "label": role_label("viewer"), "caps": []}
     return {"name": user.get("name", ""), "role": user.get("role", "viewer"), "label": role_label(user.get("role")),
             "caps": sorted(role_caps(user.get("role"))), "owner": bool(user.get("owner")),
-            "legacy": bool(user.get("legacy")), "shared": bool(user.get("shared"))}
+            "legacy": bool(user.get("legacy")), "shared": bool(user.get("shared")),
+            **({"mods": list(user["mods"])} if user.get("mods") is not None else {})}
 
 
 def _first_by(e):
     return (e.get("by") or "").split(",")[0].strip()
+
+
+OP_MODULE = {"lg_move": "logistics", "lg_item": "logistics", "lg_del": "logistics",
+             "punch_add": "punch", "punch_set": "punch"}
+MOD_KEYS = {"logistics": ("lg_items", "lg_moves"), "punch": ("punch",)}     # δεδομένα έργου ανά module
+
+
+def user_mod_ok(user, key):
+    """🧩 Έχει ο χρήστης πρόσβαση στο module; (ο Admin ορίζει ανά χρήστη· χωρίς λίστα = σε όλα)"""
+    if not user or user.get("owner") or user.get("role") == "admin":
+        return True
+    mods = user.get("mods")
+    return mods is None or key in mods
+
+
+def mods_for(p, user=None):
+    """Modules που βλέπει ο χρήστης στο έργο = ενεργά στο έργο ∩ επιτρεπτά για τον χρήστη."""
+    return {k: mod_on(p, k) and user_mod_ok(user, k) for k, *_r in MODULES}
 
 
 def op_allowed(data, op, user):
@@ -2373,6 +2396,9 @@ def op_allowed(data, op, user):
     cap = OP_CAPS.get(typ, "plan")
     if not user_can(user, cap):
         return False, f"⛔ Ο ρόλος σου ({role_label(user.get('role') if user else 'viewer')}) δεν επιτρέπει αυτή την ενέργεια"
+    mk = OP_MODULE.get(typ)
+    if mk and not user_mod_ok(user, mk):
+        return False, f"⛔ Δεν έχεις πρόσβαση στο module «{next((t for k, t, *_r in MODULES if k == mk), mk)}»"
     if typ in ("log_edit", "log_del") and not user_can(user, "diary_all"):
         eid = op.get("entry_id") or op.get("id")
         for p in data.get("projects", []):
@@ -2384,7 +2410,7 @@ def op_allowed(data, op, user):
     return True, ""
 
 
-_PROJ_PLAN_KEYS_KEEP = ("log", "hs", "weather", "stop_days", "daily", "_u", "lg_items", "lg_moves")
+_PROJ_PLAN_KEYS_KEEP = ("log", "hs", "weather", "stop_days", "daily", "_u", "lg_items", "lg_moves", "punch")
 
 
 def restrict_merge(old, new, user):
@@ -2412,6 +2438,14 @@ def restrict_merge(old, new, user):
         for i, u in oa.items():
             if not any(x["id"] == i for x in nu):
                 nu.append(copy.deepcopy(u)); undone.append("διαγραφή Admin")
+        om = {u["id"]: u.get("mods") for u in old.get("users", [])}
+        for u in nu:                             # 🧩 τα modules ανά χρήστη τα ορίζει μόνο ο Admin
+            if u.get("mods") != om.get(u["id"]):
+                if om.get(u["id"]) is None:
+                    u.pop("mods", None)
+                else:
+                    u["mods"] = copy.deepcopy(om[u["id"]])
+                undone.append("modules χρήστη")
         new["users"] = nu
     if "users" not in caps:                      # email & κοινές ρυθμίσεις: μόνο Admin / Site Manager
         for k in ("mail", "site_cfg"):
@@ -2466,10 +2500,20 @@ def restrict_merge(old, new, user):
             else:
                 p.pop("hs", None)
             undone.append("H&S")
-        if "diary" not in caps:                    # 📦 logistics: όποιος γράφει ημερολόγιο
-            for k in ("lg_items", "lg_moves"):
+        for mk, keys in MOD_KEYS.items():          # 🧩 module που δεν του επιτρέπει ο Admin → δεν αλλάζει
+            if user_mod_ok(user, mk):
+                continue
+            for k in keys:
                 if p.get(k) != o.get(k):
-                    undone.append("logistics")
+                    undone.append(mk)
+                    if k in o:
+                        p[k] = copy.deepcopy(o[k])
+                    else:
+                        p.pop(k, None)
+        if "diary" not in caps:                    # 📦 logistics / 📌 εκκρεμότητες: όποιος γράφει ημερολόγιο
+            for k in ("lg_items", "lg_moves", "punch"):
+                if p.get(k) != o.get(k):
+                    undone.append("punch" if k == "punch" else "logistics")
                     if k in o:
                         p[k] = copy.deepcopy(o[k])
                     else:
@@ -2511,6 +2555,122 @@ def strip_secrets(data, user):
     if isinstance(data.get("mail"), dict):
         d["mail"] = dict(data["mail"], password="")
     return d
+
+
+# ════════════════════════════════════════════════════════════════════
+#  🧩 MODULES – τι χρησιμοποιεί κάθε έργο (on/off ανά έργο, από «🧩 Modules έργου»)
+# ════════════════════════════════════════════════════════════════════
+MODULES = [  # (κλειδί, τίτλος, περιγραφή, ενεργό από προεπιλογή)
+    ("plan", "🗺 Κάτοψη προόδου", "Κάτοψη με ένα σημείο ανά θέση, χρωματισμένο με την πρόοδο (PC & κινητό).", True),
+    ("hs", "🦺 H&S", "Φάκελοι ασφάλειας ανά άτομο / μηχάνημα / υπεργολάβο, με λήξεις και ειδοποιήσεις.", True),
+    ("logistics", "📦 Logistics (In-Out)", "Παραλαβές, αναλώσεις, απόθεμα, εργαλεία σε άτομα, πύλη – με barcode από το κινητό.", True),
+    ("punch", "📌 Εκκρεμότητες (punch list)", "Παρατηρήσεις πάνω στην κάτοψη με φωτογραφία πριν / μετά, ανάθεση σε υπεργολάβο, PDF.", False),
+    ("qc", "✅ Έλεγχοι ποιότητας (ITP)", "Checklists ελέγχων με φωτογραφίες και υπογραφή στο κινητό → PDF πρωτόκολλο.", False),
+    ("pay", "💶 Επιμετρήσεις & πιστοποιήσεις", "Τιμές μονάδας × ποσότητες ημερολογίου → λογαριασμός ανά υπεργολάβο / εργασία.", False),
+    ("att", "🪪 Παρουσιολόγιο (QR κάρτες)", "Check-in / out προσωπικού με κάρτα QR, ώρες ανά άτομο και συνεργείο.", False),
+    ("forecast", "📈 Πρόβλεψη καθυστέρησης", "Πότε θα τελειώσει κάθε εργασία με τον πραγματικό ρυθμό – ειδοποίηση πριν αργήσει.", False),
+    ("rfi", "📨 RFI & εγκρίσεις υλικών", "Ερωτήματα και εγκρίσεις προς μελετητή / πελάτη με κατάσταση και υπενθυμίσεις.", False),
+    ("incidents", "⚠ Συμβάντα & toolbox talks", "Ατυχήματα / παρ' ολίγον και ενημερώσεις ασφάλειας με υπογραφές παρόντων.", False),
+    ("machines", "🚜 Μηχανήματα: ώρες & service", "Ωρόμετρο, υπενθυμίσεις συντήρησης, ακινησία και κόστος ανά μηχάνημα.", False),
+    ("voice", "🎙 Φωνητική υπαγόρευση", "Λες στο κινητό τι έγινε και γράφεται μόνο του στο ημερολόγιο.", False),
+]
+MOD_READY = {"plan", "hs", "logistics", "punch"}     # τα υπόλοιπα έρχονται με τις επόμενες εκδόσεις
+MOD_DEFAULT = {k: d for k, _t, _d, d in MODULES}
+
+
+def mod_on(p, key):
+    """Είναι ενεργό το module στο έργο; (προεπιλογή: MODULES)"""
+    if key not in MOD_READY:
+        return False
+    m = (p or {}).get("modules") or {}
+    return bool(m.get(key, MOD_DEFAULT.get(key, False)))
+
+
+def mod_map(p):
+    return {k: mod_on(p, k) for k, *_r in MODULES}
+
+
+# ════════════════════════════════════════════════════════════════════
+#  📌 ΕΚΚΡΕΜΟΤΗΤΕΣ (punch list) – παρατηρήσεις με σημείο στην κάτοψη, φωτογραφία πριν / μετά
+#  ροή: 🔴 ανοιχτή → 🟠 έγινε (ο υπεργολάβος / εργοδηγός, με φωτογραφία) → 🟢 κλειστή (έλεγχος site manager)
+# ════════════════════════════════════════════════════════════════════
+PUNCH_ST = {"open": "🔴 Ανοιχτή", "done": "🟠 Έγινε – για έλεγχο", "ok": "🟢 Κλειστή"}
+PUNCH_PRIO = {"high": "❗ Υψηλή", "normal": "Κανονική", "low": "Χαμηλή"}
+
+
+def punch_next_no(p):
+    return max([int(x.get("no") or 0) for x in p.get("punch", [])] + [0]) + 1
+
+
+def punch_add(p, it, who=""):
+    """Νέα εκκρεμότητα. → (ok, μήνυμα, εκκρεμότητα)"""
+    title = " ".join(str(it.get("title") or "").split())
+    if not title:
+        return False, "Γράψε τι πρέπει να γίνει", None
+    lst = p.setdefault("punch", [])
+    if it.get("id") and any(x["id"] == it["id"] for x in lst):
+        return True, "υπάρχει ήδη", next(x for x in lst if x["id"] == it["id"])
+    x = {"id": it.get("id") or new_id(), "no": punch_next_no(p), "title": title,
+         "unit": it.get("unit") or "", "sub": str(it.get("sub") or "").strip(), "due": it.get("due") or "",
+         "prio": it.get("prio") if it.get("prio") in PUNCH_PRIO else "normal", "status": "open",
+         "notes": str(it.get("notes") or "").strip(), "photos": list(it.get("photos") or []), "photos_done": [],
+         "by": who, "created": it.get("created") or today_iso(), "hist": [[today_iso(), who, "open", ""]]}
+    for k in ("x", "y"):
+        try:
+            if it.get(k) not in (None, ""):
+                x[k] = round(min(1.0, max(0.0, float(it[k]))), 5)
+        except (TypeError, ValueError):
+            pass
+    lst.append(x)
+    return True, f"📌 #{x['no']} {title}", x
+
+
+def punch_set(p, pid_, status=None, who="", photos=None, note="", **kw):
+    """Αλλαγή κατάστασης / στοιχείων. Φωτογραφίες σε «done» = φωτογραφίες «μετά»."""
+    x = next((e for e in p.get("punch", []) if e["id"] == pid_), None)
+    if x is None:
+        return False, "Η εκκρεμότητα δεν βρέθηκε", None
+    if status and status not in PUNCH_ST:
+        return False, "Άγνωστη κατάσταση", None
+    for k in ("title", "unit", "sub", "due", "prio", "notes", "x", "y"):
+        if k in kw and kw[k] is not None:
+            x[k] = kw[k]
+    if photos:
+        x.setdefault("photos_done" if (status or x.get("status")) in ("done", "ok") else "photos", []).extend(photos)
+    if status and status != x.get("status"):
+        x["status"] = status
+        x.setdefault("hist", []).append([today_iso(), who, status, note or ""])
+        if status == "done":
+            x["done_by"], x["done_date"] = who, today_iso()
+        if status == "ok":
+            x["ok_by"], x["ok_date"] = who, today_iso()
+    elif note:
+        x.setdefault("hist", []).append([today_iso(), who, x.get("status"), note])
+    return True, f"{PUNCH_ST.get(x['status'], '')} · #{x.get('no')} {x.get('title')}", x
+
+
+def punch_view(p):
+    """Για κινητό / web."""
+    units = {u["id"]: u["name"] for u in p.get("units", [])}
+    out = []
+    for x in sorted(p.get("punch", []), key=lambda e: (e.get("status") == "ok", -(e.get("no") or 0))):
+        out.append({"id": x["id"], "no": x.get("no"), "title": x.get("title", ""), "unit": x.get("unit", ""),
+                    "unit_name": units.get(x.get("unit"), ""), "sub": x.get("sub", ""), "due": x.get("due", ""),
+                    "prio": x.get("prio", "normal"), "status": x.get("status", "open"), "notes": x.get("notes", ""),
+                    "x": x.get("x"), "y": x.get("y"), "photos": x.get("photos", [])[:6],
+                    "photos_done": x.get("photos_done", [])[:6], "by": x.get("by", ""), "created": x.get("created", ""),
+                    "done_by": x.get("done_by", ""), "done_date": x.get("done_date", "")})
+    return out
+
+
+def punch_stats(p):
+    st = {"open": 0, "done": 0, "ok": 0, "late": 0}
+    td = today_iso()
+    for x in p.get("punch", []):
+        st[x.get("status", "open")] = st.get(x.get("status", "open"), 0) + 1
+        if x.get("status") != "ok" and x.get("due") and x["due"] < td:
+            st["late"] += 1
+    return st
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -2724,6 +2884,16 @@ def lg_summary(p):
 def apply_op(data, op, who=""):
     """Εφαρμόζει μία ενέργεια (από κινητό / server). → (ok, μήνυμα)"""
     typ = op.get("type")
+    if typ in ("punch_add", "punch_set"):                 # 📌 εκκρεμότητες
+        p = next((x for x in data.get("projects", []) if x["id"] == op.get("project")), None)
+        if p is None:
+            return False, "Το έργο δεν βρέθηκε"
+        if typ == "punch_add":
+            ok, msg, _x = punch_add(p, op.get("item") or {}, who)
+            return ok, msg
+        kw = {k: op.get(k) for k in ("title", "sub", "due", "prio", "notes") if k in op}
+        ok, msg, _x = punch_set(p, op.get("id"), op.get("status"), who, op.get("photos") or [], op.get("note", ""), **kw)
+        return ok, msg
     if typ in ("lg_move", "lg_item", "lg_del"):          # 📦 logistics
         p = next((x for x in data.get("projects", []) if x["id"] == op.get("project")), None)
         if p is None:
@@ -3165,7 +3335,7 @@ def hs_days_text(days):
 
 
 
-def build_view(data, pid=None):
+def build_view(data, pid=None, user=None):
     """Έτοιμη «εικόνα» για το κινητό: ό,τι χρειάζεται για να σχεδιάσει τις οθόνες, χωρίς υπολογισμούς."""
     projects = data.get("projects", [])
     real = [x for x in projects if not (x.get("_placeholder") and not x.get("tasks"))]
@@ -3235,6 +3405,8 @@ def build_view(data, pid=None):
     }
     out["project"].update(extra)
     out["project"]["lg"] = lg_summary(p)              # 📦 logistics
+    out["project"]["modules"] = mods_for(p, user)      # 🧩 ενεργά στο έργο ∩ επιτρεπτά για τον χρήστη
+    out["project"]["punch"] = punch_view(p)            # 📌 εκκρεμότητες
     return out
 
 
@@ -3268,7 +3440,7 @@ def _view_extra(p, recent):
         print("hs view:", ex)
     try:
         pl = p.get("plan") or {}
-        if pl.get("image") and pl.get("pins"):
+        if pl.get("image"):                           # και χωρίς σημεία (χρειάζεται στις εκκρεμότητες)
             summ = {x["unit"]["id"]: x for x in Calc(p).units_summary()}
             out["plan"] = {"image": pl["image"], "w": pl.get("w", 0), "h": pl.get("h", 0), "size": pl.get("size", 28),
                            "pins": [{"unit": q["unit"], "x": q["x"], "y": q["y"], "name": summ[q["unit"]]["unit"]["name"],
@@ -6580,7 +6752,7 @@ class SiteServer:
                     who = self.headers.get("X-Device") or self.client_address[0]
 
                     def mk():
-                        v = dict(build_view(srv.store.data, q.get("project")), rev=srv.rev, me=me_info(self.user))
+                        v = dict(build_view(srv.store.data, q.get("project"), self.user), rev=srv.rev, me=me_info(self.user))
                         if v.get("project"):
                             v["project"]["lock"] = srv.lock_info(v["project"]["id"], who)
                         return v
@@ -7119,7 +7291,7 @@ from PyQt6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator,
     QLabel, QPushButton, QToolButton, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QTabWidget, QDialog, QDialogButtonBox, QLineEdit, QSpinBox, QDoubleSpinBox,
-    QCheckBox, QDateEdit, QSlider, QPlainTextEdit, QProgressBar, QMessageBox, QFileDialog, QMenu,
+    QCheckBox, QSplitter, QDateEdit, QSlider, QPlainTextEdit, QProgressBar, QMessageBox, QFileDialog, QMenu,
     QInputDialog, QToolBar, QStatusBar, QTextBrowser, QFrame, QListWidget, QListWidgetItem,
     QListView, QScrollArea, QGroupBox,
 )
@@ -19438,7 +19610,7 @@ class LoginDialog(QDialog):
 
 class UsersDialog(QDialog):
     """👥 Χρήστες & ρόλοι: ποιος κάνει τι · PIN ανά άτομο · πρόσκληση με ένα κλικ."""
-    COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός"]
+    COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός", "🧩 Modules"]
     MASK = "•••••• (ορισμένο)"
 
     def __init__(self, win):
@@ -19536,6 +19708,13 @@ class UsersDialog(QDialog):
             ck = QCheckBox(); ck.setChecked(u.get("active", True)); ck.setEnabled(not locked)
             w_ = QWidget(); hl = QHBoxLayout(w_); hl.setContentsMargins(8, 0, 0, 0); hl.addWidget(ck)
             self.tbl.setCellWidget(r, 5, w_)
+            mods = u.get("mods")
+            bm = QPushButton("👑 Όλα" if u.get("role") == "admin" else
+                             ("Όλα" if mods is None else f"{len([k for k in mods if k in MOD_READY])}/{len(MOD_READY)}"))
+            bm.setToolTip("Ποια modules (Logistics, H&S, Εκκρεμότητες…) μπορεί να χρησιμοποιεί ο χρήστης – τα ορίζει ο Admin")
+            bm.setEnabled(self.is_admin and u.get("role") != "admin")
+            bm.clicked.connect(lambda _c=False, uid=u["id"]: self._mods(uid))
+            self.tbl.setCellWidget(r, 6, bm)
             if locked:
                 for c in (0, 2, 3, 4):
                     self.tbl.item(r, c).setFlags(self.tbl.item(r, c).flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -19558,6 +19737,41 @@ class UsersDialog(QDialog):
     def _row(self):
         r = self.tbl.currentRow()
         return r if 0 <= r < len(self.users) else None
+
+    def _mods(self, uid):
+        """🧩 Ο Admin ορίζει σε ποια modules έχει πρόσβαση ο χρήστης (σε όλα τα έργα)."""
+        self._collect()
+        u = next((x for x in self.users if x["id"] == uid), None)
+        if u is None:
+            return
+        d = QDialog(self); d.setWindowTitle(f"🧩 Modules – {u.get('name', '')}")
+        v = QVBoxLayout(d)
+        lb = QLabel("Τι μπορεί να χρησιμοποιεί ο/η <b>" + html.escape(u.get("name", "")) + "</b>; Ό,τι ξετσεκάρεις δεν "
+                    "φαίνεται στο PC / κινητό του και ο server δεν δέχεται αλλαγές του εκεί. (Ισχύει μαζί με τον ρόλο του "
+                    "και με τα modules κάθε έργου.)")
+        lb.setWordWrap(True); v.addWidget(lb)
+        mods = u.get("mods")
+        cks = {}
+        for k, t, desc, _d in MODULES:
+            if k not in MOD_READY:
+                continue
+            ck = QCheckBox(tr(t).replace("&", "&&")); ck.setToolTip(desc)
+            ck.setChecked(mods is None or k in mods)
+            cks[k] = ck; v.addWidget(ck)
+        h = QHBoxLayout()
+        b1 = QPushButton("✔ Όλα"); b1.clicked.connect(lambda: [c.setChecked(True) for c in cks.values()])
+        b2 = QPushButton("✖ Κανένα"); b2.clicked.connect(lambda: [c.setChecked(False) for c in cks.values()])
+        h.addWidget(b1); h.addWidget(b2); h.addStretch(); v.addLayout(h)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        sel = [k for k, c in cks.items() if c.isChecked()]
+        if len(sel) == len(cks):
+            u.pop("mods", None)               # όλα (και όσα έρθουν στο μέλλον)
+        else:
+            u["mods"] = sel
+        self._fill()
 
     def add(self):
         self._collect()
@@ -20613,6 +20827,13 @@ class _PlanView(QGraphicsView):
             if self.panel.click(pos, e):
                 return
         super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and isinstance(self.panel, PunchPanel) and not self.panel.placing:
+            e._dbl = True
+            if self.panel.click(self.mapToScene(e.position().toPoint()), e):
+                return
+        super().mouseDoubleClickEvent(e)
 
 
 def dxf_to_png(fn, out, max_px=4000):
@@ -22688,6 +22909,572 @@ class LogisticsPanel(QWidget):
         self.win.open_file(fn)
 
 
+# ════════════════════════════════════════════════════════════════════
+#  🧩 MODULES έργου – διάλογος  ·  📌 ΕΚΚΡΕΜΟΤΗΤΕΣ – καρτέλα PC, PDF, Excel
+# ════════════════════════════════════════════════════════════════════
+class ModulesDialog(QDialog):
+    """🧩 Ποια modules χρησιμοποιεί το έργο (ό,τι είναι off κρύβεται σε PC, κινητό και web)."""
+
+    def __init__(self, win, p):
+        super().__init__(win)
+        self.win, self.p = win, p
+        self.setWindowTitle(f"🧩 Modules έργου – {p.get('name', '')}")
+        v = QVBoxLayout(self)
+        lb = QLabel("Ενεργοποίησε μόνο ό,τι χρειάζεται <b>αυτό το έργο</b>. Ό,τι κλείσεις κρύβεται από PC, κινητά και web "
+                    "– τα δεδομένα του <b>δεν σβήνονται</b> και ξαναφαίνονται αν το ανοίξεις.")
+        lb.setWordWrap(True)
+        v.addWidget(lb)
+        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget(); g = QGridLayout(inner); g.setColumnStretch(1, 1); g.setVerticalSpacing(10)
+        self.cks = {}
+        for r, (k, t, d, _df) in enumerate(MODULES):
+            ready = k in MOD_READY
+            ck = QCheckBox(tr(t).replace("&", "&&"))
+            f_ = ck.font(); f_.setBold(True); ck.setFont(f_)
+            ck.setChecked(mod_on(p, k))
+            ck.setEnabled(ready)
+            self.cks[k] = ck
+            g.addWidget(ck, r, 0, Qt.AlignmentFlag.AlignTop)
+            dl = QLabel(d + ("" if ready else "  <i style='color:#888'>🔜 έρχεται σε επόμενη έκδοση</i>"))
+            dl.setWordWrap(True)
+            dl.setTextFormat(Qt.TextFormat.RichText)
+            g.addWidget(dl, r, 1)
+        sa.setWidget(inner)
+        v.addWidget(sa, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.resize(760, 620)
+
+    def values(self):
+        return {k: ck.isChecked() for k, ck in self.cks.items() if k in MOD_READY}
+
+
+def build_punch_pdf(path, p, items, photo_path, title="Εκκρεμότητες (punch list)"):
+    """📄 PDF εκκρεμοτήτων: κάτοψη με αριθμημένα σημεία + πίνακας με φωτογραφίες πριν / μετά."""
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
+    from reportlab.lib.styles import ParagraphStyle
+    from PIL import Image as PILImage
+    _register_fonts()
+    st_n = ParagraphStyle("n", fontName="DejaVu", fontSize=8.5, leading=10.5)
+    st_b = ParagraphStyle("b", parent=st_n, fontName="DejaVu-Bold")
+    st_h = ParagraphStyle("h", fontName="DejaVu-Bold", fontSize=16, leading=20, spaceAfter=4)
+    st_s = ParagraphStyle("s", parent=st_n, fontSize=9, textColor=colors.HexColor("#555555"))
+    W, H = landscape(A4)
+    doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
+                            topMargin=12 * mm, bottomMargin=12 * mm, title=f"{p.get('name', '')} – {title}")
+    units = {u["id"]: u["name"] for u in p.get("units", [])}
+    esc = lambda t: html.escape(str(t or ""))
+    cnt = {k: sum(1 for x in items if x.get("status") == k) for k in PUNCH_ST}
+    story = [Paragraph(esc(f"📌 {title}").replace("📌 ", ""), st_h),
+             Paragraph(esc(f"{p.get('name', '')}  ·  {dt.date.today():%d/%m/%Y}  ·  σύνολο {len(items)}  ·  "
+                           f"ανοιχτές {cnt['open']}  ·  για έλεγχο {cnt['done']}  ·  κλειστές {cnt['ok']}"), st_s),
+             Spacer(1, 4 * mm)]
+    pl = p.get("plan") or {}
+    pins = [x for x in items if x.get("x") is not None and x.get("y") is not None]
+    if pl.get("image") and pins:
+        ip = photo_path(pl["image"])
+        if ip and os.path.isfile(ip):
+            try:
+                im = PILImage.open(ip).convert("RGB")
+                im.thumbnail((2600, 2600))
+                from PIL import ImageDraw, ImageFont
+                d_ = ImageDraw.Draw(im)
+                r = max(14, int(min(im.size) / 55))
+                try:
+                    fnt = ImageFont.truetype(os.path.join(matplotlib.get_data_path(), "fonts", "ttf", "DejaVuSans-Bold.ttf"), int(r * 1.1))
+                except Exception:
+                    fnt = ImageFont.load_default()
+                colmap = {"open": (231, 76, 60), "done": (243, 156, 18), "ok": (39, 174, 96)}
+                for x in pins:
+                    cx, cy = x["x"] * im.width, x["y"] * im.height
+                    d_.ellipse((cx - r, cy - r, cx + r, cy + r), fill=colmap.get(x.get("status"), (231, 76, 60)),
+                               outline=(255, 255, 255), width=max(2, r // 6))
+                    t = str(x.get("no", ""))
+                    bb_ = d_.textbbox((0, 0), t, font=fnt)
+                    d_.text((cx - (bb_[2] - bb_[0]) / 2, cy - (bb_[3] - bb_[1]) / 2 - bb_[1]), t, fill="white", font=fnt)
+                tmp = path + ".plan.jpg"
+                im.save(tmp, "JPEG", quality=85)
+                mw, mh = W - 24 * mm, H - 66 * mm
+                k = min(mw / im.width, mh / im.height)
+                story += [RLImage(tmp, im.width * k, im.height * k),
+                          Paragraph("🔴 ανοιχτή · 🟠 έγινε – για έλεγχο · 🟢 κλειστή".replace("🔴", "●").replace("🟠", "●")
+                                    .replace("🟢", "●"), st_s), PageBreak()]
+            except Exception as ex:
+                print("punch plan:", ex)
+
+    def thumbs(rels):
+        out = []
+        for rel in rels[:2]:
+            fp = photo_path(rel)
+            if fp and os.path.isfile(fp):
+                try:
+                    im = PILImage.open(fp)
+                    k = min(34 * mm / im.width, 26 * mm / im.height)
+                    out.append(RLImage(fp, im.width * k, im.height * k))
+                except Exception:
+                    pass
+        if not out:
+            return ""
+        return Table([out], style=[("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 2)])
+    rows = [[Paragraph(h_, st_b) for h_ in ("#", "Εκκρεμότητα", "Θέση", "Υπεργολάβος", "Προθεσμία", "Κατάσταση",
+                                             "Πριν", "Μετά")]]
+    td = today_iso()
+    for x in sorted(items, key=lambda e: (e.get("sub", ""), e.get("no", 0))):
+        late = x.get("status") != "ok" and x.get("due") and x["due"] < td
+        stt = PUNCH_ST.get(x.get("status"), "")[2:].strip()
+        if x.get("status") == "done" and x.get("done_by"):
+            stt += f"\n{x['done_by']} {x.get('done_date', '')[8:10]}/{x.get('done_date', '')[5:7]}"
+        if x.get("status") == "ok" and x.get("ok_by"):
+            stt += f"\n{x['ok_by']} {x.get('ok_date', '')[8:10]}/{x.get('ok_date', '')[5:7]}"
+        due = f"{x['due'][8:10]}/{x['due'][5:7]}/{x['due'][:4]}" if x.get("due") else ""
+        rows.append([Paragraph(str(x.get("no", "")), st_b),
+                     Paragraph(esc(x.get("title")) + (f"<br/><font color='#666666'>{esc(x.get('notes'))}</font>"
+                                                      if x.get("notes") else ""), st_n),
+                     Paragraph(esc(units.get(x.get("unit"), "")), st_n), Paragraph(esc(x.get("sub")), st_n),
+                     Paragraph(("<font color='#c0392b'><b>" if late else "") + esc(due) + ("</b></font>" if late else ""), st_n),
+                     Paragraph(esc(stt).replace("\n", "<br/>"), st_n),
+                     thumbs(x.get("photos", [])), thumbs(x.get("photos_done", []))])
+    cw = [10 * mm, 62 * mm, 30 * mm, 32 * mm, 24 * mm, 28 * mm, 34 * mm, 34 * mm]
+    t = Table(rows, colWidths=[c * (W - 24 * mm) / sum(cw) for c in cw], repeatRows=1)
+    sty = [("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c8ced6")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe7f1"))]
+    for i, x in enumerate(sorted(items, key=lambda e: (e.get("sub", ""), e.get("no", 0))), 1):
+        c_ = {"open": "#fdecea", "done": "#fff4e0", "ok": "#e8f6ee"}.get(x.get("status"))
+        if c_:
+            sty.append(("BACKGROUND", (5, i), (5, i), colors.HexColor(c_)))
+    t.setStyle(TableStyle(sty))
+    story.append(t)
+
+    def foot(cv, _d):
+        cv.setFont("DejaVu", 7); cv.setFillColor(colors.HexColor("#888888"))
+        cv.drawRightString(W - 12 * mm, 7 * mm, f"{APP_NAME} · {cv.getPageNumber()}")
+    doc.build(story, onFirstPage=foot, onLaterPages=foot)
+    try:
+        os.remove(path + ".plan.jpg")
+    except OSError:
+        pass
+
+
+class PunchDialog(QDialog):
+    """📌 Εκκρεμότητα: τι, πού (θέση + σημείο στην κάτοψη), ποιος, πότε, φωτογραφίες πριν / μετά."""
+
+    def __init__(self, win, p, it=None, xy=None):
+        super().__init__(win)
+        self.win, self.p, self.it = win, p, it
+        self.photos = list((it or {}).get("photos") or [])
+        self.photos_done = list((it or {}).get("photos_done") or [])
+        self.xy = xy if xy else ((it["x"], it["y"]) if it and it.get("x") is not None else None)
+        self.setWindowTitle(f"📌 #{it.get('no')} {it.get('title', '')}" if it else "📌 Νέα εκκρεμότητα")
+        f = QFormLayout(self)
+        self.e_title = QLineEdit((it or {}).get("title", ""))
+        self.e_title.setPlaceholderText("π.χ. Λείπει γείωση στο container 3 / ρωγμή στη βάση Θ12")
+        f.addRow("Τι πρέπει να γίνει *", self.e_title)
+        self.c_unit = QComboBox(); self.c_unit.addItem("—", "")
+        for u in p.get("units", []):
+            self.c_unit.addItem(u["name"], u["id"])
+        self.c_unit.setCurrentIndex(max(0, self.c_unit.findData((it or {}).get("unit", ""))))
+        f.addRow("Θέση / ζώνη", self.c_unit)
+        self.c_sub = QComboBox(); self.c_sub.setEditable(True)
+        self.c_sub.addItems([""] + sorted({s.get("name") for s in p.get("subs", []) or [] if isinstance(s, dict) and s.get("name")} |
+                                          {x.get("sub") for x in p.get("punch", []) if x.get("sub")}, key=_sfold))
+        self.c_sub.setCurrentText((it or {}).get("sub", ""))
+        f.addRow("Υπεύθυνος / υπεργολάβος", self.c_sub)
+        hd = QHBoxLayout()
+        self.ck_due = QCheckBox("Προθεσμία")
+        self.e_due = QDateEdit(); self.e_due.setCalendarPopup(True); self.e_due.setDisplayFormat("dd/MM/yyyy")
+        d0 = dt.date.fromisoformat((it or {}).get("due") or (dt.date.today() + dt.timedelta(days=7)).isoformat())
+        self.e_due.setDate(QDate(d0.year, d0.month, d0.day))
+        self.ck_due.setChecked(bool((it or {}).get("due")))
+        self.e_due.setEnabled(self.ck_due.isChecked()); self.ck_due.toggled.connect(self.e_due.setEnabled)
+        self.c_prio = QComboBox()
+        for k, t in PUNCH_PRIO.items():
+            self.c_prio.addItem(t, k)
+        self.c_prio.setCurrentIndex(max(0, self.c_prio.findData((it or {}).get("prio", "normal"))))
+        hd.addWidget(self.ck_due); hd.addWidget(self.e_due); hd.addSpacing(16); hd.addWidget(QLabel("Προτεραιότητα"))
+        hd.addWidget(self.c_prio); hd.addStretch()
+        f.addRow("", hd)
+        self.e_notes = QPlainTextEdit((it or {}).get("notes", "")); self.e_notes.setFixedHeight(70)
+        f.addRow("Σημειώσεις", self.e_notes)
+        self.l_xy = QLabel(); f.addRow("📍 Κάτοψη", self.l_xy)
+        hp = QHBoxLayout()
+        self.l_ph = QLabel()
+        b1 = QPushButton("📷 Πριν…"); b1.clicked.connect(lambda: self._add("photos"))
+        b2 = QPushButton("📷 Μετά…"); b2.clicked.connect(lambda: self._add("photos_done"))
+        b3 = QPushButton("📂"); b3.setFixedWidth(38); b3.setToolTip("Άνοιγμα φωτογραφιών"); b3.clicked.connect(self._open)
+        hp.addWidget(self.l_ph, 1); hp.addWidget(b1); hp.addWidget(b2); hp.addWidget(b3)
+        f.addRow("Φωτογραφίες", hp)
+        if it and it.get("hist"):
+            hl = QLabel("<br>".join(html.escape(f"{h[0][8:10]}/{h[0][5:7]} · {h[1] or '—'} · {PUNCH_ST.get(h[2], h[2])}"
+                                                + (f" · {h[3]}" if len(h) > 3 and h[3] else "")) for h in it["hist"][-6:]))
+            hl.setStyleSheet("color:#777"); hl.setWordWrap(True)
+            f.addRow("Ιστορικό", hl)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+        self.setMinimumWidth(620)
+        self._lbl()
+
+    def _lbl(self):
+        self.l_xy.setText("✔ σημείο στην κάτοψη" if self.xy else "— (βάζεις σημείο από «📍 Σημείο» στην καρτέλα)")
+        self.l_ph.setText(f"πριν {len(self.photos)} · μετά {len(self.photos_done)}")
+
+    def _add(self, key):
+        files, _ = QFileDialog.getOpenFileNames(self, "Φωτογραφίες", "", IMG_FILTER)
+        for fp in files:
+            name = "pn_" + new_id() + ".jpg"
+            try:
+                prepare_photo(fp, os.path.join(self.win.store.photo_dir(self.p["id"]), name))
+                getattr(self, key).append(f"photos/{self.p['id']}/{name}")
+            except Exception as ex:
+                QMessageBox.warning(self, "📷", f"{fp}\n{ex}")
+        self._lbl()
+
+    def _open(self):
+        for rel in (self.photos + self.photos_done)[:8]:
+            fp = self.win.store.photo_path(rel)
+            if fp and os.path.exists(fp):
+                self.win.open_file(fp)
+
+    def values(self):
+        v = {"title": " ".join(self.e_title.text().split()), "unit": self.c_unit.currentData() or "",
+             "sub": self.c_sub.currentText().strip(), "due": self.e_due.date().toPyDate().isoformat() if self.ck_due.isChecked() else "",
+             "prio": self.c_prio.currentData(), "notes": self.e_notes.toPlainText().strip(),
+             "photos": self.photos, "photos_done": self.photos_done}
+        if self.xy:
+            v["x"], v["y"] = round(self.xy[0], 5), round(self.xy[1], 5)
+        return v
+
+    def _ok(self):
+        if not self.e_title.text().strip():
+            QMessageBox.warning(self, "📌", "Γράψε τι πρέπει να γίνει."); return
+        self.accept()
+
+
+class PunchPanel(QWidget):
+    """📌 Εκκρεμότητες: λίστα + κάτοψη με αριθμημένα σημεία (🔴 ανοιχτή · 🟠 για έλεγχο · 🟢 κλειστή)."""
+    COLORS = {"open": "#e74c3c", "done": "#f39c12", "ok": "#27ae60"}
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.placing = None          # "new" ή id εκκρεμότητας
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+
+        def btn(t_, f_, tip="", lay=h, edit=True):
+            b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); lay.addWidget(b)
+            if edit:
+                win.edit_widgets.append(b)
+            return b
+        btn("➕ Νέα", lambda: self.new_item(), "Νέα εκκρεμότητα")
+        btn("📍 Νέα στην κάτοψη", self.new_on_plan, "Κάνε κλικ στο σημείο της κάτοψης και γράψε τι πρέπει να γίνει")
+        btn("✏️", self.edit, "Επεξεργασία (ή διπλό κλικ)").setFixedWidth(38)
+        btn("🟠 Έγινε", lambda: self.set_status("done"), "Ο υπεργολάβος το διόρθωσε – περιμένει έλεγχο")
+        btn("🟢 Κλείσιμο", lambda: self.set_status("ok"), "Ελέγχθηκε – κλείνει")
+        btn("↩ Ξανανοίγει", lambda: self.set_status("open"), "Δεν έγινε σωστά – ανοίγει ξανά")
+        btn("📍 Σημείο", self.place_sel, "Βάλε / άλλαξε το σημείο της επιλεγμένης στην κάτοψη")
+        btn("🗑", self.delete, "Διαγραφή").setFixedWidth(38)
+        h.addSpacing(8)
+        self.c_st = QComboBox()
+        for k, t in (("act", "🔴🟠 Ενεργές"), ("all", "Όλες"), ("open", PUNCH_ST["open"]), ("done", PUNCH_ST["done"]),
+                     ("ok", PUNCH_ST["ok"]), ("late", "⏰ Εκπρόθεσμες")):
+            self.c_st.addItem(t, k)
+        self.c_st.currentIndexChanged.connect(lambda _i: self.refresh())
+        h.addWidget(self.c_st)
+        self.c_sub = QComboBox(); self.c_sub.setMinimumWidth(160)
+        self.c_sub.currentIndexChanged.connect(lambda _i: self.refresh(keep_subs=True))
+        h.addWidget(self.c_sub)
+        self.q = QLineEdit(); self.q.setPlaceholderText("🔍 Αναζήτηση…")
+        self.q.textChanged.connect(lambda _t: self.refresh(keep_subs=True))
+        h.addWidget(self.q, 1)
+        btn("📄 PDF", self.pdf, "PDF με κάτοψη + φωτογραφίες (τις εμφανιζόμενες – π.χ. ανά υπεργολάβο)", edit=False)
+        btn("📊 Excel", self.xlsx, edit=False)
+        v.addLayout(h)
+        self.lbl = QLabel(); self.lbl.setWordWrap(True); self.lbl.setTextFormat(Qt.TextFormat.RichText)
+        v.addWidget(self.lbl)
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        self.t = QTreeWidget()
+        self.t.setHeaderLabels(["#", "Εκκρεμότητα", "Θέση", "Υπεργολάβος", "Προθεσμία", "Κατάσταση", "📷", "Καταχώρισε"])
+        self.t.setRootIsDecorated(False); self.t.setAlternatingRowColors(True); self.t.setSortingEnabled(True)
+        self.t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.t.setUniformRowHeights(True)
+        self.t.itemDoubleClicked.connect(lambda *_: self.edit())
+        self.t.itemSelectionChanged.connect(self.draw)
+        sp.addWidget(self.t)
+        self.view = _PlanView(self)
+        sp.addWidget(self.view)
+        sp.setStretchFactor(0, 3); sp.setStretchFactor(1, 2)
+        sp.setChildrenCollapsible(False)
+        self.view.setMinimumWidth(260)
+        sp.setSizes([700, 520])
+        v.addWidget(sp, 1)
+
+    @property
+    def p(self):
+        return self.win.project
+
+    def _who(self):
+        return _lg_me(self.win)
+
+    def _save(self, msg=""):
+        self.win._save()
+        self.win.sync_soon()
+        self.refresh(keep_subs=True)
+        if msg:
+            self.win.statusBar().showMessage(msg, 6000)
+
+    def _sel(self):
+        ids = {w_.data(0, Qt.ItemDataRole.UserRole) for w_ in self.t.selectedItems()}
+        return [x for x in self.p.get("punch", []) if x["id"] in ids]
+
+    def _shown(self):
+        f, sub, q = self.c_st.currentData(), self.c_sub.currentData(), _sfold(self.q.text().strip())
+        td = today_iso()
+        units = {u["id"]: u["name"] for u in self.p.get("units", [])}
+        out = []
+        for x in self.p.get("punch", []):
+            s_ = x.get("status", "open")
+            if f == "act" and s_ == "ok" or f in PUNCH_ST and s_ != f:
+                continue
+            if f == "late" and not (s_ != "ok" and x.get("due") and x["due"] < td):
+                continue
+            if sub and x.get("sub", "") != sub:
+                continue
+            if q and q not in _sfold(" ".join([str(x.get("no")), x.get("title", ""), x.get("sub", ""), x.get("notes", ""),
+                                                units.get(x.get("unit"), "")])):
+                continue
+            out.append(x)
+        return out
+
+    def refresh(self, keep_subs=False):
+        p = self.p
+        if not p:
+            return
+        if not keep_subs:
+            cur = self.c_sub.currentData()
+            self.c_sub.blockSignals(True); self.c_sub.clear(); self.c_sub.addItem("👷 Όλοι οι υπεύθυνοι", "")
+            for s_ in sorted({x.get("sub") for x in p.get("punch", []) if x.get("sub")}, key=_sfold):
+                self.c_sub.addItem(s_, s_)
+            self.c_sub.setCurrentIndex(max(0, self.c_sub.findData(cur)))
+            self.c_sub.blockSignals(False)
+        units = {u["id"]: u["name"] for u in p.get("units", [])}
+        sel = {x["id"] for x in self._sel()}
+        td = today_iso()
+        self.t.blockSignals(True)
+        self.t.setSortingEnabled(False)
+        self.t.clear()
+        for x in self._shown():
+            late = x.get("status") != "ok" and x.get("due") and x["due"] < td
+            due = f"{x['due'][8:10]}/{x['due'][5:7]}/{x['due'][:4]}" if x.get("due") else ""
+            w_ = SortItem([str(x.get("no", "")), ("❗ " if x.get("prio") == "high" else "") + x.get("title", ""),
+                           units.get(x.get("unit"), ""), x.get("sub", ""), ("⏰ " if late else "") + due,
+                           PUNCH_ST.get(x.get("status"), ""),
+                           f"{len(x.get('photos', []))}/{len(x.get('photos_done', []))}" if x.get("photos") or x.get("photos_done") else "",
+                           x.get("by", "")])
+            w_.setData(0, Qt.ItemDataRole.UserRole, x["id"])
+            w_.setData(0, SORT_ROLE, f"{int(x.get('no') or 0):07d}")
+            w_.setData(4, SORT_ROLE, x.get("due") or "9999")
+            w_.setForeground(5, QBrush(QColor(self.COLORS.get(x.get("status"), "#000"))))
+            if late:
+                w_.setForeground(4, QBrush(QColor("#c0392b")))
+            self.t.addTopLevelItem(w_)
+            if x["id"] in sel:
+                w_.setSelected(True)
+        self.t.setSortingEnabled(True)
+        for c_ in range(self.t.columnCount() - 1):
+            self.t.resizeColumnToContents(c_)
+            self.t.setColumnWidth(c_, min(self.t.columnWidth(c_) + 12, 360))
+        self.t.blockSignals(False)
+        st = punch_stats(p)
+        self.lbl.setText(tr(f"🔴 Ανοιχτές: <b>{st['open']}</b>") + " &nbsp;·&nbsp; " + tr(f"🟠 Για έλεγχο: <b>{st['done']}</b>") +
+                         " &nbsp;·&nbsp; " + tr(f"🟢 Κλειστές: <b>{st['ok']}</b>") +
+                         ((" &nbsp;·&nbsp; " + tr(f"⏰ Εκπρόθεσμες: <b style='color:#c0392b'>{st['late']}</b>")) if st["late"] else "") +
+                         ((" &nbsp;·&nbsp; " + tr("📍 Κάνε κλικ στο σημείο της κάτοψης…")) if self.placing else ""))
+        self.draw()
+
+    def draw(self):
+        sc = self.view.scene()
+        sc.clear()
+        pl = self.p.get("plan") or {}
+        path = self.win.store.photo_path(pl["image"]) if pl.get("image") else None
+        if not path or not os.path.isfile(path):
+            tx = sc.addText(tr("🗺 Χωρίς κάτοψη – βάλ' την στην καρτέλα «🗺 Κάτοψη» για να έχεις σημεία."))
+            tx.setDefaultTextColor(QColor("#777"))
+            return
+        pm = getattr(self, "_pm", None)
+        if pm is None or getattr(self, "_pm_path", None) != path:
+            self._pm, self._pm_path = QPixmap(path), path
+            pm = self._pm
+            self._fitted = False
+        sc.addPixmap(pm)
+        sc.setSceneRect(QRectF(pm.rect()))
+        W, H = pm.width(), pm.height()
+        r = max(10.0, min(W, H) / 45)
+        sel = {x["id"] for x in self._sel()}
+        for x in self._shown():
+            if x.get("x") is None:
+                continue
+            cx, cy = x["x"] * W, x["y"] * H
+            big = x["id"] in sel
+            rr = r * (1.5 if big else 1)
+            el = sc.addEllipse(cx - rr, cy - rr, 2 * rr, 2 * rr, QPen(QColor("#1e3a5f" if big else "#ffffff"), max(2, rr / 6)),
+                               QBrush(QColor(self.COLORS.get(x.get("status"), "#e74c3c"))))
+            el.setData(0, x["id"]); el.setZValue(3 if big else 2)
+            el.setToolTip(f"#{x.get('no')} {x.get('title', '')}\n{x.get('sub', '')}")
+            tx = sc.addSimpleText(str(x.get("no", "")))
+            f_ = tx.font(); f_.setBold(True); f_.setPointSizeF(max(6.0, rr * 0.8)); tx.setFont(f_)
+            tx.setBrush(QBrush(QColor("#ffffff")))
+            br = tx.boundingRect(); tx.setPos(cx - br.width() / 2, cy - br.height() / 2); tx.setZValue(4)
+        if not getattr(self, "_fitted", False):
+            self._fitted = True
+            QTimer.singleShot(0, lambda: self.view.fitInView(sc.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio))
+
+    def click(self, pos, e):
+        sr = self.view.scene().sceneRect()
+        if self.placing and sr.width() > 0:
+            x, y = pos.x() / sr.width(), pos.y() / sr.height()
+            if 0 <= x <= 1 and 0 <= y <= 1:
+                target, self.placing = self.placing, None
+                self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag); self.view.unsetCursor()
+                if target == "new":
+                    self.new_item((x, y))
+                else:
+                    it = next((e_ for e_ in self.p.get("punch", []) if e_["id"] == target), None)
+                    if it is not None:
+                        it["x"], it["y"] = round(x, 5), round(y, 5)
+                        self._save(f"📍 #{it.get('no')}")
+            return True
+        pid_ = next((it.data(0) for it in self.view.items(self.view.mapFromScene(pos)) if it.data(0)), None)
+        if pid_:
+            for i in range(self.t.topLevelItemCount()):
+                w_ = self.t.topLevelItem(i)
+                w_.setSelected(w_.data(0, Qt.ItemDataRole.UserRole) == pid_)
+                if w_.isSelected():
+                    self.t.scrollToItem(w_)
+            if getattr(e, "_dbl", False) or e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.edit()
+            return True
+        return False
+
+    def _start_place(self, target):
+        if not (self.p.get("plan") or {}).get("image"):
+            QMessageBox.information(self, "📍", "Δεν υπάρχει κάτοψη. Βάλ' την από την καρτέλα «🗺 Κάτοψη».")
+            return
+        self.placing = target
+        self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.view.setCursor(Qt.CursorShape.CrossCursor)
+        self.refresh(keep_subs=True)
+
+    def new_on_plan(self):
+        if self.win.readonly:
+            return
+        self._start_place("new")
+
+    def place_sel(self):
+        s_ = self._sel()
+        if len(s_) == 1 and not self.win.readonly:
+            self._start_place(s_[0]["id"])
+
+    def new_item(self, xy=None):
+        if not self.p or self.win.readonly:
+            return
+        d = PunchDialog(self.win, self.p, xy=xy)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        v = d.values()
+        ok, msg, x = punch_add(self.p, v, self._who())
+        if ok and v.get("photos_done"):
+            x["photos_done"] = v["photos_done"]
+        self._save(msg)
+
+    def edit(self):
+        s_ = self._sel()
+        if len(s_) != 1 or self.win.readonly:
+            return
+        d = PunchDialog(self.win, self.p, s_[0])
+        if d.exec() == QDialog.DialogCode.Accepted:
+            s_[0].update(d.values())
+            self._save(f"✏️ #{s_[0].get('no')}")
+
+    def set_status(self, st):
+        s_ = self._sel()
+        if not s_ or self.win.readonly:
+            return
+        note = ""
+        if st == "open" and any(x.get("status") != "open" for x in s_):
+            note, ok = QInputDialog.getText(self, "↩", "Γιατί ξανανοίγει; (προαιρετικό)")
+            if not ok:
+                return
+        for x in s_:
+            punch_set(self.p, x["id"], st, self._who(), note=note)
+        self._save(f"{PUNCH_ST[st]} · {len(s_)}")
+
+    def delete(self):
+        s_ = self._sel()
+        if not s_ or self.win.readonly:
+            return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή {len(s_)} εκκρεμοτήτων;") != QMessageBox.StandardButton.Yes:
+            return
+        ids = {x["id"] for x in s_}
+        self.p["punch"] = [x for x in self.p.get("punch", []) if x["id"] not in ids]
+        self._save()
+
+    def pdf(self):
+        items = self._shown()
+        if not items:
+            QMessageBox.information(self, "📄", "Δεν υπάρχουν εκκρεμότητες στη λίστα."); return
+        sub = self.c_sub.currentData()
+        fn, _ = QFileDialog.getSaveFileName(self, "PDF εκκρεμοτήτων", self.win._docs(
+            f"{hs_fname(self.p['name'])}_Εκκρεμότητες{('_' + hs_fname(sub)) if sub else ''}_{dt.date.today():%Y%m%d}.pdf"), "PDF (*.pdf)")
+        if not fn:
+            return
+        fn = fn if fn.lower().endswith(".pdf") else fn + ".pdf"
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            build_punch_pdf(fn, self.p, items, self.win.store.photo_path,
+                            "Εκκρεμότητες" + (f" – {sub}" if sub else ""))
+        except Exception as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "📄", str(ex)); return
+        QApplication.restoreOverrideCursor()
+        self.win._archive(fn, "exports", self.p)
+        self.win.open_file(fn)
+
+    def xlsx(self):
+        items = self._shown()
+        fn, _ = QFileDialog.getSaveFileName(self, "Excel", self.win._docs(
+            f"{hs_fname(self.p['name'])}_Εκκρεμότητες_{dt.date.today():%Y%m%d}.xlsx"), "Excel (*.xlsx)")
+        if not fn:
+            return
+        fn = fn if fn.lower().endswith(".xlsx") else fn + ".xlsx"
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill
+        units = {u["id"]: u["name"] for u in self.p.get("units", [])}
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Εκκρεμότητες"
+        ws.append(["#", "Εκκρεμότητα", "Θέση", "Υπεργολάβος", "Προθεσμία", "Προτεραιότητα", "Κατάσταση", "Καταχώρισε",
+                   "Ημ/νία", "Έγινε από", "Έγινε", "Έκλεισε από", "Έκλεισε", "Σημειώσεις"])
+        for c_ in ws[1]:
+            c_.font, c_.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2F5597")
+        for x in sorted(items, key=lambda e: e.get("no", 0)):
+            ws.append([x.get("no"), x.get("title"), units.get(x.get("unit"), ""), x.get("sub", ""), x.get("due", ""),
+                       PUNCH_PRIO.get(x.get("prio"), ""), PUNCH_ST.get(x.get("status"), "")[2:].strip(), x.get("by", ""),
+                       x.get("created", ""), x.get("done_by", ""), x.get("done_date", ""), x.get("ok_by", ""),
+                       x.get("ok_date", ""), x.get("notes", "")])
+        for i, w_ in enumerate([6, 50, 22, 24, 12, 13, 18, 16, 11, 16, 11, 16, 11, 40]):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w_
+        ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
+        try:
+            wb.save(fn)
+        except Exception as ex:
+            QMessageBox.warning(self, "📊", str(ex)); return
+        self.win._archive(fn, "exports", self.p)
+        self.win.open_file(fn)
+
+
 class HsPanel(QWidget):
     """🦺 Καρτέλα H&S."""
     COLS = ["Απαίτηση", "Κατάσταση", "Ημ. λήξης", "Αρχεία", "Σημειώσεις"]
@@ -23517,6 +24304,7 @@ class MainWindow(QMainWindow):
         self._act(m, "🧙 Νέο έργο (οδηγός)", self.new_project, True)
         self._act(m, "📄 Νέο κενό έργο (χωρίς οδηγό)", self.new_project_blank, True)
         self._act(m, "📝 Στοιχεία έργου", self.edit_project, True)
+        self._act(m, "🧩 Modules έργου (τι χρησιμοποιεί το έργο)…", self.modules_dialog, True)
         self._act(m, "🏗 Δομή έργου (επίπεδα && εργασίες)…", self.structure_edit, True)
         self._act(m, "📑 Διπλότυπο έργου", self.duplicate_project, True)
         self._act(m, "🗑 Διαγραφή έργου", self.delete_project, True)
@@ -23551,6 +24339,7 @@ class MainWindow(QMainWindow):
         self._act(ms, "🕵 Ιστορικό ενεργειών && συσκευές (ποιος έκανε τι)…", self.audit_dialog, cap="users")
         self._act(ms, "💾 Backup (PC · NAS · ☁ Google Drive / OneDrive) · ♻ Επαναφορά…", self.backup_dialog, cap="users")
         ms.addSeparator()
+        self._act(ms, "🧩 Modules έργου…", self.modules_dialog)
         self._act(ms, "⚙ Παράμετροι…", self.settings)
         self._act(ms, "👤 Ο ρόλος μου…", self.my_role)
         self._act(ms, "🔑 Αλλαγή χρήστη…", self.switch_user)
@@ -23799,6 +24588,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tab_plan, "🗺 Κάτοψη")
         self.tab_lg = LogisticsPanel(self)
         self.tabs.addTab(self.tab_lg, "📦 Logistics")
+        self.tab_punch = PunchPanel(self)
+        self.tabs.addTab(self.tab_punch, "📌 Εκκρεμότητες")
 
         # ── Tab διαγράμματα
         sa = QScrollArea(); sa.setWidgetResizable(True)
@@ -23890,10 +24681,10 @@ class MainWindow(QMainWindow):
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
                          "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs,
-                         "plan": self.tab_plan, "logistics": self.tab_lg}
+                         "plan": self.tab_plan, "logistics": self.tab_lg, "punch": self.tab_punch}
         # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θέσεις)
         #                 · Διαγράμματα · Βιβλιοθήκη
-        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "logistics", "plan", "tasks", "bd", "units",
+        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "logistics", "punch", "plan", "tasks", "bd", "units",
                                   "charts", "library")):
             self.tabs.tabBar().moveTab(self.tabs.indexOf(self._tab_ids[k_]), pos)
         self.tabs.setCurrentWidget(self.tab_today)
@@ -24625,8 +25416,43 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Ανανεώθηκε αυτόματα {dt.datetime.now():%H:%M:%S}", 5000)
 
     # ── ανανέωση
+    def _apply_modules(self):
+        """🧩 Καρτέλες modules: φαίνονται μόνο αν το module είναι ενεργό στο έργο (και δεν τις έκρυψες από Προβολή)."""
+        if not hasattr(self, "_tab_ids"):
+            return
+        mm = mods_for(self.project, self.me_user())          # έργο ∩ ό,τι επιτρέπει ο Admin στον χρήστη
+        key = (self.project.get("id"), tuple(sorted(mm.items())))
+        if getattr(self, "_mods_key", None) == key:
+            return
+        self._mods_key = key
+        hid = set(load_config().get("tabs_hidden", ["bd", "units"]))
+        for k_, on in mm.items():
+            w_ = self._tab_ids.get(k_)
+            if w_ is not None:
+                vis = on and k_ not in hid
+                if not vis and self.tabs.currentWidget() is w_:
+                    self.tabs.setCurrentWidget(self.tab_today)
+                self.tabs.setTabVisible(self.tabs.indexOf(w_), vis)
+
+    def modules_dialog(self):
+        if not self.need("plan"):
+            return
+        d = ModulesDialog(self, self.project)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        mods = dict(self.project.get("modules") or {})
+        mods.update(d.values())
+        self.project["modules"] = mods
+        self._mods_key = None
+        self._save()
+        self.sync_soon()
+        self.refresh()
+        on = [t for k, t, *_r in MODULES if mod_on(self.project, k)]
+        self.statusBar().showMessage("🧩 " + ", ".join(on), 8000)
+
     def refresh(self, select_task=None):
         p = self.project
+        self._apply_modules()
         if select_task is None and getattr(self, "row_tasks", None) is not None:
             prev = self.selected_task(quiet=True)
             if prev is not None and any(x is prev for x in p["tasks"]):
@@ -24861,6 +25687,8 @@ class MainWindow(QMainWindow):
             self.tab_plan.refresh()
         elif w is getattr(self, "tab_lg", None):
             self.tab_lg.refresh()
+        elif w is getattr(self, "tab_punch", None):
+            self.tab_punch.refresh()
         elif w is self.tab_charts:
             tasks = self.filtered()
             for ch in self.charts.values():
@@ -26403,7 +27231,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         mt = m.addMenu("🗂 Καρτέλες")
         names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θέσεις",
-                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "logistics": "📦 Logistics", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
+                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "logistics": "📦 Logistics", "punch": "📌 Εκκρεμότητες", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
         for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
             chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))
@@ -26552,6 +27380,14 @@ class MainWindow(QMainWindow):
 
     def _tab_show(self, key, on, sync_menu=None):
         w_ = self._tab_ids[key]
+        if on and key in MOD_DEFAULT and not mods_for(self.project, self.me_user()).get(key):
+            if sync_menu is None:
+                QMessageBox.information(self, "🧩", tr("Το module είναι κλειστό σε αυτό το έργο.\nΆνοιξέ το από «📁 Αρχείο → 🧩 Modules έργου»."))
+            if sync_menu is not None:
+                for a in sync_menu.actions():
+                    if a.data() == key or a.text().replace("&&", "&") == key:
+                        a.setChecked(False)
+            return
         self.tabs.setTabVisible(self.tabs.indexOf(w_), on)
         cfg = load_config()
         hid = set(cfg.get("tabs_hidden", ["bd", "units"]))
@@ -31091,6 +31927,93 @@ _I18N_ROWS = [
     ('📅 Σήμερα', '', '📅 Today', '📅 Azi', '📅 Heute', "📅 Aujourd'hui", '📅 Hoy', '📅 Oggi'),
     ('📱 Από το κινητό: <b>📦 Logistics → 📷 Σκανάρισμα</b> barcode / QR, φωτογραφία δελτίου, χρέωση εργαλείων. Στο PC: «📥 Παραλαβή» ή σκανάρισμα με USB barcode reader στο πεδίο αναζήτησης.', '', '📱 From the phone: <b>📦 Logistics → 📷 Scan</b> barcode / QR, delivery-note photo, tool checkout. On the PC: «📥 Receipt» or scan with a USB barcode reader into the search box.', '📱 De pe telefon: <b>📦 Logistics → 📷 Scanare</b> cod de bare / QR, foto aviz, predare unelte. Pe PC: «📥 Recepție» sau scanare cu cititor USB în câmpul de căutare.', '📱 Vom Handy: <b>📦 Logistics → 📷 Scannen</b> Barcode / QR, Lieferschein-Foto, Werkzeugausgabe. Am PC: «📥 Wareneingang» oder mit USB-Barcodeleser ins Suchfeld scannen.', "📱 Depuis le téléphone : <b>📦 Logistics → 📷 Scanner</b> code-barres / QR, photo du bon, attribution d'outils. Sur le PC : «📥 Réception» ou lecteur USB dans le champ de recherche.", '📱 Desde el móvil: <b>📦 Logistics → 📷 Escanear</b> código / QR, foto del albarán, asignación de herramientas. En el PC: «📥 Recepción» o lector USB en el campo de búsqueda.', '📱 Dal telefono: <b>📦 Logistics → 📷 Scansiona</b> codice / QR, foto DDT, assegnazione attrezzi. Sul PC: «📥 Ricevimento» o lettore USB nel campo di ricerca.'),
     ('📦 Logistics – παραλαβές, εργαλεία & πύλη με barcode από το κινητό', '', '📦 Logistics – receipts, tools & gate with barcode from the phone', '📦 Logistică – recepții, unelte și poartă cu cod de bare de pe telefon', '📦 Logistik – Eingänge, Werkzeuge & Tor per Barcode vom Handy', '📦 Logistique – réceptions, outils et portail par code-barres depuis le téléphone', '📦 Logística – recepciones, herramientas y portón con código desde el móvil', '📦 Logistica – ricevimenti, attrezzi e cancello con codice a barre dal telefono'),
+    ('🔴 Ανοιχτή', '', '🔴 Open', '🔴 Deschisă', '🔴 Offen', '🔴 Ouverte', '🔴 Abierta', '🔴 Aperta'),
+    ('🟠 Έγινε – για έλεγχο', '', '🟠 Done – to check', '🟠 Făcut – de verificat', '🟠 Erledigt – zu prüfen', '🟠 Fait – à vérifier', '🟠 Hecho – a revisar', '🟠 Fatto – da verificare'),
+    ('🟢 Κλειστή', '', '🟢 Closed', '🟢 Închisă', '🟢 Geschlossen', '🟢 Fermée', '🟢 Cerrada', '🟢 Chiusa'),
+    ('❗ Υψηλή', '', '❗ High', '❗ Ridicată', '❗ Hoch', '❗ Haute', '❗ Alta', '❗ Alta'),
+    ('Κανονική', '', 'Normal', 'Normală', 'Normal', 'Normale', 'Normal', 'Normale'),
+    ('Χαμηλή', '', 'Low', 'Scăzută', 'Niedrig', 'Basse', 'Baja', 'Bassa'),
+    ('🗺 Κάτοψη προόδου', '', '🗺 Progress plan', '🗺 Plan de progres', '🗺 Fortschrittsplan', "🗺 Plan d'avancement", '🗺 Plano de avance', '🗺 Planimetria avanzamento'),
+    ('📌 Εκκρεμότητες (punch list)', '', '📌 Punch list', '📌 Remedieri (punch list)', '📌 Mängelliste', '📌 Réserves (punch list)', '📌 Pendientes (punch list)', '📌 Punch list'),
+    ('✅ Έλεγχοι ποιότητας (ITP)', '', '✅ Quality checks (ITP)', '✅ Controale de calitate (ITP)', '✅ Qualitätsprüfungen (ITP)', '✅ Contrôles qualité (ITP)', '✅ Controles de calidad (ITP)', '✅ Controlli qualità (ITP)'),
+    ('💶 Επιμετρήσεις & πιστοποιήσεις', '', '💶 Measurements & payment certificates', '💶 Măsurători & situații de plată', '💶 Aufmaß & Abschlagsrechnungen', '💶 Métrés & situations de travaux', '💶 Mediciones & certificaciones', '💶 Misure & SAL'),
+    ('🪪 Παρουσιολόγιο (QR κάρτες)', '', '🪪 Attendance (QR cards)', '🪪 Pontaj (carduri QR)', '🪪 Anwesenheit (QR-Karten)', '🪪 Pointage (cartes QR)', '🪪 Asistencia (tarjetas QR)', '🪪 Presenze (badge QR)'),
+    ('📈 Πρόβλεψη καθυστέρησης', '', '📈 Delay forecast', '📈 Prognoză întârzieri', '📈 Verzugsprognose', '📈 Prévision de retard', '📈 Previsión de retraso', '📈 Previsione ritardi'),
+    ('📨 RFI & εγκρίσεις υλικών', '', '📨 RFIs & material approvals', '📨 RFI & aprobări materiale', '📨 RFIs & Materialfreigaben', '📨 RFI & validations matériaux', '📨 RFI & aprobaciones de materiales', '📨 RFI & approvazioni materiali'),
+    ('⚠ Συμβάντα & toolbox talks', '', '⚠ Incidents & toolbox talks', '⚠ Incidente & instructaje', '⚠ Vorfälle & Unterweisungen', '⚠ Incidents & causeries sécurité', '⚠ Incidentes & charlas de seguridad', '⚠ Incidenti & toolbox talk'),
+    ('🚜 Μηχανήματα: ώρες & service', '', '🚜 Machines: hours & service', '🚜 Utilaje: ore & service', '🚜 Maschinen: Stunden & Service', '🚜 Engins : heures & entretien', '🚜 Maquinaria: horas & mantenimiento', '🚜 Macchine: ore & manutenzione'),
+    ('🎙 Φωνητική υπαγόρευση', '', '🎙 Voice dictation', '🎙 Dictare vocală', '🎙 Spracheingabe', '🎙 Dictée vocale', '🎙 Dictado por voz', '🎙 Dettatura vocale'),
+    ('Κάτοψη με ένα σημείο ανά θέση, χρωματισμένο με την πρόοδο (PC & κινητό).', 'f', 'Plan with one point per location, coloured by progress (PC & phone).', 'Plan cu un punct pe locație, colorat după progres (PC & telefon).', 'Plan mit einem Punkt je Position, nach Fortschritt eingefärbt (PC & Handy).', "Plan avec un point par emplacement, coloré selon l'avancement (PC & téléphone).", 'Plano con un punto por ubicación, coloreado por avance (PC y móvil).', 'Planimetria con un punto per posizione, colorato per avanzamento (PC e telefono).'),
+    ('Φάκελοι ασφάλειας ανά άτομο / μηχάνημα / υπεργολάβο, με λήξεις και ειδοποιήσεις.', 'f', 'Safety files per person / machine / subcontractor, with expiries and alerts.', 'Dosare de siguranță pe persoană / utilaj / subcontractant, cu expirări și alerte.', 'Sicherheitsakten je Person / Maschine / Subunternehmer, mit Abläufen und Hinweisen.', 'Dossiers sécurité par personne / engin / sous-traitant, avec échéances et alertes.', 'Expedientes de seguridad por persona / máquina / subcontrata, con vencimientos y avisos.', 'Fascicoli sicurezza per persona / macchina / subappaltatore, con scadenze e avvisi.'),
+    ('Παραλαβές, αναλώσεις, απόθεμα, εργαλεία σε άτομα, πύλη – με barcode από το κινητό.', 'f', 'Receipts, usage, stock, tools per person, gate – with barcode from the phone.', 'Recepții, consum, stoc, unelte pe persoane, poartă – cu cod de bare de pe telefon.', 'Eingänge, Verbrauch, Bestand, Werkzeuge je Person, Tor – per Barcode vom Handy.', 'Réceptions, consommation, stock, outils par personne, portail – code-barres depuis le téléphone.', 'Recepciones, consumos, existencias, herramientas por persona, portón – con código desde el móvil.', 'Ricevimenti, consumi, giacenza, attrezzi per persona, cancello – con codice dal telefono.'),
+    ('Παρατηρήσεις πάνω στην κάτοψη με φωτογραφία πριν / μετά, ανάθεση σε υπεργολάβο, PDF.', 'f', 'Snags on the plan with before / after photos, assigned to a subcontractor, PDF.', 'Observații pe plan cu foto înainte / după, alocate subcontractantului, PDF.', 'Mängel auf dem Plan mit Vorher-/Nachher-Fotos, Zuweisung an Subunternehmer, PDF.', 'Réserves sur le plan avec photos avant / après, attribuées au sous-traitant, PDF.', 'Observaciones sobre el plano con fotos antes / después, asignadas a subcontrata, PDF.', 'Osservazioni sulla planimetria con foto prima / dopo, assegnate al subappaltatore, PDF.'),
+    ('Checklists ελέγχων με φωτογραφίες και υπογραφή στο κινητό → PDF πρωτόκολλο.', 'f', 'Inspection checklists with photos and signature on the phone → PDF report.', 'Liste de verificare cu foto și semnătură pe telefon → proces-verbal PDF.', 'Prüf-Checklisten mit Fotos und Unterschrift am Handy → PDF-Protokoll.', 'Check-lists avec photos et signature sur le téléphone → PV en PDF.', 'Checklists con fotos y firma en el móvil → acta en PDF.', 'Checklist con foto e firma sul telefono → verbale PDF.'),
+    ('Τιμές μονάδας × ποσότητες ημερολογίου → λογαριασμός ανά υπεργολάβο / εργασία.', 'f', 'Unit prices × diary quantities → bill per subcontractor / task.', 'Prețuri unitare × cantități din jurnal → situație pe subcontractant / lucrare.', 'Einheitspreise × Tagebuchmengen → Abrechnung je Subunternehmer / Arbeit.', 'Prix unitaires × quantités du journal → situation par sous-traitant / tâche.', 'Precios unitarios × cantidades del diario → certificación por subcontrata / tarea.', 'Prezzi unitari × quantità del giornale → conto per subappaltatore / lavorazione.'),
+    ('Check-in / out προσωπικού με κάρτα QR, ώρες ανά άτομο και συνεργείο.', 'f', 'Staff check-in / out with QR card, hours per person and crew.', 'Check-in / out personal cu card QR, ore pe persoană și echipă.', 'Ein-/Auschecken mit QR-Karte, Stunden je Person und Kolonne.', 'Pointage entrée / sortie par carte QR, heures par personne et équipe.', 'Entrada / salida con tarjeta QR, horas por persona y cuadrilla.', 'Entrata / uscita con badge QR, ore per persona e squadra.'),
+    ('Πότε θα τελειώσει κάθε εργασία με τον πραγματικό ρυθμό – ειδοποίηση πριν αργήσει.', 'f', 'When each task will finish at the actual rate – alert before it runs late.', 'Când se termină fiecare lucrare la ritmul real – alertă înainte de întârziere.', 'Wann jede Arbeit beim tatsächlichen Tempo fertig wird – Hinweis vor Verzug.', 'Quand chaque tâche finira au rythme réel – alerte avant le retard.', 'Cuándo terminará cada tarea al ritmo real – aviso antes del retraso.', 'Quando finirà ogni lavorazione al ritmo reale – avviso prima del ritardo.'),
+    ('Ερωτήματα και εγκρίσεις προς μελετητή / πελάτη με κατάσταση και υπενθυμίσεις.', 'f', 'Questions and approvals to designer / client with status and reminders.', 'Întrebări și aprobări către proiectant / client cu stare și mementouri.', 'Anfragen und Freigaben an Planer / Bauherr mit Status und Erinnerungen.', 'Questions et validations au concepteur / client avec statut et rappels.', 'Consultas y aprobaciones al proyectista / cliente con estado y recordatorios.', 'Richieste e approvazioni a progettista / cliente con stato e promemoria.'),
+    ("Ατυχήματα / παρ' ολίγον και ενημερώσεις ασφάλειας με υπογραφές παρόντων.", 'f', 'Accidents / near misses and safety briefings with attendee signatures.', 'Accidente / aproape-accidente și instructaje cu semnăturile participanților.', 'Unfälle / Beinaheunfälle und Unterweisungen mit Unterschriften der Teilnehmer.', 'Accidents / presque-accidents et causeries avec signatures des présents.', 'Accidentes / casi accidentes y charlas con firmas de asistentes.', 'Infortuni / mancati infortuni e briefing con firme dei presenti.'),
+    ('Ωρόμετρο, υπενθυμίσεις συντήρησης, ακινησία και κόστος ανά μηχάνημα.', 'f', 'Hour meter, service reminders, downtime and cost per machine.', 'Contor de ore, mementouri service, staționare și cost pe utilaj.', 'Betriebsstunden, Wartungserinnerungen, Stillstand und Kosten je Maschine.', "Compteur d'heures, rappels d'entretien, immobilisation et coût par engin.", 'Horómetro, avisos de mantenimiento, inactividad y coste por máquina.', 'Contaore, promemoria manutenzione, fermo e costo per macchina.'),
+    ('Λες στο κινητό τι έγινε και γράφεται μόνο του στο ημερολόγιο.', 'f', 'Say on the phone what happened and it is written into the diary.', 'Spui pe telefon ce s-a făcut și se scrie singur în jurnal.', 'Sag dem Handy, was passiert ist – es landet im Tagebuch.', "Dites au téléphone ce qui s'est passé, il l'écrit dans le journal.", 'Dile al móvil qué se hizo y se escribe solo en el diario.', "Di' al telefono cosa è stato fatto e si scrive da solo nel giornale."),
+    ("  <i style='color:#888'>🔜 έρχεται σε επόμενη έκδοση</i>", 'f', "  <i style='color:#888'>🔜 coming in a next version</i>", "  <i style='color:#888'>🔜 vine într-o versiune viitoare</i>", "  <i style='color:#888'>🔜 kommt in einer nächsten Version</i>", "  <i style='color:#888'>🔜 dans une prochaine version</i>", "  <i style='color:#888'>🔜 llega en una próxima versión</i>", "  <i style='color:#888'>🔜 in una prossima versione</i>"),
+    ('Εκκρεμότητες', '', 'Punch list', 'Remedieri', 'Mängel', 'Réserves', 'Pendientes', 'Punch list'),
+    ('📌 Εκκρεμότητες', '', '📌 Punch list', '📌 Remedieri', '📌 Mängel', '📌 Réserves', '📌 Pendientes', '📌 Punch list'),
+    ('⛔ Δεν έχεις πρόσβαση στο module «{0}»', '', '⛔ You have no access to the module «{0}»', '⛔ Nu ai acces la modulul «{0}»', '⛔ Kein Zugriff auf das Modul «{0}»', "⛔ Pas d'accès au module «{0}»", '⛔ No tienes acceso al módulo «{0}»', '⛔ Nessun accesso al modulo «{0}»'),
+    ('Γράψε τι πρέπει να γίνει', '', 'Describe what must be done', 'Scrie ce trebuie făcut', 'Beschreibe, was zu tun ist', "Décrivez ce qu'il faut faire", 'Escribe qué hay que hacer', 'Scrivi cosa va fatto'),
+    ('Γράψε τι πρέπει να γίνει.', '', 'Describe what must be done.', 'Scrie ce trebuie făcut.', 'Beschreibe, was zu tun ist.', "Décrivez ce qu'il faut faire.", 'Escribe qué hay que hacer.', 'Scrivi cosa va fatto.'),
+    ('Η εκκρεμότητα δεν βρέθηκε', '', 'Item not found', 'Elementul nu a fost găsit', 'Eintrag nicht gefunden', 'Réserve introuvable', 'Pendiente no encontrado', 'Elemento non trovato'),
+    ('Άγνωστη κατάσταση', '', 'Unknown status', 'Stare necunoscută', 'Unbekannter Status', 'Statut inconnu', 'Estado desconocido', 'Stato sconosciuto'),
+    ('✖ Κανένα', '', '✖ None', '✖ Niciunul', '✖ Keine', '✖ Aucun', '✖ Ninguno', '✖ Nessuno'),
+    ('🧩 Modules έργου – {0}', '', '🧩 Project modules – {0}', '🧩 Module proiect – {0}', '🧩 Projektmodule – {0}', '🧩 Modules du projet – {0}', '🧩 Módulos del proyecto – {0}', '🧩 Moduli del progetto – {0}'),
+    ('Ενεργοποίησε μόνο ό,τι χρειάζεται <b>αυτό το έργο</b>. Ό,τι κλείσεις κρύβεται από PC, κινητά και web – τα δεδομένα του <b>δεν σβήνονται</b> και ξαναφαίνονται αν το ανοίξεις.', '', 'Enable only what <b>this project</b> needs. Whatever you turn off is hidden on PC, phones and web – its data <b>is not deleted</b> and comes back if you turn it on.', 'Activează doar ce are nevoie <b>acest proiect</b>. Ce oprești se ascunde pe PC, telefoane și web – datele <b>nu se șterg</b> și revin la reactivare.', 'Aktiviere nur, was <b>dieses Projekt</b> braucht. Was du abschaltest, wird auf PC, Handys und Web ausgeblendet – die Daten <b>werden nicht gelöscht</b> und kehren beim Einschalten zurück.', 'Activez seulement ce dont <b>ce projet</b> a besoin. Ce que vous désactivez est masqué sur PC, téléphones et web – les données <b>ne sont pas supprimées</b> et reviennent à la réactivation.', 'Activa solo lo que necesita <b>este proyecto</b>. Lo que desactives se oculta en PC, móviles y web – los datos <b>no se borran</b> y vuelven al activarlo.', 'Attiva solo ciò che serve a <b>questo progetto</b>. Ciò che disattivi viene nascosto su PC, telefoni e web – i dati <b>non vengono eliminati</b> e tornano alla riattivazione.'),
+    ('π.χ. Λείπει γείωση στο container 3 / ρωγμή στη βάση Θ12', '', 'e.g. Missing earthing on container 3 / crack in foundation F12', 'ex. Lipsește împământarea la containerul 3 / fisură la fundația F12', 'z. B. Erdung fehlt an Container 3 / Riss im Fundament F12', 'p. ex. Mise à la terre manquante conteneur 3 / fissure fondation F12', 'p. ej. Falta toma de tierra en contenedor 3 / grieta en zapata Z12', 'es. Manca messa a terra container 3 / crepa plinto P12'),
+    ('Τι πρέπει να γίνει *', '', 'What must be done *', 'Ce trebuie făcut *', 'Was ist zu tun *', "Ce qu'il faut faire *", 'Qué hay que hacer *', 'Cosa va fatto *'),
+    ('Υπεύθυνος / υπεργολάβος', '', 'Responsible / subcontractor', 'Responsabil / subcontractant', 'Verantwortlich / Subunternehmer', 'Responsable / sous-traitant', 'Responsable / subcontrata', 'Responsabile / subappaltatore'),
+    ('Προθεσμία', '', 'Deadline', 'Termen', 'Frist', 'Échéance', 'Plazo', 'Scadenza'),
+    ('📍 Κάτοψη', '', '📍 Plan', '📍 Plan', '📍 Plan', '📍 Plan', '📍 Plano', '📍 Planimetria'),
+    ('📷 Πριν…', '', '📷 Before…', '📷 Înainte…', '📷 Vorher…', '📷 Avant…', '📷 Antes…', '📷 Prima…'),
+    ('📷 Μετά…', '', '📷 After…', '📷 După…', '📷 Nachher…', '📷 Après…', '📷 Después…', '📷 Dopo…'),
+    ('πριν {0} · μετά {1}', '', 'before {0} · after {1}', 'înainte {0} · după {1}', 'vorher {0} · nachher {1}', 'avant {0} · après {1}', 'antes {0} · después {1}', 'prima {0} · dopo {1}'),
+    ('➕ Νέα', '', '➕ New', '➕ Nou', '➕ Neu', '➕ Nouveau', '➕ Nuevo', '➕ Nuovo'),
+    ('Νέα εκκρεμότητα', '', 'New item', 'Element nou', 'Neuer Mangel', 'Nouvelle réserve', 'Nuevo pendiente', 'Nuovo elemento'),
+    ('📌 Νέα εκκρεμότητα', '', '📌 New item', '📌 Element nou', '📌 Neuer Mangel', '📌 Nouvelle réserve', '📌 Nuevo pendiente', '📌 Nuovo elemento'),
+    ('📍 Νέα στην κάτοψη', '', '📍 New on plan', '📍 Nou pe plan', '📍 Neu im Plan', '📍 Nouveau sur le plan', '📍 Nuevo en el plano', '📍 Nuovo in planimetria'),
+    ('Κάνε κλικ στο σημείο της κάτοψης και γράψε τι πρέπει να γίνει', '', 'Click the spot on the plan and describe what must be done', 'Clic pe punctul din plan și scrie ce trebuie făcut', 'Auf die Stelle im Plan klicken und beschreiben, was zu tun ist', "Cliquez sur le plan et décrivez ce qu'il faut faire", 'Haz clic en el punto del plano y escribe qué hay que hacer', 'Clicca sul punto della planimetria e scrivi cosa va fatto'),
+    ('🟠 Έγινε', '', '🟠 Done', '🟠 Făcut', '🟠 Erledigt', '🟠 Fait', '🟠 Hecho', '🟠 Fatto'),
+    ('Ο υπεργολάβος το διόρθωσε – περιμένει έλεγχο', '', 'The subcontractor fixed it – awaiting check', 'Subcontractantul a remediat – așteaptă verificare', 'Subunternehmer hat behoben – wartet auf Prüfung', 'Le sous-traitant a corrigé – en attente de contrôle', 'La subcontrata lo corrigió – pendiente de revisión', 'Il subappaltatore ha corretto – in attesa di verifica'),
+    ('🟢 Κλείσιμο', '', '🟢 Close', '🟢 Închidere', '🟢 Schließen', '🟢 Clôturer', '🟢 Cerrar', '🟢 Chiudi'),
+    ('Ελέγχθηκε – κλείνει', '', 'Checked – closes', 'Verificat – se închide', 'Geprüft – wird geschlossen', 'Contrôlé – clôturé', 'Revisado – se cierra', 'Verificato – si chiude'),
+    ('↩ Ξανανοίγει', '', '↩ Reopen', '↩ Redeschide', '↩ Wieder öffnen', '↩ Rouvrir', '↩ Reabrir', '↩ Riapri'),
+    ('Δεν έγινε σωστά – ανοίγει ξανά', '', 'Not done properly – reopens', 'Nu s-a făcut corect – se redeschide', 'Nicht korrekt – wird wieder geöffnet', 'Mal fait – rouvert', 'No se hizo bien – se reabre', 'Non fatto bene – si riapre'),
+    ('📍 Σημείο', '', '📍 Point', '📍 Punct', '📍 Punkt', '📍 Point', '📍 Punto', '📍 Punto'),
+    ('Βάλε / άλλαξε το σημείο της επιλεγμένης στην κάτοψη', '', "Set / change the selected item's point on the plan", 'Setează / schimbă punctul elementului pe plan', 'Punkt des gewählten Eintrags im Plan setzen / ändern', "Placer / modifier le point de l'élément sur le plan", 'Poner / cambiar el punto del elemento en el plano', "Imposta / cambia il punto dell'elemento in planimetria"),
+    ('PDF με κάτοψη + φωτογραφίες (τις εμφανιζόμενες – π.χ. ανά υπεργολάβο)', '', 'PDF with plan + photos (of the items shown – e.g. per subcontractor)', 'PDF cu plan + foto (elementele afișate – ex. pe subcontractant)', 'PDF mit Plan + Fotos (der angezeigten – z. B. je Subunternehmer)', 'PDF avec plan + photos (éléments affichés – p. ex. par sous-traitant)', 'PDF con plano + fotos (los mostrados – p. ej. por subcontrata)', 'PDF con planimetria + foto (quelli mostrati – es. per subappaltatore)'),
+    ('PDF εκκρεμοτήτων', '', 'Punch list PDF', 'PDF remedieri', 'Mängelliste PDF', 'PDF des réserves', 'PDF de pendientes', 'PDF punch list'),
+    ('🧩 Modules έργου (τι χρησιμοποιεί το έργο)…', '', '🧩 Project modules (what the project uses)…', '🧩 Module proiect (ce folosește proiectul)…', '🧩 Projektmodule (was das Projekt nutzt)…', '🧩 Modules du projet (ce que le projet utilise)…', '🧩 Módulos del proyecto (qué usa)…', '🧩 Moduli del progetto (cosa usa)…'),
+    ('🧩 Modules έργου…', '', '🧩 Project modules…', '🧩 Module proiect…', '🧩 Projektmodule…', '🧩 Modules du projet…', '🧩 Módulos del proyecto…', '🧩 Moduli del progetto…'),
+    ('Ποια modules (Logistics, H&S, Εκκρεμότητες…) μπορεί να χρησιμοποιεί ο χρήστης – τα ορίζει ο Admin', '', 'Which modules (Logistics, H&S, Punch list…) the user may use – set by the Admin', 'Ce module (Logistică, H&S, Remedieri…) poate folosi utilizatorul – le setează Adminul', 'Welche Module (Logistik, H&S, Mängel…) der Benutzer nutzen darf – legt der Admin fest', "Quels modules (Logistique, H&S, Réserves…) l'utilisateur peut utiliser – définis par l'Admin", 'Qué módulos (Logística, H&S, Pendientes…) puede usar el usuario – los define el Admin', "Quali moduli (Logistica, H&S, Punch list…) può usare l'utente – li imposta l'Admin"),
+    ('Τι μπορεί να χρησιμοποιεί ο/η <b>', 'f', 'What may <b>', 'Ce poate folosi <b>', 'Was darf <b>', 'Que peut utiliser <b>', 'Qué puede usar <b>', 'Cosa può usare <b>'),
+    ('</b>; Ό,τι ξετσεκάρεις δεν φαίνεται στο PC / κινητό του και ο server δεν δέχεται αλλαγές του εκεί. (Ισχύει μαζί με τον ρόλο του και με τα modules κάθε έργου.)', 'f', "</b> use? What you untick is hidden on their PC / phone and the server rejects their changes there. (Applies together with their role and each project's modules.)", '</b>? Ce debifezi nu apare pe PC / telefonul lui și serverul nu acceptă modificările lui acolo. (Se aplică împreună cu rolul și modulele fiecărui proiect.)', '</b> nutzen? Was du abwählst, ist auf PC / Handy ausgeblendet und der Server lehnt Änderungen dort ab. (Gilt zusammen mit Rolle und Modulen je Projekt.)', "</b> ? Ce que vous décochez est masqué sur son PC / téléphone et le serveur refuse ses modifications. (S'applique avec son rôle et les modules de chaque projet.)", '</b>? Lo que desmarques se oculta en su PC / móvil y el servidor rechaza sus cambios allí. (Se aplica junto con su rol y los módulos de cada proyecto.)', '</b>? Ciò che deselezioni è nascosto su PC / telefono e il server rifiuta le sue modifiche. (Vale insieme al ruolo e ai moduli di ogni progetto.)'),
+    ('Προτεραιότητα', '', 'Priority', 'Prioritate', 'Priorität', 'Priorité', 'Prioridad', 'Priorità'),
+    ('Ιστορικό', '', 'History', 'Istoric', 'Verlauf', 'Historique', 'Historial', 'Cronologia'),
+    ('✔ σημείο στην κάτοψη', '', '✔ point on the plan', '✔ punct pe plan', '✔ Punkt im Plan', '✔ point sur le plan', '✔ punto en el plano', '✔ punto in planimetria'),
+    ('— (βάζεις σημείο από «📍 Σημείο» στην καρτέλα)', '', '— (set a point with «📍 Point» in the tab)', '— (pui punctul cu «📍 Punct» din filă)', '— (Punkt mit «📍 Punkt» im Tab setzen)', "— (placez un point avec «📍 Point» dans l'onglet)", '— (pon el punto con «📍 Punto» en la pestaña)', '— (imposta il punto con «📍 Punto» nella scheda)'),
+    ('🔴🟠 Ενεργές', '', '🔴🟠 Active', '🔴🟠 Active', '🔴🟠 Aktiv', '🔴🟠 Actives', '🔴🟠 Activas', '🔴🟠 Attive'),
+    ('⏰ Εκπρόθεσμες', '', '⏰ Overdue', '⏰ Întârziate', '⏰ Überfällig', '⏰ En retard', '⏰ Vencidas', '⏰ Scadute'),
+    ('Εκκρεμότητα', '', 'Item', 'Element', 'Mangel', 'Réserve', 'Pendiente', 'Elemento'),
+    ('👷 Όλοι οι υπεύθυνοι', '', '👷 Everyone responsible', '👷 Toți responsabilii', '👷 Alle Verantwortlichen', '👷 Tous les responsables', '👷 Todos los responsables', '👷 Tutti i responsabili'),
+    ("Δεν υπάρχει κάτοψη. Βάλ' την από την καρτέλα «🗺 Κάτοψη».", '', 'There is no plan. Add it in the «🗺 Plan» tab.', 'Nu există plan. Adaugă-l din fila «🗺 Plan».', 'Kein Plan vorhanden. Im Tab «🗺 Plan» hinzufügen.', "Pas de plan. Ajoutez-le dans l'onglet «🗺 Plan».", 'No hay plano. Añádelo en la pestaña «🗺 Plano».', 'Nessuna planimetria. Aggiungila nella scheda «🗺 Planimetria».'),
+    ('Γιατί ξανανοίγει; (προαιρετικό)', '', 'Why is it reopened? (optional)', 'De ce se redeschide? (opțional)', 'Warum wieder geöffnet? (optional)', 'Pourquoi rouvrir ? (facultatif)', '¿Por qué se reabre? (opcional)', 'Perché si riapre? (facoltativo)'),
+    ('Διαγραφή {0} εκκρεμοτήτων;', '', 'Delete {0} items?', 'Ștergi {0} elemente?', '{0} Einträge löschen?', 'Supprimer {0} réserves ?', '¿Eliminar {0} pendientes?', 'Eliminare {0} elementi?'),
+    ('Δεν υπάρχουν εκκρεμότητες στη λίστα.', '', 'No items in the list.', 'Nu există elemente în listă.', 'Keine Einträge in der Liste.', 'Aucune réserve dans la liste.', 'No hay pendientes en la lista.', 'Nessun elemento nella lista.'),
+    ('Επεξεργασία (ή διπλό κλικ)', '', 'Edit (or double-click)', 'Editare (sau dublu clic)', 'Bearbeiten (oder Doppelklick)', 'Modifier (ou double-clic)', 'Editar (o doble clic)', 'Modifica (o doppio clic)'),
+    ("🗺 Χωρίς κάτοψη – βάλ' την στην καρτέλα «🗺 Κάτοψη» για να έχεις σημεία.", '', '🗺 No plan – add it in the «🗺 Plan» tab to get points.', '🗺 Fără plan – adaugă-l în fila «🗺 Plan» pentru puncte.', '🗺 Kein Plan – im Tab «🗺 Plan» hinzufügen, um Punkte zu haben.', "🗺 Pas de plan – ajoutez-le dans l'onglet «🗺 Plan» pour avoir des points.", '🗺 Sin plano – añádelo en «🗺 Plano» para tener puntos.', '🗺 Nessuna planimetria – aggiungila in «🗺 Planimetria» per avere i punti.'),
+    ('Το module είναι κλειστό σε αυτό το έργο.\nΆνοιξέ το από «📁 Αρχείο → 🧩 Modules έργου».', '', 'The module is off in this project.\nTurn it on in «📁 File → 🧩 Project modules».', 'Modulul este oprit în acest proiect.\nActivează-l din «📁 Fișier → 🧩 Module proiect».', 'Das Modul ist in diesem Projekt aus.\nEinschalten unter «📁 Datei → 🧩 Projektmodule».', 'Le module est désactivé dans ce projet.\nActivez-le dans «📁 Fichier → 🧩 Modules du projet».', 'El módulo está desactivado en este proyecto.\nActívalo en «📁 Archivo → 🧩 Módulos del proyecto».', 'Il modulo è disattivato in questo progetto.\nAttivalo da «📁 File → 🧩 Moduli del progetto».'),
+    ('🔴 Ανοιχτές: <b>{0}</b>', '', '🔴 Open: <b>{0}</b>', '🔴 Deschise: <b>{0}</b>', '🔴 Offen: <b>{0}</b>', '🔴 Ouvertes : <b>{0}</b>', '🔴 Abiertas: <b>{0}</b>', '🔴 Aperte: <b>{0}</b>'),
+    ('🟠 Για έλεγχο: <b>{0}</b>', '', '🟠 To check: <b>{0}</b>', '🟠 De verificat: <b>{0}</b>', '🟠 Zu prüfen: <b>{0}</b>', '🟠 À vérifier : <b>{0}</b>', '🟠 A revisar: <b>{0}</b>', '🟠 Da verificare: <b>{0}</b>'),
+    ('🟢 Κλειστές: <b>{0}</b>', '', '🟢 Closed: <b>{0}</b>', '🟢 Închise: <b>{0}</b>', '🟢 Geschlossen: <b>{0}</b>', '🟢 Fermées : <b>{0}</b>', '🟢 Cerradas: <b>{0}</b>', '🟢 Chiuse: <b>{0}</b>'),
+    ("⏰ Εκπρόθεσμες: <b style='color:#c0392b'>{0}</b>", '', "⏰ Overdue: <b style='color:#c0392b'>{0}</b>", "⏰ Întârziate: <b style='color:#c0392b'>{0}</b>", "⏰ Überfällig: <b style='color:#c0392b'>{0}</b>", "⏰ En retard : <b style='color:#c0392b'>{0}</b>", "⏰ Vencidas: <b style='color:#c0392b'>{0}</b>", "⏰ Scadute: <b style='color:#c0392b'>{0}</b>"),
+    ('📍 Κάνε κλικ στο σημείο της κάτοψης…', '', '📍 Click the spot on the plan…', '📍 Clic pe punctul din plan…', '📍 Auf die Stelle im Plan klicken…', '📍 Cliquez sur le plan…', '📍 Haz clic en el plano…', '📍 Clicca sulla planimetria…'),
 ]
 
 

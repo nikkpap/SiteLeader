@@ -40,6 +40,14 @@ data class HsReqV(val name: String, val exp: Boolean, val state: String, val day
 data class HsItemV(val id: String, val name: String, val kind: String, val sub: String, val state: String,
                    val bad: Int, val next: String, val info: String, val reqs: List<HsReqV>)
 
+/** 📌 Εκκρεμότητα (punch list): σημείο στην κάτοψη (x,y 0..1), φωτογραφίες πριν / μετά. */
+data class PunchV(val id: String, val no: Int, val title: String, val unit: String, val unitName: String, val sub: String,
+                  val due: String, val prio: String, val status: String, val notes: String, val x: Float?, val y: Float?,
+                  val photos: List<String>, val photosDone: List<String>, val by: String, val created: String,
+                  val doneBy: String, val doneDate: String, val pending: Boolean = false) {
+    val late: Boolean get() = status != "ok" && due.isNotBlank() && due < java.time.LocalDate.now().toString()
+}
+
 /** 📦 Logistics: είδη (απόθεμα, χρεώσεις εργαλείων), τελευταίες κινήσεις, οχήματα μέσα στο εργοτάξιο. */
 data class LgHolder(val who: String, val date: String, val qty: Double)
 data class LgItemV(val id: String, val name: String, val kind: String, val unit: String, val code: String,
@@ -76,7 +84,10 @@ data class ProjectV(
     val subs: List<SubV> = emptyList(), val trades: List<String> = emptyList(), val lastCrew: List<CrewLine> = emptyList(),
     val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
     val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null, val lg: LgV = LgV(),
+    val modules: Map<String, Boolean> = emptyMap(), val punch: List<PunchV> = emptyList(),
 ) {
+    /** 🧩 Module ενεργό στο έργο; (παλιός server χωρίς modules: ό,τι υπήρχε ήδη μένει ανοιχτό) */
+    fun mod(k: String): Boolean = modules[k] ?: (k in setOf("plan", "hs", "logistics"))
     fun task(id: String): Pair<UnitV, TaskV>? {
         for (u in units) for (t in u.tasks) if (t.id == id) return u to t
         return null
@@ -154,6 +165,15 @@ fun parseProject(p: JSONObject): ProjectV {
                         if (r.isNull("days")) null else r.optInt("days"), r.optString("expiry"),
                         r.optJSONArray("files").strings(), r.optString("notes"), r.optString("hint"))
                 })
+        },
+        modules = p.optJSONObject("modules")?.let { o -> o.keys().asSequence().associateWith { k -> o.optBoolean(k) } } ?: emptyMap(),
+        punch = p.optJSONArray("punch").objs().map { x ->
+            PunchV(x.optString("id"), x.optInt("no"), x.optString("title"), x.optString("unit"), x.optString("unit_name"),
+                x.optString("sub"), x.optString("due"), x.optString("prio", "normal"), x.optString("status", "open"),
+                x.optString("notes"), if (x.isNull("x")) null else x.optDouble("x").toFloat(),
+                if (x.isNull("y")) null else x.optDouble("y").toFloat(),
+                x.optJSONArray("photos").strings(), x.optJSONArray("photos_done").strings(), x.optString("by"),
+                x.optString("created"), x.optString("done_by"), x.optString("done_date"))
         },
         lg = p.optJSONObject("lg")?.let { o ->
             LgV(
