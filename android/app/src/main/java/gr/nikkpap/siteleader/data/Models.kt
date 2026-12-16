@@ -48,6 +48,10 @@ data class PunchV(val id: String, val no: Int, val title: String, val unit: Stri
     val late: Boolean get() = status != "ok" && due.isNotBlank() && due < java.time.LocalDate.now().toString()
 }
 
+/** 🗂 Σχέδιο με την τελευταία αναθεώρηση. */
+data class DrawingV(val id: String, val no: String, val title: String, val disc: String, val rev: String, val date: String,
+                    val file: String, val note: String, val n: Int, val isNew: Boolean)
+
 /** 📦 Logistics: είδη (απόθεμα, χρεώσεις εργαλείων), τελευταίες κινήσεις, οχήματα μέσα στο εργοτάξιο. */
 data class LgHolder(val who: String, val date: String, val qty: Double)
 data class LgItemV(val id: String, val name: String, val kind: String, val unit: String, val code: String,
@@ -85,6 +89,7 @@ data class ProjectV(
     val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
     val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null, val lg: LgV = LgV(),
     val modules: Map<String, Boolean> = emptyMap(), val punch: List<PunchV> = emptyList(),
+    val drawings: List<DrawingV> = emptyList(),
 ) {
     /** 🧩 Module ενεργό στο έργο; (παλιός server χωρίς modules: ό,τι υπήρχε ήδη μένει ανοιχτό) */
     fun mod(k: String): Boolean = modules[k] ?: (k in setOf("plan", "hs", "logistics"))
@@ -167,6 +172,10 @@ fun parseProject(p: JSONObject): ProjectV {
                 })
         },
         modules = p.optJSONObject("modules")?.let { o -> o.keys().asSequence().associateWith { k -> o.optBoolean(k) } } ?: emptyMap(),
+        drawings = p.optJSONArray("drawings").objs().map { d ->
+            DrawingV(d.optString("id"), d.optString("no"), d.optString("title"), d.optString("disc"), d.optString("rev"),
+                d.optString("date"), d.optString("file"), d.optString("note"), d.optInt("n"), d.optBoolean("new"))
+        },
         punch = p.optJSONArray("punch").objs().map { x ->
             PunchV(x.optString("id"), x.optInt("no"), x.optString("title"), x.optString("unit"), x.optString("unit_name"),
                 x.optString("sub"), x.optString("due"), x.optString("prio", "normal"), x.optString("status", "open"),

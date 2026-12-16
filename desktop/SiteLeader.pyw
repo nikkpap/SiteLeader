@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.50.0"
+APP_VERSION = "1.51.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -55,6 +55,8 @@ import unicodedata
 import urllib.request
 import urllib.parse
 import datetime as dt
+import math
+import re
 
 # Windows: καμία εξωτερική εντολή (tailscale, java, ping…) δεν ανοίγει μαύρο παράθυρο cmd
 if sys.platform == "win32":
@@ -1952,7 +1954,7 @@ def weather_short(w):
 # ════════════════════════════════════════════════════════════════════
 SERVER_PORT = 8766
 GITHUB_REPO = "nikkpap/SiteLeader"
-_NESTED = ("units", "tasks", "log", "stop_days", "weather", "lg_items", "lg_moves", "punch")
+_NESTED = ("units", "tasks", "log", "stop_days", "weather", "lg_items", "lg_moves", "punch", "measure", "drawings")
 
 
 _CLOCK = {"off": 0}     # 🕒 διαφορά ρολογιού από τον server (ms) – μόνο όταν αυτό το PC είναι client
@@ -1997,6 +1999,10 @@ def _iter_entities(data):
             yield f"lgm:{x['id']}", x, x
         for x in p.get("punch", []):
             yield f"pun:{x['id']}", x, x
+        for x in p.get("measure", []):
+            yield f"msr:{x['id']}", x, x
+        for x in p.get("drawings", []):
+            yield f"drw:{x['id']}", x, x
 
 
 def _photo_keys(data):
@@ -2106,6 +2112,9 @@ def merge(a, b):
                 p["lg_moves"] = mlist(x.get("lg_moves", []), y.get("lg_moves", []), lambda e: f"lgm:{e['id']}")
             if x.get("punch") or y.get("punch"):             # 📌 εκκρεμότητες
                 p["punch"] = mlist(x.get("punch", []), y.get("punch", []), lambda e: f"pun:{e['id']}")
+            for k_, pf_ in (("measure", "msr"), ("drawings", "drw")):   # 📐 μετρήσεις · 🗂 σχέδια
+                if x.get(k_) or y.get(k_):
+                    p[k_] = mlist(x.get(k_, []), y.get(k_, []), lambda e, pf_=pf_: f"{pf_}:{e['id']}")
             wy, wx_ = y.get("weather", {}), x.get("weather", {})
             p["weather"] = {d: wx_merge_day(wx_.get(d), wy.get(d)) for d in set(wy) | set(wx_)}
         else:
@@ -2374,7 +2383,8 @@ def _first_by(e):
 
 OP_MODULE = {"lg_move": "logistics", "lg_item": "logistics", "lg_del": "logistics",
              "punch_add": "punch", "punch_set": "punch"}
-MOD_KEYS = {"logistics": ("lg_items", "lg_moves"), "punch": ("punch",)}     # δεδομένα έργου ανά module
+MOD_KEYS = {"logistics": ("lg_items", "lg_moves"), "punch": ("punch",), "pay": ("pay",), "measure": ("measure",),
+            "drawings": ("drawings",)}     # δεδομένα έργου ανά module
 
 
 def user_mod_ok(user, key):
@@ -2567,6 +2577,8 @@ MODULES = [  # (κλειδί, τίτλος, περιγραφή, ενεργό α�
     ("punch", "📌 Εκκρεμότητες (punch list)", "Παρατηρήσεις πάνω στην κάτοψη με φωτογραφία πριν / μετά, ανάθεση σε υπεργολάβο, PDF.", False),
     ("qc", "✅ Έλεγχοι ποιότητας (ITP)", "Checklists ελέγχων με φωτογραφίες και υπογραφή στο κινητό → PDF πρωτόκολλο.", False),
     ("pay", "💶 Επιμετρήσεις & πιστοποιήσεις", "Τιμές μονάδας × ποσότητες ημερολογίου → λογαριασμός ανά υπεργολάβο / εργασία.", False),
+    ("measure", "📐 Μετρήσεις στην κάτοψη", "Κλίμακα με 2 κλικ και μέτρηση μήκους / εμβαδού / πλήθους πάνω στο σχέδιο – πάει στις επιμετρήσεις.", False),
+    ("drawings", "🗂 Σχέδια & αναθεωρήσεις", "Μητρώο σχεδίων με αναθεωρήσεις – στο κινητό ανοίγει πάντα η τελευταία έκδοση.", False),
     ("att", "🪪 Παρουσιολόγιο (QR κάρτες)", "Check-in / out προσωπικού με κάρτα QR, ώρες ανά άτομο και συνεργείο.", False),
     ("forecast", "📈 Πρόβλεψη καθυστέρησης", "Πότε θα τελειώσει κάθε εργασία με τον πραγματικό ρυθμό – ειδοποίηση πριν αργήσει.", False),
     ("rfi", "📨 RFI & εγκρίσεις υλικών", "Ερωτήματα και εγκρίσεις προς μελετητή / πελάτη με κατάσταση και υπενθυμίσεις.", False),
@@ -2574,7 +2586,7 @@ MODULES = [  # (κλειδί, τίτλος, περιγραφή, ενεργό α�
     ("machines", "🚜 Μηχανήματα: ώρες & service", "Ωρόμετρο, υπενθυμίσεις συντήρησης, ακινησία και κόστος ανά μηχάνημα.", False),
     ("voice", "🎙 Φωνητική υπαγόρευση", "Λες στο κινητό τι έγινε και γράφεται μόνο του στο ημερολόγιο.", False),
 ]
-MOD_READY = {"plan", "hs", "logistics", "punch"}     # τα υπόλοιπα έρχονται με τις επόμενες εκδόσεις
+MOD_READY = {"plan", "hs", "logistics", "punch", "pay", "measure", "drawings"}     # τα υπόλοιπα έρχονται με τις επόμενες εκδόσεις
 MOD_DEFAULT = {k: d for k, _t, _d, d in MODULES}
 
 
@@ -2671,6 +2683,221 @@ def punch_stats(p):
         if x.get("status") != "ok" and x.get("due") and x["due"] < td:
             st["late"] += 1
     return st
+
+# ════════════════════════════════════════════════════════════════════
+#  📐 ΜΕΤΡΗΣΕΙΣ ΣΤΗΝ ΚΑΤΟΨΗ – βαθμονόμηση κλίμακας + μήκος / εμβαδόν / πλήθος (σημεία σε 0..1 της εικόνας)
+# ════════════════════════════════════════════════════════════════════
+MEAS_TYPES = {"len": ("📏 Μήκος", "m"), "area": ("⬛ Εμβαδόν", "m²"), "count": ("🔢 Πλήθος", "τεμ.")}
+
+
+def meas_scale(p):
+    """Μέτρα ανά pixel της κάτοψης (από τη βαθμονόμηση) ή None."""
+    pl = p.get("plan") or {}
+    sc = pl.get("scale") or {}
+    W, H = pl.get("w") or 0, pl.get("h") or 0
+    try:
+        (x1, y1), (x2, y2), m = sc["p1"], sc["p2"], float(sc["m"])
+        d = math.hypot((x2 - x1) * W, (y2 - y1) * H)
+        return m / d if d > 0 and m > 0 else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def meas_value(p, ms):
+    """Τιμή μέτρησης (m, m², τεμ.) · None αν λείπει κλίμακα."""
+    pts = ms.get("pts") or []
+    if ms.get("type") == "count":
+        return float(len(pts))
+    k = meas_scale(p)
+    if k is None:
+        return None
+    pl = p.get("plan") or {}
+    W, H = pl.get("w") or 0, pl.get("h") or 0
+    xy = [(x * W, y * H) for x, y in pts]
+    if ms.get("type") == "len":
+        return round(sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(xy, xy[1:])) * k, 3)
+    if len(xy) < 3:
+        return 0.0
+    a = abs(sum(xy[i][0] * xy[(i + 1) % len(xy)][1] - xy[(i + 1) % len(xy)][0] * xy[i][1] for i in range(len(xy)))) / 2
+    return round(a * k * k, 3)
+
+
+# ════════════════════════════════════════════════════════════════════
+#  💶 ΕΠΙΜΕΤΡΗΣΕΙΣ & ΠΙΣΤΟΠΟΙΗΣΕΙΣ
+#  τιμολόγιο (άρθρα με τιμή μονάδας) · κάθε άρθρο δένει με «είδη» εργασιών → οι ποσότητες του ημερολογίου
+#  της περιόδου προτείνονται αυτόματα · πιστοποίηση = περίοδος (+ υπεργολάβος) με ποσότητες ανά άρθρο
+# ════════════════════════════════════════════════════════════════════
+def _kind(name):
+    return _sfold(re.sub(r"\([^()]*\)\s*$", "", name or ""))
+
+
+def pay_data(p):
+    pay = p.setdefault("pay", {})
+    pay.setdefault("items", []); pay.setdefault("certs", [])
+    return pay
+
+
+def pay_diary_qty(p, item, d1, d2, sub=""):
+    """Ποσότητες ημερολογίου [d1..d2] για τις εργασίες που δένουν με το άρθρο (+ μετρήσεις αν ζητηθούν)."""
+    kinds = {_sfold(k) for k in item.get("kinds", []) if k}
+    if not kinds:
+        return 0.0
+    tk = {t["id"]: _kind(t.get("name")) for t in p.get("tasks", [])}
+    sf = _sfold(sub)
+    q = 0.0
+    for e in p.get("log", []):
+        if not (d1 <= (e.get("date") or "") <= d2) or tk.get(e.get("task")) not in kinds:
+            continue
+        if sf and sf not in _sfold(e.get("crew", "")):
+            continue
+        try:
+            q += float(e.get("qty") or 0)
+        except (TypeError, ValueError):
+            pass
+    return round(q, 3)
+
+
+def pay_measured(p, item_id):
+    tot = 0.0
+    for ms in p.get("measure", []):
+        if ms.get("item") == item_id:
+            v = meas_value(p, ms)
+            tot += v or 0
+    return round(tot, 3)
+
+
+def pay_prev(p, cert, item_id):
+    """Ποσότητα προηγούμενων πιστοποιήσεων (ίδιος υπεργολάβος, παλαιότερες)."""
+    q = 0.0
+    for c in pay_data(p)["certs"]:
+        if c is cert or c.get("sub", "") != cert.get("sub", "") or (c.get("no") or 0) >= (cert.get("no") or 0):
+            continue
+        for ln in c.get("lines", []):
+            if ln.get("item") == item_id:
+                q += float(ln.get("qty") or 0)
+    return round(q, 3)
+
+
+def pay_cert_totals(p, cert):
+    items = {x["id"]: x for x in pay_data(p)["items"]}
+    rows, tot, tot_cum = [], 0.0, 0.0
+    for ln in cert.get("lines", []):
+        it = items.get(ln.get("item"))
+        if not it:
+            continue
+        q = float(ln.get("qty") or 0)
+        pr = pay_prev(p, cert, it["id"])
+        price = float(it.get("price") or 0)
+        rows.append({"item": it, "qty": q, "prev": pr, "cum": pr + q, "amount": q * price, "cum_amount": (pr + q) * price,
+                     "contract": float(it.get("qty") or 0)})
+        tot += q * price; tot_cum += (pr + q) * price
+    return rows, round(tot, 2), round(tot_cum, 2)
+
+
+_PAY_HDR = {"code": ("α/α", "κωδ", "αρθρ", "code", "no", "item"), "desc": ("περιγρ", "desc", "εργασ", "είδος", "ειδος"),
+            "unit": ("μον", "unit", "μ.μ", "μμ", "uom"), "qty": ("ποσοτ", "qty", "quant"),
+            "price": ("τιμη", "τιμ.", "price", "rate", "τιμή")}
+
+
+def pay_rows_from_table(rows):
+    """Γραμμές πίνακα (1η = επικεφαλίδες κάπου στις πρώτες 6) → άρθρα τιμολογίου."""
+    def num(v):
+        s_ = str(v or "").strip().replace("€", "").replace(" ", "")
+        if s_.count(",") == 1 and s_.count(".") >= 1:
+            s_ = s_.replace(".", "").replace(",", ".")
+        else:
+            s_ = s_.replace(",", ".")
+        try:
+            return float(s_)
+        except ValueError:
+            return None
+    hdr_i, cols = None, {}
+    for i, r in enumerate(rows[:8]):
+        c = {}
+        for j, v in enumerate(r):
+            f = _sfold(str(v or ""))
+            for k, keys in _PAY_HDR.items():
+                if k not in c and any(_sfold(x) in f for x in keys):
+                    c[k] = j
+        if "desc" in c and ("price" in c or "unit" in c):
+            hdr_i, cols = i, c
+            break
+    if hdr_i is None:
+        return []
+    out = []
+    for r in rows[hdr_i + 1:]:
+        g = lambda k: r[cols[k]] if k in cols and cols[k] < len(r) else ""
+        desc = " ".join(str(g("desc") or "").split())
+        price = num(g("price"))
+        if not desc or price is None:
+            continue
+        out.append({"id": new_id(), "code": str(g("code") or "").strip(), "desc": desc, "unit": str(g("unit") or "").strip(),
+                    "price": price, "qty": num(g("qty")) or "", "kinds": []})
+    return out
+
+
+def pay_import_file(path):
+    """Τιμολόγιο από Excel / CSV / PDF (το PDF με Docling – εγκαθίσταται μόνο του την 1η φορά)."""
+    ext = os.path.splitext(path)[1].lower()
+    tables = []
+    if ext in (".xlsx", ".xlsm"):
+        import openpyxl
+        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        for ws in wb.worksheets:
+            tables.append([list(r) for r in ws.iter_rows(values_only=True)])
+    elif ext in (".csv", ".txt"):
+        import csv
+        raw = open(path, "rb").read()
+        txt = next((raw.decode(e_) for e_ in ("utf-8-sig", "cp1253", "latin-1") if _try_dec(raw, e_)), "")
+        dl = ";" if txt.count(";") > txt.count(",") else ","
+        tables.append(list(csv.reader(txt.splitlines(), delimiter=dl)))
+    elif ext == ".pdf":
+        try:
+            from docling.document_converter import DocumentConverter  # noqa: F401
+        except ImportError:
+            _pip_install(["docling"])
+        from docling.document_converter import DocumentConverter
+        doc = DocumentConverter().convert(path).document
+        for tb in doc.tables:
+            df = tb.export_to_dataframe()
+            tables.append([list(df.columns)] + df.values.tolist())
+    else:
+        raise RuntimeError("Υποστηρίζονται Excel, CSV και PDF")
+    out = []
+    for t in tables:
+        out += pay_rows_from_table(t)
+    return out
+
+
+def _try_dec(raw, enc):
+    try:
+        raw.decode(enc)
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+# ════════════════════════════════════════════════════════════════════
+#  🗂 ΣΧΕΔΙΑ & ΑΝΑΘΕΩΡΗΣΕΙΣ – μητρώο σχεδίων, στο κινητό ανοίγει πάντα η τελευταία αναθεώρηση
+# ════════════════════════════════════════════════════════════════════
+def drw_latest(d):
+    revs = d.get("revs") or []
+    return revs[-1] if revs else {}
+
+
+def drawings_view(p):
+    td = dt.date.today()
+    out = []
+    for d in sorted(p.get("drawings", []), key=lambda x: (x.get("disc", ""), x.get("no", ""))):
+        r = drw_latest(d)
+        try:
+            new = (td - dt.date.fromisoformat(r.get("date", ""))).days <= 7
+        except ValueError:
+            new = False
+        out.append({"id": d["id"], "no": d.get("no", ""), "title": d.get("title", ""), "disc": d.get("disc", ""),
+                    "rev": r.get("rev", ""), "date": r.get("date", ""), "file": r.get("file", ""), "note": r.get("note", ""),
+                    "n": len(d.get("revs") or []), "new": new})
+    return out
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -3407,6 +3634,7 @@ def build_view(data, pid=None, user=None):
     out["project"]["lg"] = lg_summary(p)              # 📦 logistics
     out["project"]["modules"] = mods_for(p, user)      # 🧩 ενεργά στο έργο ∩ επιτρεπτά για τον χρήστη
     out["project"]["punch"] = punch_view(p)            # 📌 εκκρεμότητες
+    out["project"]["drawings"] = drawings_view(p)      # 🗂 σχέδια (τελευταία αναθεώρηση)
     return out
 
 
@@ -7282,9 +7510,9 @@ bootstrap()
 # ════════════════════════════════════════════════════════════════════
 #  2. IMPORTS
 # ════════════════════════════════════════════════════════════════════
-from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint
+from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint, QPointF
 from PyQt6.QtWidgets import QLayout, QTabBar
-from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices
+from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices, QPainterPath, QPolygonF
 from PyQt6.QtWidgets import QStyledItemDelegate
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
@@ -20829,6 +21057,8 @@ class _PlanView(QGraphicsView):
         super().mousePressEvent(e)
 
     def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and hasattr(self.panel, "on_dbl") and self.panel.on_dbl(e):
+            return
         if e.button() == Qt.MouseButton.LeftButton and isinstance(self.panel, PunchPanel) and not self.panel.placing:
             e._dbl = True
             if self.panel.click(self.mapToScene(e.position().toPoint()), e):
@@ -23475,6 +23705,878 @@ class PunchPanel(QWidget):
         self.win.open_file(fn)
 
 
+# ════════════════════════════════════════════════════════════════════
+#  📐 ΜΕΤΡΗΣΕΙΣ · 💶 ΕΠΙΜΕΤΡΗΣΕΙΣ · 🗂 ΣΧΕΔΙΑ – καρτέλες PC
+# ════════════════════════════════════════════════════════════════════
+MEAS_COLORS = ["#e74c3c", "#2e86de", "#27ae60", "#8e44ad", "#f39c12", "#16a085", "#d35400", "#2c3e50"]
+
+
+class MeasurePanel(QWidget):
+    """📐 Μετρήσεις πάνω στην κάτοψη: κλίμακα (2 κλικ + μέτρα), μήκος, εμβαδόν, πλήθος. Διπλό κλικ / ✔ = τέλος."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.mode = None            # "scale" | "len" | "area" | "count"
+        self.pts = []
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+
+        def btn(t_, f_, tip="", edit=True):
+            b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); h.addWidget(b)
+            if edit:
+                win.edit_widgets.append(b)
+            return b
+        btn("📏 Κλίμακα", lambda: self.start("scale"), "Κλικ σε 2 σημεία γνωστής απόστασης (π.χ. διάσταση του σχεδίου) και γράψε τα μέτρα")
+        btn("📏 Μήκος", lambda: self.start("len"), "Κλικ σε διαδοχικά σημεία · διπλό κλικ ή ✔ = τέλος")
+        btn("⬛ Εμβαδόν", lambda: self.start("area"), "Κλικ στις κορυφές του πολυγώνου · διπλό κλικ ή ✔ = τέλος")
+        btn("🔢 Πλήθος", lambda: self.start("count"), "Κλικ σε κάθε τεμάχιο (π.χ. βάσεις, φρεάτια) · ✔ = τέλος")
+        btn("✔ Τέλος", self.finish, "Ολοκλήρωση της μέτρησης (ή διπλό κλικ)")
+        btn("✖", self.cancel, "Ακύρωση").setFixedWidth(38)
+        h.addSpacing(10)
+        btn("✏️", self.edit, "Όνομα / άρθρο τιμολογίου (ή διπλό κλικ στη λίστα)").setFixedWidth(38)
+        btn("🗑", self.delete, "Διαγραφή").setFixedWidth(38)
+        h.addStretch(1)
+        btn("📊 Excel", self.xlsx, edit=False)
+        v.addLayout(h)
+        self.lbl = QLabel(); self.lbl.setWordWrap(True); self.lbl.setTextFormat(Qt.TextFormat.RichText)
+        v.addWidget(self.lbl)
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        self.t = QTreeWidget()
+        self.t.setHeaderLabels(["Μέτρηση", "Τύπος", "Τιμή", "Μον.", "Άρθρο"])
+        self.t.setRootIsDecorated(False); self.t.setAlternatingRowColors(True)
+        self.t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.t.itemSelectionChanged.connect(self.draw)
+        self.t.itemDoubleClicked.connect(lambda *_: self.edit())
+        sp.addWidget(self.t)
+        self.view = _PlanView(self)
+        self.view.setMinimumWidth(320)
+        sp.addWidget(self.view)
+        sp.setChildrenCollapsible(False); sp.setSizes([420, 900])
+        v.addWidget(sp, 1)
+
+    @property
+    def p(self):
+        return self.win.project
+
+    def _save(self, msg=""):
+        self.win._save(); self.win.sync_soon(); self.refresh()
+        if msg:
+            self.win.statusBar().showMessage(msg, 6000)
+
+    def start(self, mode):
+        if self.win.readonly:
+            return
+        if not (self.p.get("plan") or {}).get("image"):
+            QMessageBox.information(self, "📐", "Δεν υπάρχει κάτοψη. Βάλ' την από την καρτέλα «🗺 Κάτοψη»."); return
+        if mode != "scale" and mode != "count" and meas_scale(self.p) is None:
+            QMessageBox.information(self, "📐", "Πρώτα βάλε κλίμακα: «📏 Κλίμακα» → κλικ σε 2 σημεία γνωστής απόστασης.")
+            mode = "scale"
+        self.mode, self.pts = mode, []
+        self.view.setDragMode(QGraphicsView.DragMode.NoDrag); self.view.setCursor(Qt.CursorShape.CrossCursor)
+        self.refresh()
+
+    def cancel(self):
+        self.mode, self.pts = None, []
+        self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag); self.view.unsetCursor()
+        self.refresh()
+
+    def click(self, pos, e):
+        sr = self.view.scene().sceneRect()
+        if not self.mode or sr.width() <= 0:
+            return False
+        x, y = pos.x() / sr.width(), pos.y() / sr.height()
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            return True
+        self.pts.append([round(x, 6), round(y, 6)])
+        if self.mode == "scale" and len(self.pts) == 2:
+            m, ok = QInputDialog.getDouble(self, "📏 Κλίμακα", "Πόσα μέτρα είναι η απόσταση που έδειξες;", 10.0, 0.001, 1e6, 3)
+            if ok:
+                pl = dict(self.p.get("plan") or {})
+                pl["scale"] = {"p1": self.pts[0], "p2": self.pts[1], "m": m}
+                self.p["plan"] = pl
+                self.cancel(); self._save(f"📏 Κλίμακα: {m:g} m")
+            else:
+                self.cancel()
+            return True
+        self.draw(); self._hint()
+        return True
+
+    def on_dbl(self, e):
+        if self.mode in ("len", "area", "count"):
+            self.finish()
+            return True
+        return False
+
+    def finish(self):
+        if self.mode not in ("len", "area", "count"):
+            return
+        need = {"len": 2, "area": 3, "count": 1}[self.mode]
+        pts = self.pts
+        if len(pts) > 1 and pts[-1] == pts[-2]:          # διπλό κλικ = διπλό σημείο
+            pts = pts[:-1]
+        if len(pts) < need:
+            QMessageBox.information(self, "📐", f"Χρειάζονται τουλάχιστον {need} σημεία."); return
+        n = sum(1 for m in self.p.get("measure", []) if m.get("type") == self.mode) + 1
+        nm, ok = QInputDialog.getText(self, "📐", "Όνομα μέτρησης:", text=f"{MEAS_TYPES[self.mode][0][2:]} {n}")
+        if not ok:
+            return
+        ms = {"id": new_id(), "name": nm.strip() or f"{MEAS_TYPES[self.mode][0][2:]} {n}", "type": self.mode, "pts": pts,
+              "item": "", "by": _lg_me(self.win), "date": today_iso()}
+        self.p.setdefault("measure", []).append(ms)
+        v_ = meas_value(self.p, ms)
+        self.cancel()
+        self._save(f"📐 {ms['name']}: {v_:g} {MEAS_TYPES[ms['type']][1]}" if v_ is not None else "")
+
+    def _sel(self):
+        ids = {w_.data(0, Qt.ItemDataRole.UserRole) for w_ in self.t.selectedItems()}
+        return [m for m in self.p.get("measure", []) if m["id"] in ids]
+
+    def edit(self):
+        s_ = self._sel()
+        if len(s_) != 1 or self.win.readonly:
+            return
+        ms = s_[0]
+        d = QDialog(self); d.setWindowTitle(f"📐 {ms.get('name', '')}")
+        f = QFormLayout(d)
+        e_n = QLineEdit(ms.get("name", "")); f.addRow("Όνομα", e_n)
+        cb = QComboBox(); cb.addItem("—", "")
+        for it in (self.p.get("pay") or {}).get("items", []):
+            cb.addItem(f"{it.get('code', '')} {it.get('desc', '')[:70]} ({it.get('unit', '')})".strip(), it["id"])
+        cb.setCurrentIndex(max(0, cb.findData(ms.get("item", ""))))
+        f.addRow("Άρθρο τιμολογίου", cb)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); f.addRow(bb)
+        d.setMinimumWidth(520)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            ms["name"] = e_n.text().strip() or ms.get("name", ""); ms["item"] = cb.currentData() or ""
+            self._save()
+
+    def delete(self):
+        s_ = self._sel()
+        if not s_ or self.win.readonly:
+            return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή {len(s_)} μετρήσεων;") != QMessageBox.StandardButton.Yes:
+            return
+        ids = {m["id"] for m in s_}
+        self.p["measure"] = [m for m in self.p.get("measure", []) if m["id"] not in ids]
+        self._save()
+
+    def _hint(self):
+        k = meas_scale(self.p)
+        bits = [tr(f"📏 Κλίμακα: <b>1 px = {k * 100:.2f} cm</b>") if k else tr("📏 <b style='color:#c0392b'>Χωρίς κλίμακα</b> – πάτα «📏 Κλίμακα»")]
+        if self.mode:
+            bits.append({"scale": tr(f"Κλικ στο σημείο {len(self.pts) + 1} από 2"),
+                         "len": tr(f"Σημεία: {len(self.pts)} · διπλό κλικ ή ✔ = τέλος"),
+                         "area": tr(f"Κορυφές: {len(self.pts)} · διπλό κλικ ή ✔ = τέλος"),
+                         "count": tr(f"Τεμάχια: {len(self.pts)} · ✔ = τέλος")}[self.mode])
+        self.lbl.setText(" &nbsp;·&nbsp; ".join(bits))
+
+    def refresh(self):
+        if not self.p:
+            return
+        items = {x["id"]: x for x in (self.p.get("pay") or {}).get("items", [])}
+        sel = {m["id"] for m in self._sel()}
+        self.t.blockSignals(True); self.t.clear()
+        for m in self.p.get("measure", []):
+            v_ = meas_value(self.p, m)
+            it = items.get(m.get("item"))
+            w_ = QTreeWidgetItem([m.get("name", ""), MEAS_TYPES.get(m.get("type"), ("", ""))[0],
+                                  "—" if v_ is None else f"{v_:,.2f}".replace(",", " "), MEAS_TYPES.get(m.get("type"), ("", ""))[1],
+                                  (f"{it.get('code', '')} {it.get('desc', '')}".strip() if it else "")])
+            w_.setData(0, Qt.ItemDataRole.UserRole, m["id"])
+            w_.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.t.addTopLevelItem(w_)
+            w_.setSelected(m["id"] in sel)
+        for c_ in range(4):
+            self.t.resizeColumnToContents(c_)
+        self.t.blockSignals(False)
+        self._hint(); self.draw()
+
+    def draw(self):
+        sc = self.view.scene(); sc.clear()
+        pl = self.p.get("plan") or {}
+        path = self.win.store.photo_path(pl["image"]) if pl.get("image") else None
+        if not path or not os.path.isfile(path):
+            t_ = sc.addText(tr("🗺 Χωρίς κάτοψη – βάλ' την στην καρτέλα «🗺 Κάτοψη».")); t_.setDefaultTextColor(QColor("#777"))
+            return
+        if getattr(self, "_pm_path", None) != path:
+            self._pm, self._pm_path, self._fitted = QPixmap(path), path, False
+        pm = self._pm
+        sc.addPixmap(pm); sc.setSceneRect(QRectF(pm.rect()))
+        W, H = pm.width(), pm.height()
+        lw = max(2.0, min(W, H) / 350)
+        sel = {m["id"] for m in self._sel()}
+
+        def poly(pts, col, closed, width, mid=None, label="", dots=False):
+            qp = [QPointF(x * W, y * H) for x, y in pts]
+            pen = QPen(QColor(col), width); pen.setCosmetic(False)
+            if dots:
+                it = sc.addRect(0, 0, 0, 0, QPen(Qt.PenStyle.NoPen))
+            elif closed and len(qp) >= 3:
+                c_ = QColor(col); c_.setAlpha(60)
+                it = sc.addPolygon(QPolygonF(qp), pen, QBrush(c_))
+            else:
+                pp = QPainterPath()
+                if qp:
+                    pp.moveTo(qp[0])
+                    for q_ in qp[1:]:
+                        pp.lineTo(q_)
+                it = sc.addPath(pp, pen)
+            it.setZValue(2)
+            for q_ in qp:
+                d_ = width * (4 if dots else 1.6)
+                sc.addEllipse(q_.x() - d_, q_.y() - d_, 2 * d_, 2 * d_, QPen(QColor("#fff"), 1), QBrush(QColor(col))).setZValue(3)
+            if label and qp:
+                cx = sum(q_.x() for q_ in qp) / len(qp); cy = sum(q_.y() for q_ in qp) / len(qp)
+                tx = sc.addSimpleText(label)
+                f_ = tx.font(); f_.setBold(True); f_.setPointSizeF(max(7.0, min(W, H) / 70)); tx.setFont(f_)
+                br = tx.boundingRect()
+                bg = sc.addRect(cx - br.width() / 2 - 4, cy - br.height() / 2 - 2, br.width() + 8, br.height() + 4,
+                                QPen(QColor(col), 1), QBrush(QColor(255, 255, 255, 225)))
+                bg.setZValue(4); tx.setPos(cx - br.width() / 2, cy - br.height() / 2); tx.setZValue(5)
+        for i, m in enumerate(self.p.get("measure", [])):
+            col = MEAS_COLORS[i % len(MEAS_COLORS)]
+            v_ = meas_value(self.p, m)
+            lab = f"{m.get('name', '')}: {'—' if v_ is None else f'{v_:,.2f}'.replace(',', ' ')} {MEAS_TYPES.get(m.get('type'), ('', ''))[1]}"
+            poly(m.get("pts", []), col, m.get("type") == "area", lw * (2 if m["id"] in sel else 1),
+                 label=lab if (m["id"] in sel or not sel) else "", dots=m.get("type") == "count")
+        sc_ = pl.get("scale")
+        if sc_:
+            poly([sc_["p1"], sc_["p2"]], "#7f8c8d", False, lw * 0.8, label=f"{sc_['m']:g} m")
+        if self.mode and self.pts:
+            poly(self.pts, "#ff00aa", self.mode == "area", lw * 1.5, dots=self.mode == "count")
+        if not getattr(self, "_fitted", False):
+            self._fitted = True
+            QTimer.singleShot(0, lambda: self.view.fitInView(sc.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio))
+
+    def xlsx(self):
+        fn, _ = QFileDialog.getSaveFileName(self, "Excel", self.win._docs(
+            f"{hs_fname(self.p['name'])}_Μετρήσεις_{dt.date.today():%Y%m%d}.xlsx"), "Excel (*.xlsx)")
+        if not fn:
+            return
+        fn = fn if fn.lower().endswith(".xlsx") else fn + ".xlsx"
+        import openpyxl
+        items = {x["id"]: x for x in (self.p.get("pay") or {}).get("items", [])}
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Μετρήσεις"
+        ws.append(["Μέτρηση", "Τύπος", "Τιμή", "Μονάδα", "Άρθρο", "Σημεία", "Από", "Ημ/νία"])
+        for m in self.p.get("measure", []):
+            it = items.get(m.get("item")) or {}
+            ws.append([m.get("name"), MEAS_TYPES.get(m.get("type"), ("", ""))[0][2:], meas_value(self.p, m),
+                       MEAS_TYPES.get(m.get("type"), ("", ""))[1], f"{it.get('code', '')} {it.get('desc', '')}".strip(),
+                       len(m.get("pts", [])), m.get("by", ""), m.get("date", "")])
+        for i, w_ in enumerate([30, 14, 12, 8, 50, 8, 16, 12]):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w_
+        wb.save(fn)
+        self.win._archive(fn, "exports", self.p); self.win.open_file(fn)
+
+
+class PayItemDialog(QDialog):
+    """💶 Άρθρο τιμολογίου + με ποιες εργασίες δένει (οι ποσότητες του ημερολογίου τους προτείνονται)."""
+
+    def __init__(self, win, p, it=None):
+        super().__init__(win)
+        self.setWindowTitle("💶 Άρθρο τιμολογίου")
+        f = QFormLayout(self)
+        self.e_code = QLineEdit((it or {}).get("code", "")); f.addRow("Κωδικός / α/α", self.e_code)
+        self.e_desc = QLineEdit((it or {}).get("desc", "")); f.addRow("Περιγραφή *", self.e_desc)
+        self.e_unit = QComboBox(); self.e_unit.setEditable(True)
+        self.e_unit.addItems(["m", "m²", "m³", "kg", "t", "τεμ.", "κατ' αποκοπή", "ημ.", "ώρα"])
+        self.e_unit.setCurrentText((it or {}).get("unit", "m³")); f.addRow("Μονάδα", self.e_unit)
+        self.e_price = QDoubleSpinBox(); self.e_price.setRange(0, 1e9); self.e_price.setDecimals(2); self.e_price.setSuffix(" €")
+        self.e_price.setValue(float((it or {}).get("price") or 0)); f.addRow("Τιμή μονάδας", self.e_price)
+        self.e_qty = QDoubleSpinBox(); self.e_qty.setRange(0, 1e9); self.e_qty.setDecimals(3)
+        self.e_qty.setValue(float((it or {}).get("qty") or 0)); f.addRow("Ποσότητα σύμβασης", self.e_qty)
+        self.lst = QListWidget()
+        kinds = {}
+        for t in p.get("tasks", []):
+            kinds.setdefault(_kind(t.get("name")), t.get("name"))
+        have = set((it or {}).get("kinds", []))
+        for k, nm in sorted(kinds.items(), key=lambda kv: kv[0]):
+            li = QListWidgetItem(re.sub(r"\([^()]*\)\s*$", "", nm).strip())
+            li.setData(Qt.ItemDataRole.UserRole, k)
+            li.setCheckState(Qt.CheckState.Checked if k in have else Qt.CheckState.Unchecked)
+            self.lst.addItem(li)
+        self.lst.setMinimumHeight(180)
+        f.addRow("🔗 Εργασίες (ποσότητες ημερολογίου)", self.lst)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok); bb.rejected.connect(self.reject); f.addRow(bb)
+        self.setMinimumWidth(620)
+
+    def _ok(self):
+        if not self.e_desc.text().strip():
+            QMessageBox.warning(self, "💶", "Γράψε περιγραφή."); return
+        self.accept()
+
+    def values(self):
+        return {"code": self.e_code.text().strip(), "desc": " ".join(self.e_desc.text().split()),
+                "unit": self.e_unit.currentText().strip(), "price": self.e_price.value(), "qty": self.e_qty.value() or "",
+                "kinds": [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count())
+                          if self.lst.item(i).checkState() == Qt.CheckState.Checked]}
+
+
+class PayCertDialog(QDialog):
+    """💶 Πιστοποίηση: ποσότητες περιόδου ανά άρθρο (πρόταση από ημερολόγιο / μετρήσεις, διορθώνονται με το χέρι)."""
+
+    def __init__(self, win, p, cert):
+        super().__init__(win)
+        self.win, self.p, self.c = win, p, cert
+        self.setWindowTitle(f"💶 Πιστοποίηση {cert.get('no')} – {cert.get('sub') or 'όλο το έργο'}")
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+        self.d1 = QDateEdit(); self.d2 = QDateEdit()
+        for w_, k in ((self.d1, "from"), (self.d2, "to")):
+            w_.setCalendarPopup(True); w_.setDisplayFormat("dd/MM/yyyy")
+            d_ = dt.date.fromisoformat(cert.get(k) or today_iso()); w_.setDate(QDate(d_.year, d_.month, d_.day))
+        h.addWidget(QLabel("Περίοδος")); h.addWidget(self.d1); h.addWidget(QLabel("έως")); h.addWidget(self.d2)
+        self.c_st = QComboBox()
+        for k, t in (("draft", "📝 Πρόχειρη"), ("sent", "📤 Υποβλήθηκε"), ("ok", "✅ Εγκρίθηκε")):
+            self.c_st.addItem(t, k)
+        self.c_st.setCurrentIndex(max(0, self.c_st.findData(cert.get("status", "draft"))))
+        h.addSpacing(12); h.addWidget(self.c_st); h.addStretch()
+        b = QPushButton("🔄 Από ημερολόγιο"); b.setToolTip("Ποσότητες της περιόδου από το ημερολόγιο (για τα άρθρα με συνδεδεμένες εργασίες)")
+        b.clicked.connect(self.from_diary); h.addWidget(b)
+        b = QPushButton("📐 Από μετρήσεις"); b.setToolTip("Μετρημένο σύνολο − ό,τι έχει ήδη πιστοποιηθεί")
+        b.clicked.connect(self.from_meas); h.addWidget(b)
+        v.addLayout(h)
+        self.tbl = QTableWidget(0, 9)
+        self.tbl.setHorizontalHeaderLabels(["Κωδ.", "Περιγραφή", "Μον.", "Τιμή €", "Σύμβαση", "Προηγ.", "Περίοδος", "Σωρευτ.", "Ποσό €"])
+        self.tbl.verticalHeader().setVisible(False)
+        hh = self.tbl.horizontalHeader(); hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        v.addWidget(self.tbl, 1)
+        self.lbl = QLabel(); f_ = self.lbl.font(); f_.setBold(True); f_.setPointSizeF(f_.pointSizeF() + 1); self.lbl.setFont(f_)
+        v.addWidget(self.lbl)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); v.addWidget(bb)
+        self.items = pay_data(p)["items"]
+        self.qty = {ln["item"]: float(ln.get("qty") or 0) for ln in cert.get("lines", [])}
+        self._fill()
+        self.tbl.itemChanged.connect(self._edited)
+        self.resize(1180, 640)
+
+    def _fill(self):
+        self.tbl.blockSignals(True)
+        self.tbl.setRowCount(0)
+        tot = cum = 0.0
+        for it in self.items:
+            r = self.tbl.rowCount(); self.tbl.insertRow(r)
+            q = self.qty.get(it["id"], 0.0)
+            pr = pay_prev(self.p, self.c, it["id"])
+            price = float(it.get("price") or 0)
+            vals = [it.get("code", ""), it.get("desc", ""), it.get("unit", ""), f"{price:,.2f}",
+                    f"{float(it.get('qty') or 0):,.3f}" if it.get("qty") else "", f"{pr:,.3f}", f"{q:g}", f"{pr + q:,.3f}",
+                    f"{q * price:,.2f}"]
+            for c_, t_ in enumerate(vals):
+                w_ = QTableWidgetItem(t_)
+                if c_ != 6:
+                    w_.setFlags(w_.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                else:
+                    w_.setBackground(QColor("#fff8dc"))
+                if c_ >= 3:
+                    w_.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                if c_ == 7 and it.get("qty") and pr + q > float(it["qty"]) + 1e-9:
+                    w_.setForeground(QColor("#c0392b")); w_.setToolTip("Πάνω από την ποσότητα σύμβασης")
+                self.tbl.setItem(r, c_, w_)
+            tot += q * price; cum += (pr + q) * price
+        self.tbl.resizeColumnsToContents()
+        self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.lbl.setText(tr(f"Περίοδος: {tot:,.2f} € · Σωρευτικά: {cum:,.2f} €"))
+        self.tbl.blockSignals(False)
+
+    def _edited(self, w_):
+        if w_.column() != 6:
+            return
+        it = self.items[w_.row()]
+        try:
+            self.qty[it["id"]] = float(w_.text().replace(" ", "").replace(",", "."))
+        except ValueError:
+            self.qty[it["id"]] = 0.0
+        self._fill()
+
+    def from_diary(self):
+        d1, d2 = self.d1.date().toPyDate().isoformat(), self.d2.date().toPyDate().isoformat()
+        n = 0
+        for it in self.items:
+            if it.get("kinds"):
+                self.qty[it["id"]] = pay_diary_qty(self.p, it, d1, d2, self.c.get("sub", "")); n += 1
+        self._fill()
+        if not n:
+            QMessageBox.information(self, "💶", "Κανένα άρθρο δεν είναι συνδεδεμένο με εργασίες (✏️ άρθρο → 🔗 Εργασίες).")
+
+    def from_meas(self):
+        for it in self.items:
+            m = pay_measured(self.p, it["id"])
+            if m:
+                self.qty[it["id"]] = max(0.0, round(m - pay_prev(self.p, self.c, it["id"]), 3))
+        self._fill()
+
+    def apply(self):
+        self.c["from"] = self.d1.date().toPyDate().isoformat()
+        self.c["to"] = self.d2.date().toPyDate().isoformat()
+        self.c["status"] = self.c_st.currentData()
+        self.c["lines"] = [{"item": k, "qty": q} for k, q in self.qty.items() if q]
+
+
+def build_pay_pdf(path, p, cert):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import ParagraphStyle
+    _register_fonts()
+    st = ParagraphStyle("n", fontName="DejaVu", fontSize=8, leading=10)
+    sb = ParagraphStyle("b", parent=st, fontName="DejaVu-Bold")
+    sh = ParagraphStyle("h", fontName="DejaVu-Bold", fontSize=15, leading=19)
+    W, H = landscape(A4)
+    doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm, bottomMargin=12 * mm)
+    rows, tot, cum = pay_cert_totals(p, cert)
+    esc = lambda t: html.escape(str(t or ""))
+    fmt = lambda v, d=2: f"{v:,.{d}f}".replace(",", " ")
+    period = f"{cert.get('from', '')[8:10]}/{cert.get('from', '')[5:7]}/{cert.get('from', '')[:4]} – " \
+             f"{cert.get('to', '')[8:10]}/{cert.get('to', '')[5:7]}/{cert.get('to', '')[:4]}"
+    story = [Paragraph(f"Πιστοποίηση εργασιών αρ. {cert.get('no')}", sh),
+             Paragraph(esc(f"{p.get('name', '')}  ·  {cert.get('sub') or 'όλο το έργο'}  ·  περίοδος {period}"), st),
+             Spacer(1, 5 * mm)]
+    data = [[Paragraph(x, sb) for x in ("Κωδ.", "Περιγραφή", "Μον.", "Τιμή €", "Σύμβαση", "Προηγ.", "Περιόδου", "Σωρευτ.",
+                                        "Ποσό περιόδου €", "Σωρευτ. €")]]
+    for r in rows:
+        it = r["item"]
+        data.append([Paragraph(esc(it.get("code")), st), Paragraph(esc(it.get("desc")), st), Paragraph(esc(it.get("unit")), st),
+                     fmt(float(it.get("price") or 0)), fmt(r["contract"], 3) if r["contract"] else "", fmt(r["prev"], 3),
+                     fmt(r["qty"], 3), fmt(r["cum"], 3), fmt(r["amount"]), fmt(r["cum_amount"])])
+    data.append(["", Paragraph("<b>ΣΥΝΟΛΟ</b>", st), "", "", "", "", "", "", fmt(tot), fmt(cum)])
+    cw = [18, 90, 14, 20, 20, 20, 20, 20, 26, 26]
+    t = Table(data, colWidths=[c * (W - 24 * mm) / sum(cw) for c in cw], repeatRows=1)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c8ced6")),
+                           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe7f1")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("FONTNAME", (0, 1), (-1, -1), "DejaVu"), ("FONTSIZE", (0, 1), (-1, -1), 8),
+                           ("ALIGN", (3, 1), (-1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "DejaVu-Bold"),
+                           ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f4f6f8"))]))
+    story += [t, Spacer(1, 14 * mm),
+              Table([[Paragraph("Ο Υπεργολάβος", st), Paragraph("Ο Επιβλέπων / Site Manager", st)]], colWidths=[(W - 24 * mm) / 2] * 2)]
+    doc.build(story)
+
+
+class PayPanel(QWidget):
+    """💶 Επιμετρήσεις: τιμολόγιο άρθρων και πιστοποιήσεις (PDF / Excel)."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        v = QVBoxLayout(self)
+        self.tabs = QTabWidget(); v.addWidget(self.tabs)
+        # τιμολόγιο
+        w1 = QWidget(); l1 = QVBoxLayout(w1); h1 = QHBoxLayout()
+
+        def btn(lay, t_, f_, tip="", edit=True):
+            b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); lay.addWidget(b)
+            if edit:
+                win.edit_widgets.append(b)
+            return b
+        btn(h1, "➕ Άρθρο", self.item_new)
+        btn(h1, "✏️", self.item_edit, "Επεξεργασία (ή διπλό κλικ)").setFixedWidth(38)
+        btn(h1, "🗑", self.item_del).setFixedWidth(38)
+        btn(h1, "📥 Εισαγωγή (Excel / CSV / PDF)…", self.item_import,
+            "Τιμολόγιο σύμβασης από Excel/CSV ή PDF (το PDF διαβάζεται με Docling – εγκαθίσταται μόνο του την 1η φορά)")
+        h1.addStretch()
+        self.lbl1 = QLabel(); h1.addWidget(self.lbl1)
+        l1.addLayout(h1)
+        self.t_items = QTreeWidget()
+        self.t_items.setHeaderLabels(["Κωδ.", "Περιγραφή", "Μον.", "Τιμή €", "Σύμβαση", "🔗 Εργασίες", "📐 Μετρημένο", "📓 Ημερολόγιο",
+                                      "✅ Πιστοποιημένο", "%"])
+        self.t_items.setRootIsDecorated(False); self.t_items.setAlternatingRowColors(True)
+        self.t_items.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.t_items.itemDoubleClicked.connect(lambda *_: self.item_edit())
+        l1.addWidget(self.t_items, 1)
+        self.tabs.addTab(w1, "📋 Τιμολόγιο")
+        # πιστοποιήσεις
+        w2 = QWidget(); l2 = QVBoxLayout(w2); h2 = QHBoxLayout()
+        btn(h2, "➕ Νέα πιστοποίηση", self.cert_new)
+        btn(h2, "✏️ Άνοιγμα", self.cert_edit, "Ή διπλό κλικ")
+        btn(h2, "🗑", self.cert_del).setFixedWidth(38)
+        h2.addStretch()
+        btn(h2, "📄 PDF", self.cert_pdf, edit=False)
+        btn(h2, "📊 Excel", self.cert_xlsx, edit=False)
+        l2.addLayout(h2)
+        self.t_certs = QTreeWidget()
+        self.t_certs.setHeaderLabels(["Αρ.", "Περίοδος", "Υπεργολάβος", "Ποσό περιόδου €", "Σωρευτικά €", "Κατάσταση"])
+        self.t_certs.setRootIsDecorated(False); self.t_certs.setAlternatingRowColors(True)
+        self.t_certs.itemDoubleClicked.connect(lambda *_: self.cert_edit())
+        l2.addWidget(self.t_certs, 1)
+        self.tabs.addTab(w2, "🧾 Πιστοποιήσεις")
+
+    @property
+    def p(self):
+        return self.win.project
+
+    def _save(self, msg=""):
+        self.win._save(); self.win.sync_soon(); self.refresh()
+        if msg:
+            self.win.statusBar().showMessage(msg, 6000)
+
+    def refresh(self):
+        p = self.p
+        if not p:
+            return
+        pay = p.get("pay") or {}
+        certd = {}
+        for c in pay.get("certs", []):
+            for ln in c.get("lines", []):
+                certd[ln["item"]] = certd.get(ln["item"], 0) + float(ln.get("qty") or 0)
+        d1 = min([e.get("date", "") for e in p.get("log", []) if e.get("date")] or [today_iso()])
+        kinds = {}
+        for t in p.get("tasks", []):
+            kinds.setdefault(_kind(t.get("name")), re.sub(r"\([^()]*\)\s*$", "", t.get("name", "")).strip())
+        self.t_items.clear()
+        tot_c = tot_v = 0.0
+        for it in pay.get("items", []):
+            price = float(it.get("price") or 0)
+            cq = float(it.get("qty") or 0)
+            dq = pay_diary_qty(p, it, d1, today_iso()) if it.get("kinds") else None
+            mq = pay_measured(p, it["id"])
+            ce = certd.get(it["id"], 0.0)
+            w_ = QTreeWidgetItem([it.get("code", ""), it.get("desc", ""), it.get("unit", ""), f"{price:,.2f}",
+                                  f"{cq:,.3f}" if cq else "", ", ".join(kinds.get(k, k) for k in it.get("kinds", [])),
+                                  f"{mq:,.3f}" if mq else "", "" if dq is None else f"{dq:,.3f}", f"{ce:,.3f}" if ce else "",
+                                  f"{ce / cq * 100:.0f}%" if cq else ""])
+            w_.setData(0, Qt.ItemDataRole.UserRole, it["id"])
+            for c_ in (3, 4, 6, 7, 8, 9):
+                w_.setTextAlignment(c_, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.t_items.addTopLevelItem(w_)
+            tot_c += cq * price; tot_v += ce * price
+        for c_ in range(self.t_items.columnCount()):
+            self.t_items.resizeColumnToContents(c_)
+            self.t_items.setColumnWidth(c_, min(self.t_items.columnWidth(c_) + 10, 420 if c_ == 1 else 260))
+        self.lbl1.setText(tr(f"Σύμβαση: <b>{tot_c:,.2f} €</b> · Πιστοποιημένα: <b>{tot_v:,.2f} €</b>"))
+        self.t_certs.clear()
+        stl = {"draft": "📝 Πρόχειρη", "sent": "📤 Υποβλήθηκε", "ok": "✅ Εγκρίθηκε"}
+        for c in sorted(pay.get("certs", []), key=lambda c: (c.get("sub", ""), c.get("no", 0))):
+            _r, tot, cum = pay_cert_totals(p, c)
+            w_ = QTreeWidgetItem([str(c.get("no")), f"{c.get('from', '')[8:10]}/{c.get('from', '')[5:7]} – "
+                                  f"{c.get('to', '')[8:10]}/{c.get('to', '')[5:7]}/{c.get('to', '')[:4]}",
+                                  c.get("sub") or "— όλο το έργο", f"{tot:,.2f}", f"{cum:,.2f}", stl.get(c.get("status"), "")])
+            w_.setData(0, Qt.ItemDataRole.UserRole, c["id"])
+            for c_ in (3, 4):
+                w_.setTextAlignment(c_, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.t_certs.addTopLevelItem(w_)
+        for c_ in range(self.t_certs.columnCount()):
+            self.t_certs.resizeColumnToContents(c_)
+
+    def _sel_items(self):
+        ids = {w_.data(0, Qt.ItemDataRole.UserRole) for w_ in self.t_items.selectedItems()}
+        return [x for x in pay_data(self.p)["items"] if x["id"] in ids]
+
+    def _sel_cert(self):
+        w_ = self.t_certs.currentItem()
+        cid = w_.data(0, Qt.ItemDataRole.UserRole) if w_ else None
+        return next((c for c in pay_data(self.p)["certs"] if c["id"] == cid), None)
+
+    def item_new(self):
+        if self.win.readonly or not self.win.need("plan"):
+            return
+        d = PayItemDialog(self.win, self.p)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            pay_data(self.p)["items"].append(dict(d.values(), id=new_id()))
+            self._save()
+
+    def item_edit(self):
+        s_ = self._sel_items()
+        if len(s_) != 1 or self.win.readonly or not self.win.need("plan"):
+            return
+        d = PayItemDialog(self.win, self.p, s_[0])
+        if d.exec() == QDialog.DialogCode.Accepted:
+            s_[0].update(d.values()); self._save()
+
+    def item_del(self):
+        s_ = self._sel_items()
+        if not s_ or self.win.readonly or not self.win.need("plan"):
+            return
+        used = {ln["item"] for c in pay_data(self.p)["certs"] for ln in c.get("lines", [])}
+        if any(x["id"] in used for x in s_):
+            QMessageBox.information(self, "🗑", "Κάποια άρθρα υπάρχουν σε πιστοποιήσεις – δεν σβήνονται."); return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή {len(s_)} άρθρων;") != QMessageBox.StandardButton.Yes:
+            return
+        ids = {x["id"] for x in s_}
+        pay_data(self.p)["items"] = [x for x in pay_data(self.p)["items"] if x["id"] not in ids]
+        self._save()
+
+    def item_import(self):
+        if self.win.readonly or not self.win.need("plan"):
+            return
+        fn, _ = QFileDialog.getOpenFileName(self, "Τιμολόγιο σύμβασης", "", "Τιμολόγιο (*.xlsx *.xlsm *.csv *.pdf)")
+        if not fn:
+            return
+        if fn.lower().endswith(".pdf"):
+            self.win.statusBar().showMessage("📄 Ανάγνωση PDF με Docling… (η 1η φορά κατεβάζει τα μοντέλα – μερικά λεπτά)")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            rows = pay_import_file(fn)
+        except Exception as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "📥", f"Δεν διαβάστηκε:\n{ex}"); return
+        QApplication.restoreOverrideCursor()
+        if not rows:
+            QMessageBox.information(self, "📥", "Δεν βρέθηκε πίνακας με στήλες «Περιγραφή» και «Τιμή» / «Μονάδα»."); return
+        prev = "\n".join(f"• {r['code']} {r['desc'][:60]} · {r['unit']} · {r['price']:,.2f} €" for r in rows[:8])
+        if QMessageBox.question(self, "📥", f"Βρέθηκαν {len(rows)} άρθρα:\n\n{prev}\n{'…' if len(rows) > 8 else ''}\n\nΕισαγωγή;") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        items = pay_data(self.p)["items"]
+        have = {(_sfold(x.get("code")), _sfold(x.get("desc"))) for x in items}
+        new = [r for r in rows if (_sfold(r["code"]), _sfold(r["desc"])) not in have]
+        items.extend(new)
+        self._save(f"📥 {len(new)} άρθρα")
+
+    def cert_new(self):
+        if self.win.readonly or not self.win.need("plan"):
+            return
+        if not pay_data(self.p)["items"]:
+            QMessageBox.information(self, "💶", "Πρώτα το τιμολόγιο: «➕ Άρθρο» ή «📥 Εισαγωγή»."); return
+        subs = [""] + sorted({s.get("name") for s in self.p.get("subs", []) or [] if isinstance(s, dict) and s.get("name")}, key=_sfold)
+        sub, ok = QInputDialog.getItem(self, "💶 Νέα πιστοποίηση", "Υπεργολάβος (κενό = όλο το έργο):", subs, 0, True)
+        if not ok:
+            return
+        sub = sub.strip()
+        certs = pay_data(self.p)["certs"]
+        mine = [c for c in certs if c.get("sub", "") == sub]
+        last_to = max([c.get("to", "") for c in mine] or [""])
+        d1 = (dt.date.fromisoformat(last_to) + dt.timedelta(days=1)).isoformat() if last_to else \
+            min([e.get("date", "") for e in self.p.get("log", []) if e.get("date")] or [today_iso()])
+        c = {"id": new_id(), "no": max([x.get("no") or 0 for x in mine] + [0]) + 1, "sub": sub, "from": d1, "to": today_iso(),
+             "status": "draft", "lines": [], "by": _lg_me(self.win), "created": today_iso()}
+        d = PayCertDialog(self.win, self.p, c)
+        d.from_diary() if any(it.get("kinds") for it in pay_data(self.p)["items"]) else None
+        if d.exec() == QDialog.DialogCode.Accepted:
+            d.apply(); certs.append(c); self._save(f"🧾 Πιστοποίηση {c['no']}")
+
+    def cert_edit(self):
+        c = self._sel_cert()
+        if c is None or self.win.readonly:
+            return
+        d = PayCertDialog(self.win, self.p, c)
+        if d.exec() == QDialog.DialogCode.Accepted and self.win.need("plan"):
+            d.apply(); self._save()
+
+    def cert_del(self):
+        c = self._sel_cert()
+        if c is None or self.win.readonly or not self.win.need("plan"):
+            return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή της πιστοποίησης {c.get('no')};") == QMessageBox.StandardButton.Yes:
+            pay_data(self.p)["certs"].remove(c); self._save()
+
+    def _fn(self, ext, c):
+        fn, _ = QFileDialog.getSaveFileName(self, "Πιστοποίηση", self.win._docs(
+            f"{hs_fname(self.p['name'])}_Πιστοποίηση_{c.get('no')}{('_' + hs_fname(c['sub'])) if c.get('sub') else ''}.{ext}"),
+            f"{ext.upper()} (*.{ext})")
+        return (fn if fn.lower().endswith("." + ext) else fn + "." + ext) if fn else ""
+
+    def cert_pdf(self):
+        c = self._sel_cert()
+        if c is None:
+            QMessageBox.information(self, "📄", "Διάλεξε πιστοποίηση."); return
+        fn = self._fn("pdf", c)
+        if fn:
+            build_pay_pdf(fn, self.p, c); self.win._archive(fn, "exports", self.p); self.win.open_file(fn)
+
+    def cert_xlsx(self):
+        c = self._sel_cert()
+        if c is None:
+            QMessageBox.information(self, "📊", "Διάλεξε πιστοποίηση."); return
+        fn = self._fn("xlsx", c)
+        if not fn:
+            return
+        import openpyxl
+        from openpyxl.styles import Font
+        rows, tot, cum = pay_cert_totals(self.p, c)
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = f"Πιστοποίηση {c.get('no')}"
+        ws.append([f"{self.p.get('name', '')} – Πιστοποίηση {c.get('no')} – {c.get('sub') or 'όλο το έργο'} – {c.get('from')} έως {c.get('to')}"])
+        ws.append([])
+        ws.append(["Κωδ.", "Περιγραφή", "Μον.", "Τιμή €", "Σύμβαση", "Προηγ.", "Περιόδου", "Σωρευτ.", "Ποσό περιόδου €", "Σωρευτ. €"])
+        for cell in ws[3]:
+            cell.font = Font(bold=True)
+        for i, r in enumerate(rows, start=4):
+            it = r["item"]
+            ws.append([it.get("code"), it.get("desc"), it.get("unit"), float(it.get("price") or 0), r["contract"] or None,
+                       r["prev"], r["qty"], f"=F{i}+G{i}", f"=G{i}*D{i}", f"=H{i}*D{i}"])
+        n = 3 + len(rows)
+        ws.append(["", "ΣΥΝΟΛΟ", "", "", "", "", "", "", f"=SUM(I4:I{n})", f"=SUM(J4:J{n})"])
+        for cell in ws[n + 1]:
+            cell.font = Font(bold=True)
+        for i, w_ in enumerate([10, 60, 8, 12, 12, 12, 12, 12, 16, 16]):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w_
+        for row in ws.iter_rows(min_row=4, max_row=n + 1, min_col=4, max_col=10):
+            for cell in row:
+                cell.number_format = "#,##0.00"
+        wb.save(fn); self.win._archive(fn, "exports", self.p); self.win.open_file(fn)
+
+
+def _next_rev(r):
+    r = str(r or "").strip()
+    if not r:
+        return "A"
+    m_ = re.match(r"^(.*?)(\d+)$", r)
+    if m_:
+        return f"{m_.group(1)}{int(m_.group(2)) + 1:0{len(m_.group(2))}d}"
+    if r[-1].isalpha() and r[-1].upper() != "Z":
+        return r[:-1] + chr(ord(r[-1]) + 1)
+    return r + "1"
+
+
+class DrawingsPanel(QWidget):
+    """🗂 Σχέδια & αναθεωρήσεις: μητρώο, νέα αναθεώρηση, ιστορικό – στο κινητό ανοίγει πάντα η τελευταία."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        v = QVBoxLayout(self); h = QHBoxLayout()
+
+        def btn(t_, f_, tip="", edit=True):
+            b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); h.addWidget(b)
+            if edit:
+                win.edit_widgets.append(b)
+            return b
+        btn("➕ Σχέδια…", self.add, "Ένα ή πολλά αρχεία (PDF / DWG / DXF / εικόνες) – το καθένα γίνεται σχέδιο")
+        btn("🆕 Νέα αναθεώρηση…", self.new_rev, "Νέο αρχείο για το επιλεγμένο σχέδιο (Rev A → B → C …)")
+        btn("📂 Άνοιγμα", self.open_latest, "Η τελευταία αναθεώρηση (ή διπλό κλικ)", edit=False)
+        btn("🕘 Ιστορικό", self.history, "Όλες οι αναθεωρήσεις του σχεδίου", edit=False)
+        btn("✏️", self.edit, "Αριθμός / τίτλος / ειδικότητα").setFixedWidth(38)
+        btn("🗑", self.delete).setFixedWidth(38)
+        h.addSpacing(8)
+        self.q = QLineEdit(); self.q.setPlaceholderText("🔍 Αναζήτηση…"); self.q.textChanged.connect(lambda _t: self.refresh())
+        h.addWidget(self.q, 1)
+        v.addLayout(h)
+        self.t = QTreeWidget()
+        self.t.setHeaderLabels(["Αρ. σχεδίου", "Τίτλος", "Ειδικότητα", "Rev", "Ημ/νία", "Αναθ.", "Σημείωση"])
+        self.t.setRootIsDecorated(False); self.t.setAlternatingRowColors(True); self.t.setSortingEnabled(True)
+        self.t.itemDoubleClicked.connect(lambda *_: self.open_latest())
+        v.addWidget(self.t, 1)
+
+    @property
+    def p(self):
+        return self.win.project
+
+    def _save(self, msg=""):
+        self.win._save(); self.win.sync_soon(); self.refresh()
+        if msg:
+            self.win.statusBar().showMessage(msg, 6000)
+
+    def _sel(self):
+        w_ = self.t.currentItem()
+        did = w_.data(0, Qt.ItemDataRole.UserRole) if w_ else None
+        return next((d for d in self.p.get("drawings", []) if d["id"] == did), None)
+
+    def refresh(self):
+        if not self.p:
+            return
+        q = _sfold(self.q.text().strip())
+        self.t.setSortingEnabled(False); self.t.clear()
+        for x in drawings_view(self.p):
+            row = [x["no"], x["title"], x["disc"], ("🆕 " if x["new"] else "") + x["rev"],
+                   f"{x['date'][8:10]}/{x['date'][5:7]}/{x['date'][:4]}" if x["date"] else "", str(x["n"]), x["note"]]
+            if q and q not in _sfold(" ".join(row)):
+                continue
+            w_ = SortItem(row); w_.setData(0, Qt.ItemDataRole.UserRole, x["id"])
+            w_.setData(4, SORT_ROLE, x["date"])
+            if x["new"]:
+                w_.setForeground(3, QBrush(QColor("#e67e22")))
+            self.t.addTopLevelItem(w_)
+        self.t.setSortingEnabled(True)
+        for c_ in range(self.t.columnCount() - 1):
+            self.t.resizeColumnToContents(c_); self.t.setColumnWidth(c_, min(self.t.columnWidth(c_) + 12, 420))
+
+    def _store(self, src, d, rev):
+        ext = os.path.splitext(src)[1].lower()
+        name = f"{hs_fname(d.get('no') or d.get('title') or 'drw')}_Rev{hs_fname(rev)}_{new_id()[:6]}{ext}"
+        dst_dir = os.path.join(self.win.store.photo_dir(self.p["id"]), "drw"); os.makedirs(dst_dir, exist_ok=True)
+        shutil.copy2(src, os.path.join(dst_dir, name))
+        return f"photos/{self.p['id']}/drw/{name}"
+
+    def add(self):
+        if self.win.readonly or not self.win.need("plan"):
+            return
+        files, _ = QFileDialog.getOpenFileNames(self, "Σχέδια", "", "Σχέδια (*.pdf *.dwg *.dxf *.png *.jpg *.jpeg);;Όλα (*.*)")
+        if not files:
+            return
+        disc, ok = QInputDialog.getItem(self, "🗂", "Ειδικότητα:", ["Στατικά", "Αρχιτεκτονικά", "Ηλεκτρολογικά", "Η/Μ",
+                                                                  "Τοπογραφικά", "Οδοποιία", "Αποχέτευση / ύδρευση", "Γενικά"], 0, True)
+        if not ok:
+            return
+        n = 0
+        for fp in files:
+            base = os.path.splitext(os.path.basename(fp))[0]
+            m_ = re.match(r"^([A-Za-z0-9._-]+?)[\s_-]+(.*)$", base)
+            no, title = (m_.group(1), m_.group(2).replace("_", " ")) if m_ and any(ch.isdigit() for ch in m_.group(1)) else ("", base)
+            rv = re.search(r"(?i)rev[\s_.-]*([A-Z0-9]+)", base)
+            rev = rv.group(1).upper() if rv else "A"
+            d = {"id": new_id(), "no": no, "title": title, "disc": disc.strip(), "revs": []}
+            d["revs"].append({"rev": rev, "date": today_iso(), "file": self._store(fp, d, rev), "note": "", "by": _lg_me(self.win)})
+            self.p.setdefault("drawings", []).append(d); n += 1
+        self._save(f"🗂 {n} σχέδια")
+
+    def new_rev(self):
+        d = self._sel()
+        if d is None or self.win.readonly or not self.win.need("plan"):
+            return
+        fp, _ = QFileDialog.getOpenFileName(self, f"Νέα αναθεώρηση – {d.get('no')} {d.get('title')}", "",
+                                            "Σχέδια (*.pdf *.dwg *.dxf *.png *.jpg *.jpeg);;Όλα (*.*)")
+        if not fp:
+            return
+        rev, ok = QInputDialog.getText(self, "🆕", "Αναθεώρηση:", text=_next_rev(drw_latest(d).get("rev")))
+        if not ok:
+            return
+        note, _ok = QInputDialog.getText(self, "🆕", "Τι άλλαξε; (προαιρετικό)")
+        d.setdefault("revs", []).append({"rev": rev.strip() or _next_rev(drw_latest(d).get("rev")), "date": today_iso(),
+                                         "file": self._store(fp, d, rev), "note": note.strip(), "by": _lg_me(self.win)})
+        self._save(f"🆕 {d.get('no')} Rev {rev}")
+
+    def _open(self, rel):
+        fp = self.win.store.photo_path(rel) if rel else None
+        if fp and os.path.exists(fp):
+            self.win.open_file(fp)
+        else:
+            QMessageBox.information(self, "🗂", "Το αρχείο δεν βρέθηκε σε αυτό το PC (ακόμα δεν συγχρονίστηκε;).")
+
+    def open_latest(self):
+        d = self._sel()
+        if d is not None:
+            self._open(drw_latest(d).get("file"))
+
+    def history(self):
+        d = self._sel()
+        if d is None:
+            return
+        dl = QDialog(self); dl.setWindowTitle(f"🕘 {d.get('no')} {d.get('title')}")
+        v = QVBoxLayout(dl)
+        lw = QListWidget()
+        for r in reversed(d.get("revs", [])):
+            li = QListWidgetItem(f"Rev {r.get('rev')} · {r.get('date', '')[8:10]}/{r.get('date', '')[5:7]}/{r.get('date', '')[:4]}"
+                                 f" · {r.get('by', '')}" + (f" · {r['note']}" if r.get("note") else ""))
+            li.setData(Qt.ItemDataRole.UserRole, r.get("file")); lw.addItem(li)
+        lw.itemDoubleClicked.connect(lambda li: self._open(li.data(Qt.ItemDataRole.UserRole)))
+        v.addWidget(QLabel(tr("Διπλό κλικ = άνοιγμα (πάνω η τελευταία)"))); v.addWidget(lw)
+        dl.resize(640, 380); dl.exec()
+
+    def edit(self):
+        d = self._sel()
+        if d is None or self.win.readonly or not self.win.need("plan"):
+            return
+        dl = QDialog(self); dl.setWindowTitle("🗂"); f = QFormLayout(dl)
+        e1 = QLineEdit(d.get("no", "")); e2 = QLineEdit(d.get("title", "")); e3 = QLineEdit(d.get("disc", ""))
+        f.addRow("Αρ. σχεδίου", e1); f.addRow("Τίτλος", e2); f.addRow("Ειδικότητα", e3)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dl.accept); bb.rejected.connect(dl.reject); f.addRow(bb); dl.setMinimumWidth(520)
+        if dl.exec() == QDialog.DialogCode.Accepted:
+            d.update(no=e1.text().strip(), title=e2.text().strip(), disc=e3.text().strip()); self._save()
+
+    def delete(self):
+        d = self._sel()
+        if d is None or self.win.readonly or not self.win.need("plan"):
+            return
+        if QMessageBox.question(self, "🗑", f"Διαγραφή του σχεδίου «{d.get('no')} {d.get('title')}» με όλες τις αναθεωρήσεις;") \
+                == QMessageBox.StandardButton.Yes:
+            self.p["drawings"] = [x for x in self.p.get("drawings", []) if x["id"] != d["id"]]; self._save()
+
+
 class HsPanel(QWidget):
     """🦺 Καρτέλα H&S."""
     COLS = ["Απαίτηση", "Κατάσταση", "Ημ. λήξης", "Αρχεία", "Σημειώσεις"]
@@ -24590,6 +25692,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tab_lg, "📦 Logistics")
         self.tab_punch = PunchPanel(self)
         self.tabs.addTab(self.tab_punch, "📌 Εκκρεμότητες")
+        self.tab_meas = MeasurePanel(self)
+        self.tabs.addTab(self.tab_meas, "📐 Μετρήσεις")
+        self.tab_pay = PayPanel(self)
+        self.tabs.addTab(self.tab_pay, "💶 Επιμετρήσεις")
+        self.tab_drw = DrawingsPanel(self)
+        self.tabs.addTab(self.tab_drw, "🗂 Σχέδια")
 
         # ── Tab διαγράμματα
         sa = QScrollArea(); sa.setWidgetResizable(True)
@@ -24681,10 +25789,11 @@ class MainWindow(QMainWindow):
         self._tab_ids = {"today": self.tab_today, "tasks": self.tab_tasks, "bd": self.bd, "units": self.tab_units,
                          "log": self.tab_log, "crew": self.tab_crew, "charts": self.tab_charts,
                          "weather": self.tab_weather, "library": w6, "schedule": self.viewer, "hs": self.tab_hs,
-                         "plan": self.tab_plan, "logistics": self.tab_lg, "punch": self.tab_punch}
+                         "plan": self.tab_plan, "logistics": self.tab_lg, "punch": self.tab_punch,
+                         "measure": self.tab_meas, "pay": self.tab_pay, "drawings": self.tab_drw}
         # σειρά καρτελών: Σήμερα · Χρονοδιάγραμμα · Ημερολόγιο · Καιρός · Προσωπικό · Εργασίες (· Ανάλυση · Θέσεις)
         #                 · Διαγράμματα · Βιβλιοθήκη
-        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "logistics", "punch", "plan", "tasks", "bd", "units",
+        for pos, k_ in enumerate(("today", "schedule", "log", "weather", "crew", "hs", "logistics", "punch", "drawings", "plan", "measure", "pay", "tasks", "bd", "units",
                                   "charts", "library")):
             self.tabs.tabBar().moveTab(self.tabs.indexOf(self._tab_ids[k_]), pos)
         self.tabs.setCurrentWidget(self.tab_today)
@@ -25689,6 +26798,8 @@ class MainWindow(QMainWindow):
             self.tab_lg.refresh()
         elif w is getattr(self, "tab_punch", None):
             self.tab_punch.refresh()
+        elif w in (getattr(self, "tab_meas", None), getattr(self, "tab_pay", None), getattr(self, "tab_drw", None)):
+            w.refresh()
         elif w is self.tab_charts:
             tasks = self.filtered()
             for ch in self.charts.values():
@@ -27231,7 +28342,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         mt = m.addMenu("🗂 Καρτέλες")
         names = {"today": "🏠 Σήμερα", "tasks": "📋 Εργασίες", "bd": "🧩 Ανάλυση έργου", "units": "🧱 Θέσεις",
-                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "logistics": "📦 Logistics", "punch": "📌 Εκκρεμότητες", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
+                 "log": "📓 Ημερολόγιο", "crew": "👷 Προσωπικό", "hs": "🦺 H&&S", "logistics": "📦 Logistics", "punch": "📌 Εκκρεμότητες", "measure": "📐 Μετρήσεις",
+                 "pay": "💶 Επιμετρήσεις", "drawings": "🗂 Σχέδια", "plan": "🗺 Κάτοψη", "charts": "📊 Διαγράμματα",
                  "weather": "🌦 Καιρός && Διακοπές", "library": "📚 Βιβλιοθήκη εργασιών", "schedule": "📅 Χρονοδιάγραμμα"}
         for k, w_ in sorted(self._tab_ids.items(), key=lambda kv: self.tabs.indexOf(kv[1])):
             chk(mt, names[k], self.tabs.isTabVisible(self.tabs.indexOf(w_)), lambda on, k=k: self._tab_show(k, on))
@@ -32014,6 +33126,122 @@ _I18N_ROWS = [
     ('🟢 Κλειστές: <b>{0}</b>', '', '🟢 Closed: <b>{0}</b>', '🟢 Închise: <b>{0}</b>', '🟢 Geschlossen: <b>{0}</b>', '🟢 Fermées : <b>{0}</b>', '🟢 Cerradas: <b>{0}</b>', '🟢 Chiuse: <b>{0}</b>'),
     ("⏰ Εκπρόθεσμες: <b style='color:#c0392b'>{0}</b>", '', "⏰ Overdue: <b style='color:#c0392b'>{0}</b>", "⏰ Întârziate: <b style='color:#c0392b'>{0}</b>", "⏰ Überfällig: <b style='color:#c0392b'>{0}</b>", "⏰ En retard : <b style='color:#c0392b'>{0}</b>", "⏰ Vencidas: <b style='color:#c0392b'>{0}</b>", "⏰ Scadute: <b style='color:#c0392b'>{0}</b>"),
     ('📍 Κάνε κλικ στο σημείο της κάτοψης…', '', '📍 Click the spot on the plan…', '📍 Clic pe punctul din plan…', '📍 Auf die Stelle im Plan klicken…', '📍 Cliquez sur le plan…', '📍 Haz clic en el plano…', '📍 Clicca sulla planimetria…'),
+    ('📐 Μετρήσεις στην κάτοψη', '', '📐 Plan measurements', '📐 Măsurători pe plan', '📐 Messungen im Plan', '📐 Mesures sur plan', '📐 Mediciones en plano', '📐 Misure in planimetria'),
+    ('Κλίμακα με 2 κλικ και μέτρηση μήκους / εμβαδού / πλήθους πάνω στο σχέδιο – πάει στις επιμετρήσεις.', 'f', 'Scale with 2 clicks and measure length / area / count on the drawing – goes to the measurements bill.', 'Scară cu 2 clicuri și măsurare lungime / suprafață / număr pe desen – merge în situații.', 'Maßstab mit 2 Klicks und Länge / Fläche / Anzahl auf der Zeichnung messen – fließt ins Aufmaß.', 'Échelle en 2 clics et mesure longueur / surface / nombre sur le plan – va dans les métrés.', 'Escala con 2 clics y medición de longitud / área / cantidad en el plano – pasa a las mediciones.', 'Scala con 2 clic e misura di lunghezza / area / numero sul disegno – va nelle misure.'),
+    ('🗂 Σχέδια & αναθεωρήσεις', '', '🗂 Drawings & revisions', '🗂 Planșe & revizii', '🗂 Zeichnungen & Revisionen', '🗂 Plans & révisions', '🗂 Planos & revisiones', '🗂 Disegni & revisioni'),
+    ('Μητρώο σχεδίων με αναθεωρήσεις – στο κινητό ανοίγει πάντα η τελευταία έκδοση.', 'f', 'Drawing register with revisions – the phone always opens the latest one.', 'Registru de planșe cu revizii – pe telefon se deschide mereu ultima.', 'Zeichnungsregister mit Revisionen – am Handy öffnet sich immer die neueste.', 'Registre des plans avec révisions – le téléphone ouvre toujours la dernière.', 'Registro de planos con revisiones – en el móvil se abre siempre la última.', "Registro disegni con revisioni – sul telefono si apre sempre l'ultima."),
+    ('📏 Μήκος', '', '📏 Length', '📏 Lungime', '📏 Länge', '📏 Longueur', '📏 Longitud', '📏 Lunghezza'),
+    ('⬛ Εμβαδόν', '', '⬛ Area', '⬛ Suprafață', '⬛ Fläche', '⬛ Surface', '⬛ Área', '⬛ Area'),
+    ('🔢 Πλήθος', '', '🔢 Count', '🔢 Număr', '🔢 Anzahl', '🔢 Nombre', '🔢 Cantidad', '🔢 Numero'),
+    ('Μετρήσεις', '', 'Measurements', 'Măsurători', 'Messungen', 'Mesures', 'Mediciones', 'Misure'),
+    ('📏 Κλίμακα', '', '📏 Scale', '📏 Scară', '📏 Maßstab', '📏 Échelle', '📏 Escala', '📏 Scala'),
+    ('Κλικ σε 2 σημεία γνωστής απόστασης (π.χ. διάσταση του σχεδίου) και γράψε τα μέτρα', '', 'Click 2 points of known distance (e.g. a drawing dimension) and enter the metres', 'Clic pe 2 puncte cu distanță cunoscută (ex. o cotă) și scrie metrii', '2 Punkte bekannter Distanz anklicken (z. B. Bemaßung) und Meter eingeben', 'Cliquez 2 points de distance connue (p. ex. une cote) et saisissez les mètres', 'Haz clic en 2 puntos de distancia conocida (p. ej. una cota) y escribe los metros', 'Clicca 2 punti a distanza nota (es. una quota) e scrivi i metri'),
+    ('Κλικ σε διαδοχικά σημεία · διπλό κλικ ή ✔ = τέλος', '', 'Click successive points · double-click or ✔ = finish', 'Clic pe puncte succesive · dublu clic sau ✔ = gata', 'Aufeinanderfolgende Punkte klicken · Doppelklick oder ✔ = fertig', 'Cliquez les points successifs · double-clic ou ✔ = fin', 'Clic en puntos sucesivos · doble clic o ✔ = fin', 'Clicca punti successivi · doppio clic o ✔ = fine'),
+    ('Κλικ στις κορυφές του πολυγώνου · διπλό κλικ ή ✔ = τέλος', '', 'Click the polygon corners · double-click or ✔ = finish', 'Clic pe colțurile poligonului · dublu clic sau ✔ = gata', 'Ecken des Polygons klicken · Doppelklick oder ✔ = fertig', 'Cliquez les sommets du polygone · double-clic ou ✔ = fin', 'Clic en los vértices del polígono · doble clic o ✔ = fin', 'Clicca i vertici del poligono · doppio clic o ✔ = fine'),
+    ('Κλικ σε κάθε τεμάχιο (π.χ. βάσεις, φρεάτια) · ✔ = τέλος', '', 'Click each item (e.g. foundations, manholes) · ✔ = finish', 'Clic pe fiecare element (ex. fundații, cămine) · ✔ = gata', 'Jedes Stück klicken (z. B. Fundamente, Schächte) · ✔ = fertig', 'Cliquez chaque élément (p. ex. massifs, regards) · ✔ = fin', 'Clic en cada elemento (p. ej. zapatas, arquetas) · ✔ = fin', 'Clicca ogni elemento (es. plinti, pozzetti) · ✔ = fine'),
+    ('Ολοκλήρωση της μέτρησης (ή διπλό κλικ)', '', 'Finish the measurement (or double-click)', 'Finalizează măsurarea (sau dublu clic)', 'Messung abschließen (oder Doppelklick)', 'Terminer la mesure (ou double-clic)', 'Terminar la medición (o doble clic)', 'Concludi la misura (o doppio clic)'),
+    ('Όνομα μέτρησης:', '', 'Measurement name:', 'Nume măsurare:', 'Name der Messung:', 'Nom de la mesure :', 'Nombre de la medición:', 'Nome della misura:'),
+    ('Άρθρο τιμολογίου', '', 'Bill item', 'Articol de deviz', 'Leistungsposition', 'Article du bordereau', 'Partida del presupuesto', 'Voce di elenco prezzi'),
+    ('💶 Άρθρο τιμολογίου', '', '💶 Bill item', '💶 Articol de deviz', '💶 Leistungsposition', '💶 Article du bordereau', '💶 Partida del presupuesto', '💶 Voce di elenco prezzi'),
+    ('Κωδικός / α/α', '', 'Code / no.', 'Cod / nr.', 'Code / Nr.', 'Code / n°', 'Código / n.º', 'Codice / n.'),
+    ('Περιγραφή *', '', 'Description *', 'Descriere *', 'Beschreibung *', 'Description *', 'Descripción *', 'Descrizione *'),
+    ('Τιμή μονάδας', '', 'Unit price', 'Preț unitar', 'Einheitspreis', 'Prix unitaire', 'Precio unitario', 'Prezzo unitario'),
+    ('Ποσότητα σύμβασης', '', 'Contract quantity', 'Cantitate contract', 'Vertragsmenge', 'Quantité du marché', 'Cantidad de contrato', 'Quantità di contratto'),
+    ('🔗 Εργασίες (ποσότητες ημερολογίου)', '', '🔗 Tasks (diary quantities)', '🔗 Lucrări (cantități din jurnal)', '🔗 Arbeiten (Tagebuchmengen)', '🔗 Tâches (quantités du journal)', '🔗 Tareas (cantidades del diario)', '🔗 Lavorazioni (quantità del giornale)'),
+    ('💶 Πιστοποίηση {0} – {1}', '', '💶 Payment certificate {0} – {1}', '💶 Situație de plată {0} – {1}', '💶 Abschlagsrechnung {0} – {1}', '💶 Situation {0} – {1}', '💶 Certificación {0} – {1}', '💶 SAL {0} – {1}'),
+    ('🔄 Από ημερολόγιο', '', '🔄 From diary', '🔄 Din jurnal', '🔄 Aus Tagebuch', '🔄 Depuis le journal', '🔄 Desde el diario', '🔄 Dal giornale'),
+    ('Ποσότητες της περιόδου από το ημερολόγιο (για τα άρθρα με συνδεδεμένες εργασίες)', '', 'Period quantities from the diary (for items linked to tasks)', 'Cantitățile perioadei din jurnal (pentru articolele legate de lucrări)', 'Mengen des Zeitraums aus dem Tagebuch (für verknüpfte Positionen)', 'Quantités de la période depuis le journal (articles liés aux tâches)', 'Cantidades del periodo desde el diario (partidas vinculadas a tareas)', 'Quantità del periodo dal giornale (voci collegate alle lavorazioni)'),
+    ('📐 Από μετρήσεις', '', '📐 From measurements', '📐 Din măsurători', '📐 Aus Messungen', '📐 Depuis les mesures', '📐 Desde mediciones', '📐 Dalle misure'),
+    ('Μετρημένο σύνολο − ό,τι έχει ήδη πιστοποιηθεί', '', 'Measured total − already certified', 'Total măsurat − deja certificat', 'Gemessene Summe − bereits abgerechnet', 'Total mesuré − déjà certifié', 'Total medido − ya certificado', 'Totale misurato − già certificato'),
+    ('➕ Άρθρο', '', '➕ Item', '➕ Articol', '➕ Position', '➕ Article', '➕ Partida', '➕ Voce'),
+    ('📥 Εισαγωγή (Excel / CSV / PDF)…', '', '📥 Import (Excel / CSV / PDF)…', '📥 Import (Excel / CSV / PDF)…', '📥 Import (Excel / CSV / PDF)…', '📥 Importer (Excel / CSV / PDF)…', '📥 Importar (Excel / CSV / PDF)…', '📥 Importa (Excel / CSV / PDF)…'),
+    ('Τιμολόγιο σύμβασης από Excel/CSV ή PDF (το PDF διαβάζεται με Docling – εγκαθίσταται μόνο του την 1η φορά)', '', 'Contract bill from Excel/CSV or PDF (PDF is read with Docling – installs itself the first time)', 'Deviz din Excel/CSV sau PDF (PDF-ul se citește cu Docling – se instalează singur prima dată)', 'Leistungsverzeichnis aus Excel/CSV oder PDF (PDF mit Docling – installiert sich beim ersten Mal)', "Bordereau depuis Excel/CSV ou PDF (PDF lu avec Docling – s'installe la 1re fois)", 'Presupuesto desde Excel/CSV o PDF (el PDF se lee con Docling – se instala solo la 1.ª vez)', 'Elenco prezzi da Excel/CSV o PDF (il PDF si legge con Docling – si installa da solo la prima volta)'),
+    ('📋 Τιμολόγιο', '', '📋 Bill of quantities', '📋 Deviz', '📋 Leistungsverzeichnis', '📋 Bordereau', '📋 Presupuesto', '📋 Elenco prezzi'),
+    ('➕ Νέα πιστοποίηση', '', '➕ New certificate', '➕ Situație nouă', '➕ Neue Abrechnung', '➕ Nouvelle situation', '➕ Nueva certificación', '➕ Nuovo SAL'),
+    ('✏️ Άνοιγμα', '', '✏️ Open', '✏️ Deschide', '✏️ Öffnen', '✏️ Ouvrir', '✏️ Abrir', '✏️ Apri'),
+    ('🧾 Πιστοποιήσεις', '', '🧾 Certificates', '🧾 Situații de plată', '🧾 Abrechnungen', '🧾 Situations', '🧾 Certificaciones', '🧾 SAL'),
+    ('📝 Πρόχειρη', '', '📝 Draft', '📝 Ciornă', '📝 Entwurf', '📝 Brouillon', '📝 Borrador', '📝 Bozza'),
+    ('📤 Υποβλήθηκε', '', '📤 Submitted', '📤 Depusă', '📤 Eingereicht', '📤 Soumise', '📤 Presentada', '📤 Inviato'),
+    ('✅ Εγκρίθηκε', '', '✅ Approved', '✅ Aprobată', '✅ Genehmigt', '✅ Approuvée', '✅ Aprobada', '✅ Approvato'),
+    ('Τιμολόγιο σύμβασης', '', 'Contract bill', 'Deviz contract', 'Vertrags-LV', 'Bordereau du marché', 'Presupuesto de contrato', 'Elenco prezzi contratto'),
+    ('📥 {0} άρθρα', '', '📥 {0} items', '📥 {0} articole', '📥 {0} Positionen', '📥 {0} articles', '📥 {0} partidas', '📥 {0} voci'),
+    ('💶 Νέα πιστοποίηση', '', '💶 New certificate', '💶 Situație nouă', '💶 Neue Abrechnung', '💶 Nouvelle situation', '💶 Nueva certificación', '💶 Nuovo SAL'),
+    ('Υπεργολάβος (κενό = όλο το έργο):', '', 'Subcontractor (empty = whole project):', 'Subcontractant (gol = tot proiectul):', 'Subunternehmer (leer = ganzes Projekt):', 'Sous-traitant (vide = tout le projet) :', 'Subcontrata (vacío = toda la obra):', 'Subappaltatore (vuoto = tutto il progetto):'),
+    ('Πιστοποίηση', '', 'Certificate', 'Situație', 'Abrechnung', 'Situation', 'Certificación', 'SAL'),
+    ('➕ Σχέδια…', '', '➕ Drawings…', '➕ Planșe…', '➕ Zeichnungen…', '➕ Plans…', '➕ Planos…', '➕ Disegni…'),
+    ('Ένα ή πολλά αρχεία (PDF / DWG / DXF / εικόνες) – το καθένα γίνεται σχέδιο', '', 'One or more files (PDF / DWG / DXF / images) – each becomes a drawing', 'Unul sau mai multe fișiere (PDF / DWG / DXF / imagini) – fiecare devine planșă', 'Eine oder mehrere Dateien (PDF / DWG / DXF / Bilder) – jede wird eine Zeichnung', 'Un ou plusieurs fichiers (PDF / DWG / DXF / images) – chacun devient un plan', 'Uno o varios archivos (PDF / DWG / DXF / imágenes) – cada uno es un plano', 'Uno o più file (PDF / DWG / DXF / immagini) – ognuno diventa un disegno'),
+    ('🆕 Νέα αναθεώρηση…', '', '🆕 New revision…', '🆕 Revizie nouă…', '🆕 Neue Revision…', '🆕 Nouvelle révision…', '🆕 Nueva revisión…', '🆕 Nuova revisione…'),
+    ('Νέο αρχείο για το επιλεγμένο σχέδιο (Rev A → B → C …)', '', 'New file for the selected drawing (Rev A → B → C …)', 'Fișier nou pentru planșa selectată (Rev A → B → C …)', 'Neue Datei für die gewählte Zeichnung (Rev A → B → C …)', 'Nouveau fichier pour le plan choisi (Rév A → B → C …)', 'Nuevo archivo para el plano elegido (Rev A → B → C …)', 'Nuovo file per il disegno scelto (Rev A → B → C …)'),
+    ('Η τελευταία αναθεώρηση (ή διπλό κλικ)', '', 'The latest revision (or double-click)', 'Ultima revizie (sau dublu clic)', 'Die neueste Revision (oder Doppelklick)', 'La dernière révision (ou double-clic)', 'La última revisión (o doble clic)', "L'ultima revisione (o doppio clic)"),
+    ('🕘 Ιστορικό', '', '🕘 History', '🕘 Istoric', '🕘 Verlauf', '🕘 Historique', '🕘 Historial', '🕘 Cronologia'),
+    ('Όλες οι αναθεωρήσεις του σχεδίου', '', 'All revisions of the drawing', 'Toate reviziile planșei', 'Alle Revisionen der Zeichnung', 'Toutes les révisions du plan', 'Todas las revisiones del plano', 'Tutte le revisioni del disegno'),
+    ('Σχέδια', '', 'Drawings', 'Planșe', 'Zeichnungen', 'Plans', 'Planos', 'Disegni'),
+    ('🗂 {0} σχέδια', '', '🗂 {0} drawings', '🗂 {0} planșe', '🗂 {0} Zeichnungen', '🗂 {0} plans', '🗂 {0} planos', '🗂 {0} disegni'),
+    ('Νέα αναθεώρηση – {0} {1}', '', 'New revision – {0} {1}', 'Revizie nouă – {0} {1}', 'Neue Revision – {0} {1}', 'Nouvelle révision – {0} {1}', 'Nueva revisión – {0} {1}', 'Nuova revisione – {0} {1}'),
+    ('Αναθεώρηση:', '', 'Revision:', 'Revizie:', 'Revision:', 'Révision :', 'Revisión:', 'Revisione:'),
+    ('Τι άλλαξε; (προαιρετικό)', '', 'What changed? (optional)', 'Ce s-a schimbat? (opțional)', 'Was hat sich geändert? (optional)', "Qu'est-ce qui a changé ? (facultatif)", '¿Qué cambió? (opcional)', 'Cosa è cambiato? (facoltativo)'),
+    ('Αρ. σχεδίου', '', 'Drawing no.', 'Nr. planșă', 'Zeichnungsnr.', 'N° de plan', 'N.º de plano', 'N. disegno'),
+    ('Τίτλος', '', 'Title', 'Titlu', 'Titel', 'Titre', 'Título', 'Titolo'),
+    ('Μέτρηση', '', 'Measurement', 'Măsurare', 'Messung', 'Mesure', 'Medición', 'Misura'),
+    ('Άρθρο', '', 'Item', 'Articol', 'Position', 'Article', 'Partida', 'Voce'),
+    ('Πρώτα βάλε κλίμακα: «📏 Κλίμακα» → κλικ σε 2 σημεία γνωστής απόστασης.', '', 'Set the scale first: «📏 Scale» → click 2 points of known distance.', 'Mai întâi scara: «📏 Scară» → clic pe 2 puncte cu distanță cunoscută.', 'Zuerst den Maßstab: «📏 Maßstab» → 2 Punkte bekannter Distanz klicken.', "D'abord l'échelle : «📏 Échelle» → cliquez 2 points de distance connue.", 'Primero la escala: «📏 Escala» → clic en 2 puntos de distancia conocida.', 'Prima la scala: «📏 Scala» → clicca 2 punti a distanza nota.'),
+    ('Πόσα μέτρα είναι η απόσταση που έδειξες;', '', 'How many metres is the distance you marked?', 'Câți metri are distanța indicată?', 'Wie viele Meter ist die markierte Strecke?', 'Combien de mètres fait la distance indiquée ?', '¿Cuántos metros mide la distancia marcada?', 'Quanti metri è la distanza indicata?'),
+    ('Χρειάζονται τουλάχιστον {0} σημεία.', '', 'At least {0} points are needed.', 'Sunt necesare cel puțin {0} puncte.', 'Mindestens {0} Punkte nötig.', 'Il faut au moins {0} points.', 'Se necesitan al menos {0} puntos.', 'Servono almeno {0} punti.'),
+    ('Διαγραφή {0} μετρήσεων;', '', 'Delete {0} measurements?', 'Ștergi {0} măsurători?', '{0} Messungen löschen?', 'Supprimer {0} mesures ?', '¿Eliminar {0} mediciones?', 'Eliminare {0} misure?'),
+    ('Γράψε περιγραφή.', '', 'Enter a description.', 'Scrie o descriere.', 'Beschreibung eingeben.', 'Saisissez une description.', 'Escribe una descripción.', 'Inserisci una descrizione.'),
+    ('Περίοδος', '', 'Period', 'Perioada', 'Zeitraum', 'Période', 'Periodo', 'Periodo'),
+    ('Κωδ.', '', 'Code', 'Cod', 'Code', 'Code', 'Cód.', 'Cod.'),
+    ('Τιμή €', '', 'Price €', 'Preț €', 'Preis €', 'Prix €', 'Precio €', 'Prezzo €'),
+    ('Σύμβαση', '', 'Contract', 'Contract', 'Vertrag', 'Marché', 'Contrato', 'Contratto'),
+    ('Προηγ.', '', 'Previous', 'Anterior', 'Vorher', 'Précédent', 'Anterior', 'Precedente'),
+    ('Σωρευτ.', '', 'Cumulative', 'Cumulat', 'Kumuliert', 'Cumul', 'Acumulado', 'Cumulativo'),
+    ('Ποσό €', '', 'Amount €', 'Sumă €', 'Betrag €', 'Montant €', 'Importe €', 'Importo €'),
+    ('Περίοδος: {0} € · Σωρευτικά: {1} €', '', 'Period: {0} € · Cumulative: {1} €', 'Perioada: {0} € · Cumulat: {1} €', 'Zeitraum: {0} € · Kumuliert: {1} €', 'Période : {0} € · Cumul : {1} €', 'Periodo: {0} € · Acumulado: {1} €', 'Periodo: {0} € · Cumulativo: {1} €'),
+    ('Κανένα άρθρο δεν είναι συνδεδεμένο με εργασίες (✏️ άρθρο → 🔗 Εργασίες).', '', 'No item is linked to tasks (✏️ item → 🔗 Tasks).', 'Niciun articol nu e legat de lucrări (✏️ articol → 🔗 Lucrări).', 'Keine Position mit Arbeiten verknüpft (✏️ Position → 🔗 Arbeiten).', 'Aucun article lié aux tâches (✏️ article → 🔗 Tâches).', 'Ninguna partida vinculada a tareas (✏️ partida → 🔗 Tareas).', 'Nessuna voce collegata alle lavorazioni (✏️ voce → 🔗 Lavorazioni).'),
+    ('📐 Μετρημένο', '', '📐 Measured', '📐 Măsurat', '📐 Gemessen', '📐 Mesuré', '📐 Medido', '📐 Misurato'),
+    ('✅ Πιστοποιημένο', '', '✅ Certified', '✅ Certificat', '✅ Abgerechnet', '✅ Certifié', '✅ Certificado', '✅ Certificato'),
+    ('Ποσό περιόδου €', '', 'Period amount €', 'Sumă perioadă €', 'Betrag Zeitraum €', 'Montant période €', 'Importe periodo €', 'Importo periodo €'),
+    ('Σωρευτικά €', '', 'Cumulative €', 'Cumulat €', 'Kumuliert €', 'Cumul €', 'Acumulado €', 'Cumulativo €'),
+    ('Σύμβαση: <b>{0} €</b> · Πιστοποιημένα: <b>{1} €</b>', '', 'Contract: <b>{0} €</b> · Certified: <b>{1} €</b>', 'Contract: <b>{0} €</b> · Certificat: <b>{1} €</b>', 'Vertrag: <b>{0} €</b> · Abgerechnet: <b>{1} €</b>', 'Marché : <b>{0} €</b> · Certifié : <b>{1} €</b>', 'Contrato: <b>{0} €</b> · Certificado: <b>{1} €</b>', 'Contratto: <b>{0} €</b> · Certificato: <b>{1} €</b>'),
+    ('Κάποια άρθρα υπάρχουν σε πιστοποιήσεις – δεν σβήνονται.', '', 'Some items are in certificates – they cannot be deleted.', 'Unele articole sunt în situații – nu se pot șterge.', 'Einige Positionen sind in Abrechnungen – nicht löschbar.', 'Certains articles sont dans des situations – non supprimables.', 'Algunas partidas están en certificaciones – no se borran.', 'Alcune voci sono nei SAL – non eliminabili.'),
+    ('Διαγραφή {0} άρθρων;', '', 'Delete {0} items?', 'Ștergi {0} articole?', '{0} Positionen löschen?', 'Supprimer {0} articles ?', '¿Eliminar {0} partidas?', 'Eliminare {0} voci?'),
+    ('📄 Ανάγνωση PDF με Docling… (η 1η φορά κατεβάζει τα μοντέλα – μερικά λεπτά)', '', '📄 Reading PDF with Docling… (first time downloads the models – a few minutes)', '📄 Citire PDF cu Docling… (prima dată descarcă modelele – câteva minute)', '📄 PDF wird mit Docling gelesen… (beim ersten Mal Modell-Download – einige Minuten)', '📄 Lecture du PDF avec Docling… (1re fois : téléchargement des modèles – quelques minutes)', '📄 Leyendo PDF con Docling… (la 1.ª vez descarga los modelos – unos minutos)', '📄 Lettura PDF con Docling… (la prima volta scarica i modelli – alcuni minuti)'),
+    ('Δεν βρέθηκε πίνακας με στήλες «Περιγραφή» και «Τιμή» / «Μονάδα».', '', 'No table with «Description» and «Price» / «Unit» columns was found.', 'Nu s-a găsit tabel cu coloanele «Descriere» și «Preț» / «Unitate».', 'Keine Tabelle mit Spalten «Beschreibung» und «Preis» / «Einheit» gefunden.', 'Aucun tableau avec colonnes «Description» et «Prix» / «Unité».', 'No se encontró tabla con columnas «Descripción» y «Precio» / «Unidad».', 'Nessuna tabella con colonne «Descrizione» e «Prezzo» / «Unità».'),
+    ('Βρέθηκαν {0} άρθρα:\n\n{1}\n{2}\n\nΕισαγωγή;', '', 'Found {0} items:\n\n{1}\n{2}\n\nImport?', 'S-au găsit {0} articole:\n\n{1}\n{2}\n\nImport?', '{0} Positionen gefunden:\n\n{1}\n{2}\n\nImportieren?', '{0} articles trouvés :\n\n{1}\n{2}\n\nImporter ?', 'Se encontraron {0} partidas:\n\n{1}\n{2}\n\n¿Importar?', 'Trovate {0} voci:\n\n{1}\n{2}\n\nImportare?'),
+    ('Πρώτα το τιμολόγιο: «➕ Άρθρο» ή «📥 Εισαγωγή».', '', 'First the bill: «➕ Item» or «📥 Import».', 'Mai întâi devizul: «➕ Articol» sau «📥 Import».', 'Zuerst das LV: «➕ Position» oder «📥 Import».', "D'abord le bordereau : «➕ Article» ou «📥 Importer».", 'Primero el presupuesto: «➕ Partida» o «📥 Importar».', "Prima l'elenco prezzi: «➕ Voce» o «📥 Importa»."),
+    ('🧾 Πιστοποίηση {0}', '', '🧾 Certificate {0}', '🧾 Situația {0}', '🧾 Abrechnung {0}', '🧾 Situation {0}', '🧾 Certificación {0}', '🧾 SAL {0}'),
+    ('Διαγραφή της πιστοποίησης {0};', '', 'Delete certificate {0}?', 'Ștergi situația {0}?', 'Abrechnung {0} löschen?', 'Supprimer la situation {0} ?', '¿Eliminar la certificación {0}?', 'Eliminare il SAL {0}?'),
+    ('Διάλεξε πιστοποίηση.', '', 'Select a certificate.', 'Alege o situație.', 'Abrechnung wählen.', 'Choisissez une situation.', 'Elige una certificación.', 'Scegli un SAL.'),
+    ('Αναθ.', '', 'Revs', 'Rev.', 'Rev.', 'Rév.', 'Rev.', 'Rev.'),
+    ('Σημείωση', '', 'Note', 'Notă', 'Notiz', 'Note', 'Nota', 'Nota'),
+    ('Στατικά', '', 'Structural', 'Structură', 'Tragwerk', 'Structure', 'Estructura', 'Strutture'),
+    ('Αρχιτεκτονικά', '', 'Architectural', 'Arhitectură', 'Architektur', 'Architecture', 'Arquitectura', 'Architettonico'),
+    ('Ηλεκτρολογικά', '', 'Electrical', 'Electrice', 'Elektro', 'Électricité', 'Eléctrico', 'Elettrico'),
+    ('Τοπογραφικά', '', 'Survey', 'Topografie', 'Vermessung', 'Topographie', 'Topografía', 'Topografico'),
+    ('Οδοποιία', '', 'Roadworks', 'Drumuri', 'Straßenbau', 'Voirie', 'Viales', 'Strade'),
+    ('Αποχέτευση / ύδρευση', '', 'Drainage / water', 'Canalizare / apă', 'Entwässerung / Wasser', 'Assainissement / eau', 'Saneamiento / agua', 'Fognatura / acqua'),
+    ('Το αρχείο δεν βρέθηκε σε αυτό το PC (ακόμα δεν συγχρονίστηκε;).', '', 'The file is not on this PC (not synced yet?).', 'Fișierul nu e pe acest PC (încă nesincronizat?).', 'Datei nicht auf diesem PC (noch nicht synchronisiert?).', 'Fichier absent de ce PC (pas encore synchronisé ?).', 'El archivo no está en este PC (¿aún sin sincronizar?).', 'File non presente su questo PC (non ancora sincronizzato?).'),
+    ('Διαγραφή του σχεδίου «{0} {1}» με όλες τις αναθεωρήσεις;', '', 'Delete drawing «{0} {1}» with all its revisions?', 'Ștergi planșa «{0} {1}» cu toate reviziile?', 'Zeichnung «{0} {1}» mit allen Revisionen löschen?', 'Supprimer le plan «{0} {1}» avec toutes ses révisions ?', '¿Eliminar el plano «{0} {1}» con todas sus revisiones?', 'Eliminare il disegno «{0} {1}» con tutte le revisioni?'),
+    ('Υποστηρίζονται Excel, CSV και PDF', '', 'Excel, CSV and PDF are supported', 'Sunt acceptate Excel, CSV și PDF', 'Unterstützt: Excel, CSV und PDF', 'Formats pris en charge : Excel, CSV et PDF', 'Se admiten Excel, CSV y PDF', 'Supportati Excel, CSV e PDF'),
+    ('Όνομα / άρθρο τιμολογίου (ή διπλό κλικ στη λίστα)', '', 'Name / bill item (or double-click in the list)', 'Nume / articol (sau dublu clic în listă)', 'Name / Position (oder Doppelklick in der Liste)', 'Nom / article (ou double-clic dans la liste)', 'Nombre / partida (o doble clic en la lista)', 'Nome / voce (o doppio clic nella lista)'),
+    ('📏 Κλίμακα: {0} m', '', '📏 Scale: {0} m', '📏 Scară: {0} m', '📏 Maßstab: {0} m', '📏 Échelle : {0} m', '📏 Escala: {0} m', '📏 Scala: {0} m'),
+    ('📏 Κλίμακα: <b>1 px = {0} cm</b>', '', '📏 Scale: <b>1 px = {0} cm</b>', '📏 Scară: <b>1 px = {0} cm</b>', '📏 Maßstab: <b>1 px = {0} cm</b>', '📏 Échelle : <b>1 px = {0} cm</b>', '📏 Escala: <b>1 px = {0} cm</b>', '📏 Scala: <b>1 px = {0} cm</b>'),
+    ("📏 <b style='color:#c0392b'>Χωρίς κλίμακα</b> – πάτα «📏 Κλίμακα»", '', "📏 <b style='color:#c0392b'>No scale</b> – press «📏 Scale»", "📏 <b style='color:#c0392b'>Fără scară</b> – apasă «📏 Scară»", "📏 <b style='color:#c0392b'>Kein Maßstab</b> – «📏 Maßstab» drücken", "📏 <b style='color:#c0392b'>Sans échelle</b> – appuyez sur «📏 Échelle»", "📏 <b style='color:#c0392b'>Sin escala</b> – pulsa «📏 Escala»", "📏 <b style='color:#c0392b'>Senza scala</b> – premi «📏 Scala»"),
+    ("🗺 Χωρίς κάτοψη – βάλ' την στην καρτέλα «🗺 Κάτοψη».", '', '🗺 No plan – add it in the «🗺 Plan» tab.', '🗺 Fără plan – adaugă-l în fila «🗺 Plan».', '🗺 Kein Plan – im Tab «🗺 Plan» hinzufügen.', "🗺 Pas de plan – ajoutez-le dans l'onglet «🗺 Plan».", '🗺 Sin plano – añádelo en «🗺 Plano».', '🗺 Nessuna planimetria – aggiungila in «🗺 Planimetria».'),
+    ('Δεν διαβάστηκε:\n{0}', '', 'Could not be read:\n{0}', 'Nu s-a putut citi:\n{0}', 'Nicht lesbar:\n{0}', 'Lecture impossible :\n{0}', 'No se pudo leer:\n{0}', 'Non leggibile:\n{0}'),
+    ('Αριθμός / τίτλος / ειδικότητα', '', 'Number / title / discipline', 'Număr / titlu / specialitate', 'Nummer / Titel / Fachbereich', 'Numéro / titre / lot', 'Número / título / especialidad', 'Numero / titolo / disciplina'),
+    ('Διπλό κλικ = άνοιγμα (πάνω η τελευταία)', '', 'Double-click = open (latest on top)', 'Dublu clic = deschide (ultima sus)', 'Doppelklick = öffnen (neueste oben)', 'Double-clic = ouvrir (dernière en haut)', 'Doble clic = abrir (la última arriba)', 'Doppio clic = apri (ultima in alto)'),
+    ('Πάνω από την ποσότητα σύμβασης', '', 'Above the contract quantity', 'Peste cantitatea din contract', 'Über der Vertragsmenge', 'Au-dessus de la quantité du marché', 'Por encima de la cantidad de contrato', 'Oltre la quantità di contratto'),
+    ('— όλο το έργο', '', '— whole project', '— tot proiectul', '— ganzes Projekt', '— tout le projet', '— toda la obra', '— tutto il progetto'),
+    ('Κλικ στο σημείο {0} από 2', '', 'Click point {0} of 2', 'Clic pe punctul {0} din 2', 'Punkt {0} von 2 klicken', 'Cliquez le point {0} sur 2', 'Clic en el punto {0} de 2', 'Clicca il punto {0} di 2'),
+    ('Σημεία: {0} · διπλό κλικ ή ✔ = τέλος', '', 'Points: {0} · double-click or ✔ = finish', 'Puncte: {0} · dublu clic sau ✔ = gata', 'Punkte: {0} · Doppelklick oder ✔ = fertig', 'Points : {0} · double-clic ou ✔ = fin', 'Puntos: {0} · doble clic o ✔ = fin', 'Punti: {0} · doppio clic o ✔ = fine'),
+    ('Κορυφές: {0} · διπλό κλικ ή ✔ = τέλος', '', 'Corners: {0} · double-click or ✔ = finish', 'Colțuri: {0} · dublu clic sau ✔ = gata', 'Ecken: {0} · Doppelklick oder ✔ = fertig', 'Sommets : {0} · double-clic ou ✔ = fin', 'Vértices: {0} · doble clic o ✔ = fin', 'Vertici: {0} · doppio clic o ✔ = fine'),
+    ('Τεμάχια: {0} · ✔ = τέλος', '', 'Items: {0} · ✔ = finish', 'Bucăți: {0} · ✔ = gata', 'Stück: {0} · ✔ = fertig', 'Éléments : {0} · ✔ = fin', 'Elementos: {0} · ✔ = fin', 'Elementi: {0} · ✔ = fine'),
+    ('📐 Μετρήσεις', '', '📐 Measurements', '📐 Măsurători', '📐 Messungen', '📐 Mesures', '📐 Mediciones', '📐 Misure'),
+    ('💶 Επιμετρήσεις', '', '💶 Measurement bills', '💶 Situații', '💶 Aufmaß', '💶 Métrés', '💶 Mediciones', '💶 Contabilità'),
+    ('🗂 Σχέδια', '', '🗂 Drawings', '🗂 Planșe', '🗂 Zeichnungen', '🗂 Plans', '🗂 Planos', '🗂 Disegni'),
+    ('Τιμή', '', 'Value', 'Valoare', 'Wert', 'Valeur', 'Valor', 'Valore'),
+    ('Μον.', '', 'Unit', 'U.M.', 'Einh.', 'Unité', 'Ud.', 'U.M.'),
 ]
 
 

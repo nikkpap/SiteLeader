@@ -399,3 +399,39 @@ fun PunchItemScreen(vm: MainViewModel, p: ProjectV, id: String?, x0: Float?, y0:
         }
     }
 }
+
+// ════════════════════════════ 🗂 ΣΧΕΔΙΑ (πάντα η τελευταία αναθεώρηση) ════════════════════════════
+@Composable
+fun DrawingsScreen(vm: MainViewModel, p: ProjectV) {
+    var q by remember { mutableStateOf("") }
+    val list = p.drawings.filter { q.isBlank() || it.no.contains(q, true) || it.title.contains(q, true) || it.disc.contains(q, true) }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("🔍 Αρ. σχεδίου / τίτλος") })
+                val nn = p.drawings.count { it.isNew }
+                if (nn > 0) GuideCard("🆕 $nn σχέδια με νέα αναθεώρηση την τελευταία εβδομάδα", Color(0xFFFDEBD0))
+            }
+        }
+        if (list.isEmpty()) item { GuideCard("🗂 Δεν υπάρχουν σχέδια. Τα ανεβάζει ο Site Manager από το PC (καρτέλα «🗂 Σχέδια»).") }
+        var lastDisc = ""
+        list.forEach { d ->
+            if (d.disc != lastDisc) { lastDisc = d.disc; item { Text(d.disc.ifBlank { "—" }, fontWeight = FontWeight.Bold, color = Grey) } }
+            item(key = d.id) {
+                Card(Modifier.fillMaxWidth().clickable { if (d.file.isNotBlank()) vm.openFile(d.file) },
+                    colors = CardDefaults.cardColors(containerColor = if (d.isNew) Color(0x22E67E22) else Color(0x08000000))) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(listOf(d.no, d.title).filter { it.isNotBlank() }.joinToString(" · "), fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("Rev ${d.rev} · ${shortDate(d.date)}" + (if (d.n > 1) " · ${d.n} αναθεωρήσεις" else "") +
+                                (if (d.note.isNotBlank()) " · ${d.note}" else ""), fontSize = 12.sp, color = Grey, maxLines = 2)
+                        }
+                        Text(if (d.isNew) "🆕" else "📄", fontSize = 22.sp)
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(20.dp)) }
+    }
+}

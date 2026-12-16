@@ -131,6 +131,7 @@ sealed class Scr {
     data object PunchS : Scr()
     data class PunchItemS(val id: String?, val x: Float? = null, val y: Float? = null) : Scr()
     data object PunchPickS : Scr()
+    data object DrwS : Scr()
     data class LgMoveS(val type: String, val item: String?, val code: String?) : Scr()
 }
 
@@ -385,6 +386,7 @@ fun Main(vm: MainViewModel) {
         Triple(Scr.HsS as Scr, "🦺", "H&S") to (p0 != null && p0.mod("hs") && (p0.hs.isNotEmpty() || vm.can("hs"))),
         Triple(Scr.LgS as Scr, "📦", "Logistics (In-Out)") to (p0 != null && p0.mod("logistics")),
         Triple(Scr.PunchS as Scr, "📌", "Εκκρεμότητες") to (p0 != null && p0.mod("punch")),
+        Triple(Scr.DrwS as Scr, "🗂", "Σχέδια") to (p0 != null && p0.mod("drawings")),
     ).filter { it.second }.map { it.first }
     val bottom = listOf(Scr.Home, Scr.TasksS, Scr.DiaryS) +
         (if (p0 != null && p0.mod("hs") && (p0.hs.isNotEmpty() || vm.can("hs"))) listOf(Scr.HsS)
@@ -486,6 +488,7 @@ fun Main(vm: MainViewModel) {
                 } else Empty("Χωρίς έργο")
                 Scr.PunchS -> if (p != null) PunchScreen(vm, p, open = { go(Scr.PunchItemS(it)) },
                     newOnPlan = { go(Scr.PunchPickS) }) else Empty("Χωρίς έργο")
+                Scr.DrwS -> if (p != null) DrawingsScreen(vm, p) else Empty("Χωρίς έργο")
                 Scr.PunchPickS -> if (p != null) PunchPickScreen(vm, p) { x, y -> back(); go(Scr.PunchItemS(null, x, y)) } else Empty("Χωρίς έργο")
                 is Scr.PunchItemS -> if (p != null) PunchItemScreen(vm, p, top.id, top.x, top.y) { back() } else Empty("Χωρίς έργο")
                 is Scr.LgMoveS -> if (p != null) LgMoveScreen(vm, p, top.type, top.item, top.code) { back() } else Empty("Χωρίς έργο")
@@ -523,6 +526,7 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         Scr.PlanS -> "🗺 Κάτοψη προόδου"
         Scr.LgS -> "📦 Logistics"
         Scr.PunchS -> "📌 Εκκρεμότητες"
+        Scr.DrwS -> "🗂 Σχέδια"
         Scr.PunchPickS -> "📍 Πάτα το σημείο"
         is Scr.PunchItemS -> if (top.id == null) "📌 Νέα εκκρεμότητα" else "📌 Εκκρεμότητα"
         is Scr.LgMoveS -> MainViewModel.LG_LABELS[top.type] ?: "📦"
