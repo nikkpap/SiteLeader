@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.51.1"
+APP_VERSION = "1.52.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1421,22 +1421,106 @@ def crew_text(x, short=False):
         by.setdefault(y.get("sub") or "—", []).append(y)
     parts = []
     for sub, ys in by.items():
-        tr = ", ".join(f"{int(y['n'])} {(y.get('trade') or 'άτομα').lower()}" for y in ys)
+        tr = ", ".join(f"{int(y['n'])} {(y.get('trade') or 'άτομα').lower()}" + (f" ({', '.join(crew_names(y))})" if crew_names(y) else "")
+                       for y in ys)
         parts.append(tr if short and sub == "—" else f"{sub}: {tr}")
     return " · ".join(parts) or (x.get("crew") or "")
 
 
-def crew_summary(p, entries):
-    """{(εργολάβος, ειδικότητα): {"days": set, "n": άτομα·ημέρες, "mh": ανθρωποώρες, "first", "last"}}"""
-    out = {}
+def crew_names(y):
+    """👤 Ονόματα μιας γραμμής προσωπικού (προαιρετικά): λίστα, χωρίς κενά/διπλά."""
+    v = y.get("names") if isinstance(y, dict) else None
+    if isinstance(v, str):
+        v = v.split(",")
+    out = []
+    for n in v or []:
+        n = " ".join(str(n).split())
+        if n and n.casefold() not in [o.casefold() for o in out]:
+            out.append(n)
+    return out
+
+
+def crew_name_pool(p, sub, trade=""):
+    """Ονόματα για επιλογή σε γραμμή προσωπικού: άτομα του υπεργολάβου (πρώτα όσα ταιριάζουν στην ειδικότητα),
+    χειριστές των μηχανημάτων του, και όσοι έχουν γραφτεί ξανά στο ημερολόγιο με αυτόν."""
+    f = lambda t: " ".join(str(t or "").split()).casefold()
+    out = []
+
+    def add(n):
+        n = " ".join(str(n or "").split())
+        if n and f(n) not in [f(o) for o in out]:
+            out.append(n)
+    s_ = next((x for x in p.get("subs", []) or [] if isinstance(x, dict) and f(x.get("name")) == f(sub)), None) if sub else None
+    if s_:
+        ppl = [y for y in s_.get("people") or [] if isinstance(y, dict) and y.get("name") and not y.get("inactive")]
+        for y in sorted(ppl, key=lambda y: 0 if trade and f(y.get("role")) == f(trade) else 1):
+            add(y["name"])
+        for m in s_.get("machines") or []:
+            if isinstance(m, dict) and not m.get("inactive"):
+                add(m.get("operator"))
+    for x in sorted(p.get("log", []) or [], key=lambda x: x.get("date", ""), reverse=True):
+        for y in crew_lines(x):
+            if f(y.get("sub")) == f(sub):
+                for n in crew_names(y):
+                    add(n)
+    return out
+
+
+def day_crew(p, entries):
+    """👷 Πραγματικό προσωπικό ανά ημέρα: το ίδιο συνεργείο σε πολλές εργασίες της ίδιας μέρας μετράει ΜΙΑ φορά.
+    Ανά (ημέρα, εργολάβος, ειδικότητα): άτομα = το μέγιστο των εγγραφών (ή όσα διαφορετικά ονόματα γράφτηκαν, αν
+    είναι περισσότερα) · ώρες = οι περισσότερες. → [(date, {"sub","trade","n","hours","names","tasks"})]"""
+    agg = {}
     for x in entries:
         d = parse_date(x.get("date"))
+        if not d:
+            continue
         for y in crew_lines(x):
+            k = (d, " ".join(str(y.get("sub") or "").split()).casefold(), " ".join(str(y.get("trade") or "").split()).casefold())
+            r = agg.setdefault(k, {"sub": y.get("sub") or "", "trade": y.get("trade") or "", "n": 0, "hours": 0.0,
+                                   "names": [], "tasks": 0})
+            r["n"] = max(r["n"], int(y.get("n") or 0))
+            r["hours"] = max(r["hours"], float(y.get("hours") or 0) or entry_hours(p, x))
+            for n in crew_names(y):
+                if n.casefold() not in [z.casefold() for z in r["names"]]:
+                    r["names"].append(n)
+            r["tasks"] += 1
+    out = []
+    for (d, _s, _t), r in agg.items():
+        r["n"] = max(r["n"], len(r["names"]))
+        out.append((d, r))
+    return out
+
+
+def crew_share(p, entries):
+    """Μερίδιο κάθε (εγγραφή, γραμμή) στο πραγματικό προσωπικό της ημέρας: 2 χειριστές σε 4 εργασίες = ½ ανθρωποημέρα
+    στην καθεμία (όχι 2) → {(id(x), i): μερίδιο 0..1}"""
+    cnt = {}
+    for x in entries:
+        for y in crew_lines(x):
+            k = (x.get("date"), " ".join(str(y.get("sub") or "").split()).casefold(),
+                 " ".join(str(y.get("trade") or "").split()).casefold())
+            cnt[k] = cnt.get(k, 0) + 1
+    out = {}
+    for x in entries:
+        for i, y in enumerate(crew_lines(x)):
+            k = (x.get("date"), " ".join(str(y.get("sub") or "").split()).casefold(),
+                 " ".join(str(y.get("trade") or "").split()).casefold())
+            out[(id(x), i)] = 1.0 / max(1, cnt[k])
+    return out
+
+
+def crew_summary(p, entries):
+    """{(εργολάβος, ειδικότητα): {"days": set, "n": άτομα·ημέρες, "mh": ανθρωποώρες, "first", "last"}}
+    (το ίδιο συνεργείο σε πολλές εργασίες της ίδιας μέρας μετράει μία φορά – βλ. day_crew)"""
+    out = {}
+    for d, y in day_crew(p, entries):
+        if True:
             k = (y.get("sub") or "—", y.get("trade") or "—")
             r = out.setdefault(k, {"days": set(), "n": 0, "mh": 0.0, "first": d, "last": d})
             r["days"].add(d)
             r["n"] += int(y.get("n") or 0)
-            r["mh"] += int(y.get("n") or 0) * (float(y.get("hours") or 0) or entry_hours(p, x))
+            r["mh"] += int(y.get("n") or 0) * float(y.get("hours") or 0)
             if d and (not r["first"] or d < r["first"]):
                 r["first"] = d
             if d and (not r["last"] or d > r["last"]):
@@ -3259,6 +3343,11 @@ def apply_op(data, op, who=""):
                                         and (z.get("trade") or "") == (y.get("trade") or "")), None)
                             if hit:
                                 hit["n"] = max(int(hit.get("n") or 0), int(y.get("n") or 0))
+                                nm = crew_names(hit) + [n for n in crew_names(y) if n.casefold() not in
+                                                        [h.casefold() for h in crew_names(hit)]]
+                                if nm:
+                                    hit["names"] = nm
+                                    hit["n"] = max(int(hit["n"]), len(nm))
                             else:
                                 cur.append(dict(y))
                         e["crew_lines"] = cur
@@ -12430,8 +12519,8 @@ class LogDialog(QDialog):
         self.setWindowTitle("Εγγραφή ημερολογίου")
         self._part0 = (entry or {}).get("part") or part_id
         _scr = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(820, int(_scr.width() * 0.9)), min(760, int(_scr.height() * 0.9)))
-        self.setMinimumWidth(560)
+        self.resize(min(980, int(_scr.width() * 0.92)), min(760, int(_scr.height() * 0.9)))
+        self.setMinimumWidth(600)
         self.p = p
         self.calc = Calc(p)
         e = entry or {}
@@ -12495,13 +12584,17 @@ class LogDialog(QDialog):
         self._last_lines = [dict(y) for y in crew_lines((pref or same or [{}])[0])]
         self._subs, self._trades = subs, trades
         self._subs_info = {x["name"]: x for x in p.get("subs", []) if x.get("name")}
-        self.tb_crew = QTableWidget(0, 4)
-        self.tb_crew.setHorizontalHeaderLabels(["Εργολάβος / συνεργείο", "Ειδικότητα", "Άτομα", "Ώρες"])
+        self.tb_crew = QTableWidget(0, 5)
+        self.tb_crew.setHorizontalHeaderLabels(["Εργολάβος / συνεργείο", "Ειδικότητα", "Άτομα", "Ώρες",
+                                                "👤 Ποιοι (προαιρετικά)"])
+        self.tb_crew.horizontalHeaderItem(4).setToolTip("Προαιρετικά: ποιοι ακριβώς ήταν (π.χ. ποιος χειριστής) – "
+                                                        "κλικ για επιλογή από τα άτομα του υπεργολάβου")
         self.tb_crew.verticalHeader().setVisible(False)
         self.tb_crew.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         hc = self.tb_crew.horizontalHeader()
         hc.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hc.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hc.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.tb_crew.setColumnWidth(2, 96); self.tb_crew.setColumnWidth(3, 112)
         self.tb_crew.setMinimumHeight(150)
         vc = QVBoxLayout(); vc.setContentsMargins(0, 0, 0, 0)
@@ -12581,10 +12674,66 @@ class LogDialog(QDialog):
         cs.currentTextChanged.connect(sub_changed)
         for wdg in (sn, sh):
             wdg.valueChanged.connect(self._mh_upd)
-        for k, wdg in enumerate((cs, ct, sn, sh)):
+        bn = QToolButton(); bn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        bn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        bn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bn.setStyleSheet("QToolButton{text-align:left;padding:4px 8px;}")
+        bn._names = crew_names(y)
+        bn._row = (cs, ct, sn)
+        self._names_text(bn)
+        mn = QMenu(bn); bn.setMenu(mn)
+        mn.aboutToShow.connect(lambda bn=bn, mn=mn: self._names_menu(bn, mn))
+        for k, wdg in enumerate((cs, ct, sn, sh, bn)):
             self.tb_crew.setCellWidget(r, k, wdg)
         self.tb_crew.setRowHeight(r, max(34, cs.sizeHint().height() + 4))
         self._mh_upd()
+
+    # 👤 ποιοι ακριβώς ήταν (προαιρετικά)
+    def _names_text(self, bn):
+        ns = bn._names
+        bn.setText(("👤 " + ", ".join(ns)) if ns else "👤 —")
+        bn.setToolTip(("\n".join(ns) + "\n\n" if ns else "") + "Κλικ: διάλεξε ποιοι ήταν (προαιρετικά)")
+
+    def _names_menu(self, bn, mn):
+        mn.clear()
+        cs, ct, sn = bn._row
+        sub, trade = cs.currentText().strip(), ct.currentText().strip()
+        pool = crew_name_pool(self.p, sub, trade)
+        for n in bn._names:
+            if n.casefold() not in [x.casefold() for x in pool]:
+                pool.insert(0, n)
+        if not sub:
+            a = mn.addAction("Διάλεξε πρώτα εργολάβο / συνεργείο"); a.setEnabled(False)
+        elif not pool:
+            a = mn.addAction("(κανένα όνομα ακόμα – πρόσθεσε με «Άλλο όνομα»)"); a.setEnabled(False)
+        for n in pool:
+            a = mn.addAction(n); a.setCheckable(True)
+            a.setChecked(n.casefold() in [x.casefold() for x in bn._names])
+            a.toggled.connect(lambda on, n=n, bn=bn: self._names_set(bn, n, on))
+        mn.addSeparator()
+        a = mn.addAction("✏️ Άλλο όνομα…", lambda bn=bn: self._names_new(bn)); a.setEnabled(bool(sub))
+        if bn._names:
+            mn.addAction("✖ Καθαρισμός", lambda bn=bn: self._names_set(bn, None, False))
+
+    def _names_set(self, bn, n, on):
+        if n is None:
+            bn._names = []
+        elif on and n.casefold() not in [x.casefold() for x in bn._names]:
+            bn._names.append(n)
+        elif not on:
+            bn._names = [x for x in bn._names if x.casefold() != n.casefold()]
+        sn = bn._row[2]
+        if len(bn._names) > sn.value():
+            sn.setValue(len(bn._names))           # 2 ονόματα → τουλάχιστον 2 άτομα
+        self._names_text(bn)
+
+    def _names_new(self, bn):
+        txt, ok = QInputDialog.getText(self, "👤 Όνομα", "Όνομα (π.χ. ο χειριστής).\n"
+                                       "Μπαίνει και στο προσωπικό του υπεργολάβου για την επόμενη φορά:")
+        for n in (txt or "").split(","):
+            n = " ".join(n.split())
+            if ok and n:
+                self._names_set(bn, n, True)
 
     # 🚜 μηχανήματα από το μητρώο του υπεργολάβου
     def _crew_subs(self):
@@ -12701,11 +12850,14 @@ class LogDialog(QDialog):
     def lines(self):
         out = []
         for r in range(self.tb_crew.rowCount()):
-            cs, ct, sn, sh = (self.tb_crew.cellWidget(r, k) for k in range(4))
+            cs, ct, sn, sh, bn = (self.tb_crew.cellWidget(r, k) for k in range(5))
             if sn.value() <= 0:
                 continue
-            out.append({"sub": " ".join(cs.currentText().split()), "trade": " ".join(ct.currentText().split()),
-                        "n": sn.value(), "hours": sh.value()})
+            y = {"sub": " ".join(cs.currentText().split()), "trade": " ".join(ct.currentText().split()),
+                 "n": sn.value(), "hours": sh.value()}
+            if crew_names({"names": bn._names}):
+                y["names"] = crew_names({"names": bn._names})
+            out.append(y)
         return out
 
     def _mh_upd(self, *_):
@@ -12860,6 +13012,11 @@ class LogDialog(QDialog):
                     subs.append(s_)
                 if y["trade"] and y["trade"] not in s_.setdefault("trades", []):
                     s_["trades"].append(y["trade"])
+                ppl = s_.setdefault("people", [])
+                for n in crew_names(y):            # 👤 νέα ονόματα → στο προσωπικό του υπεργολάβου
+                    if n.casefold() not in [" ".join(str(z.get("name") or "").split()).casefold() for z in ppl
+                                            if isinstance(z, dict)]:
+                        ppl.append({"id": new_id(), "name": n, "role": y["trade"], "phone": ""})
             if y["trade"] and y["trade"] not in TRADES and y["trade"] not in self.p.setdefault("trades", []):
                 self.p["trades"].append(y["trade"])
         e["machines"] = self.ed_m.text().strip()
@@ -14708,6 +14865,9 @@ class _TableSorter(QObject):
             return
         tbl._sort = (col, order)
         hh.setSortIndicator(col, order)
+        if getattr(tbl, "_rebuild_on_sort", False) and self.rebuild:
+            self.rebuild()                 # π.χ. ημερολόγιο: με ταξινόμηση φεύγουν οι γραμμές-ημέρες
+            return
         table_resort(tbl)
 
     def clicked(self, col):
@@ -25698,7 +25858,9 @@ class MainWindow(QMainWindow):
                                      QAbstractItemView.EditTrigger.AnyKeyPressed)
         self.log_tbl.setAlternatingRowColors(True)
         table_excel(self.log_tbl, rebuild=lambda: self.refresh_log(), stretch=True)
+        self.log_tbl._rebuild_on_sort = True
         self.log_tbl.doubleClicked.connect(self._log_dbl)
+        self.log_tbl.cellClicked.connect(self._log_click)
         from PyQt6.QtGui import QShortcut
         QShortcut(QKeySequence("Ctrl+D"), self.log_tbl, activated=self.log_copy)
         self.log_tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -27376,12 +27538,21 @@ class MainWindow(QMainWindow):
             t = c.by_id[x["task"]]
             return f"{t['name']} · {c.unit_of(t)}", f"{sub} · {trade}"
         agg = {}
-        for x in es:
+        if mode == 3:            # ανά εργασία: το προσωπικό της ημέρας μοιράζεται στις εργασίες της
+            sh = crew_share(p, es)
+            items = []
+            for x in es:
+                for i, y in enumerate(crew_lines(x)):
+                    f_ = sh[(id(x), i)]
+                    items.append((x, y, int(y.get("n") or 0) * f_,
+                                  int(y.get("n") or 0) * (float(y.get("hours") or 0) or entry_hours(p, x)) * f_))
+        else:                    # το ίδιο συνεργείο σε πολλές εργασίες της ίδιας μέρας μετράει μία φορά
+            items = [({"date": d.isoformat()}, y, int(y["n"]), int(y["n"]) * float(y["hours"]))
+                     for d, y in day_crew(p, es)]
+        for x, y, n, mh in items:
             d = parse_date(x["date"])
-            for y in crew_lines(x):
+            if True:
                 a, b = keyf(x, y)
-                n = int(y.get("n") or 0)
-                mh = n * (float(y.get("hours") or 0) or entry_hours(p, x))
                 for k in ((a,), (a, b)):
                     r = agg.setdefault(k, {"days": set(), "n": 0, "mh": 0.0, "first": d, "last": d})
                     r["days"].add(d); r["n"] += n; r["mh"] += mh
@@ -27393,7 +27564,7 @@ class MainWindow(QMainWindow):
 
         def fill(it, r, bold=False):
             nd = len(r["days"])
-            vals = [str(nd), str(r["n"]), f"{r['mh']:g}", f"{r['n'] / nd:.1f}" if nd else "—",
+            vals = [str(nd), f"{r['n']:.4g}", f"{r['mh']:.6g}", f"{r['n'] / nd:.1f}" if nd else "—",
                     f"{r['first']:%d/%m/%Y}", f"{r['last']:%d/%m/%Y}"]
             for k, v in enumerate(vals, 1):
                 it.setText(k, v)
@@ -27421,10 +27592,13 @@ class MainWindow(QMainWindow):
             for k in range(7):
                 tr.resizeColumnToContents(k)
             tr.setColumnWidth(0, max(320, tr.columnWidth(0)))
-        tot_n = sum(r["n"] for k, r in agg.items() if len(k) == 1)
-        tot_mh = sum(r["mh"] for k, r in agg.items() if len(k) == 1)
+        dc = day_crew(p, es)
+        tot_n = sum(int(y["n"]) for _d, y in dc)
+        tot_mh = sum(int(y["n"]) * float(y["hours"]) for _d, y in dc)
         days = len({parse_date(x["date"]) for x in es})
         subs = len({y.get("sub") for x in es for y in crew_lines(x) if y.get("sub")})
+        self.lbl_crew.setToolTip("Το ίδιο συνεργείο σε πολλές εργασίες της ίδιας ημέρας μετράει μία φορά"
+                                 + (" (στην ομαδοποίηση ανά εργασία μοιράζεται στις εργασίες της ημέρας)" if mode == 3 else ""))
         self.lbl_crew.setText(f"{days} ημέρες με προσωπικό  ·  {subs} εργολάβοι  ·  {tot_n} ανθρωποημέρες  ·  "
                               f"{tot_mh:g} ανθρωποώρες" + (f"  ·  Μ.Ο. {tot_n / days:.1f} άτομα/ημέρα" if days else "") +
                               f"  ·  {hours_text(p)}")
@@ -27459,12 +27633,63 @@ class MainWindow(QMainWindow):
         for d, kind, why in nwd:
             rows.append({"_nw": kind, "date": d.isoformat(), "reason": why, "worked": d.isoformat() in worked})
         rows.sort(key=lambda x: (x["date"], 1 if x.get("_nw") else 0), reverse=True)
+        # 📅 μέρες με πολλές εργασίες → μία γραμμή-ημέρα (με σύνολα) και από κάτω οι εργασίες της
+        # (μόνο χωρίς ταξινόμηση στήλης – με ταξινόμηση ο πίνακας γίνεται «επίπεδος»)
+        grouped = getattr(self.log_tbl, "_sort", None) is None
+        if grouped:
+            byd = {}
+            for x in rows:
+                if not x.get("_nw"):
+                    byd.setdefault(x["date"], []).append(x)
+            out, seen = [], set()
+            for x in rows:
+                es_ = byd.get(x["date"], []) if not x.get("_nw") else []
+                if len(es_) > 1 and x["date"] not in seen:
+                    seen.add(x["date"])
+                    out.append({"_day": x["date"], "entries": es_})
+                out.append(x)
+            rows = out
+        fold = self.__dict__.setdefault("_log_fold", set())
+        gdays = {x["_day"] for x in rows if x.get("_day")}
         self.log_rows = rows
         self.log_tbl.blockSignals(True)
         self.log_tbl.setRowCount(len(rows))
+        for r in range(len(rows)):
+            self.log_tbl.setRowHidden(r, False)
         tw, tmh = 0, 0.0
+        day_bg = QColor(T["primary"]); day_bg.setAlpha(45)
         nw_col = {"stop": "#e74c3c", "hol": "#d35400", "off": T["muted"]}
         for r, x in enumerate(rows):
+            if x.get("_day"):
+                d_, es_ = x["_day"], x["entries"]
+                dd = parse_date(d_)
+                dc = day_crew(p, es_)
+                n_ = sum(int(y["n"]) for _d, y in dc)
+                mh_ = sum(int(y["n"]) * float(y["hours"]) for _d, y in dc)
+                tw += n_
+                tmh += mh_
+                units = list(dict.fromkeys(c.unit_of(c.by_id[e["task"]]) for e in es_))
+                crew_ = " · ".join(f"{y['sub'] or '—'}: {int(y['n'])} {(y['trade'] or 'άτομα').lower()}"
+                                   + (f" ({', '.join(y['names'])})" if y["names"] else "") for _d, y in dc)
+                machs = list(dict.fromkeys(m.strip() for e in es_ for m in (e.get("machines") or "").split(",") if m.strip()))
+                hrs = max((float(y["hours"]) for _d, y in dc), default=0)
+                vals = [f"{'▸' if d_ in fold else '▾'} {GR_DAYS[dd.weekday()]} {fmt_date(d_)}",
+                        units[0] if len(units) == 1 else f"{len(units)} θέσεις",
+                        f"📓 {len(es_)} εργασίες" + ("  (κλικ για άνοιγμα)" if d_ in fold else ""), "", "", crew_,
+                        str(n_ or ""), f"{hrs:g}" if n_ else "", f"{mh_:g}" if mh_ else "", ", ".join(machs),
+                        weather_short(p.get("weather", {}).get(d_)), ""]
+                for col, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    fo = it.font(); fo.setBold(True); it.setFont(fo)
+                    it.setBackground(QBrush(day_bg))
+                    if col in (6, 7, 8):
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    it.setToolTip("📅 Όλη η ημέρα · κλικ στο ▾/▸ ή διπλό κλικ: άνοιγμα / κλείσιμο\n"
+                                  "👷 Το ίδιο συνεργείο σε πολλές εργασίες μετράει μία φορά" +
+                                  ("\n\n" + "\n".join(units) if len(units) > 1 and col == 1 else ""))
+                    self.log_tbl.setItem(r, col, it)
+                continue
             if x.get("_nw"):
                 kind = x["_nw"]
                 dd = parse_date(x["date"])
@@ -27487,22 +27712,32 @@ class MainWindow(QMainWindow):
                 continue
             t = c.by_id[x["task"]]
             nw, mh = entry_workers(x), man_hours(p, x)
-            tw += nw
-            tmh += mh
+            child = x["date"] in gdays
+            if not child:
+                tw += nw
+                tmh += mh
+            elif x["date"] in fold:
+                self.log_tbl.setRowHidden(r, True)
             pct = x.get("pct")
             prt = next((y for y in parts_of(t) if y["id"] == x.get("part")), None) if x.get("part") else None
-            vals = [f"{GR_DAYS[parse_date(x['date']).weekday()]} {fmt_date(x['date'])}", c.unit_of(t),
+            vals = ["        ↳" if child else f"{GR_DAYS[parse_date(x['date']).weekday()]} {fmt_date(x['date'])}", c.unit_of(t),
                     t["name"] + (f"  ›  {path_str(prt)}" if prt else ""),
                     f"{float(x['qty']):g} {t.get('uom', '')}" if x.get("qty") else "—",
                     f"{pct}%" if pct not in (None, "", -1) else "", crew_text(x),
                     str(nw or ""), f"{entry_hours(p, x):g}" if nw else "", f"{mh:g}" if mh else "",
                     x.get("machines", ""),
-                    weather_short(p.get("weather", {}).get(x["date"])), x.get("notes", "").replace("\n", " ")]
+                    "" if child else weather_short(p.get("weather", {}).get(x["date"])), x.get("notes", "").replace("\n", " ")]
             for col, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if col in (3, 4, 6, 7, 8):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if col in self.LOG_EDIT and not self.readonly and not (col == 3 and not float(t.get("qty_total") or 0)):
+                if child and col == 0:
+                    it.setForeground(QBrush(QColor(T["muted"])))
+                    it.setToolTip(f"{GR_DAYS[parse_date(x['date']).weekday()]} {fmt_date(x['date'])}")
+                if child and col in (6, 7, 8):
+                    it.setForeground(QBrush(QColor(T["muted"])))
+                if col in self.LOG_EDIT and not self.readonly and not (col == 3 and not float(t.get("qty_total") or 0)) \
+                        and not (child and col == 0):
                     it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
                     it.setToolTip("✏️ Διπλό κλικ ή απλώς πληκτρολογήστε για αλλαγή")
                 else:
@@ -27517,6 +27752,7 @@ class MainWindow(QMainWindow):
         self.log_tbl.blockSignals(False)
         ns = sum(1 for _d, k, _w in nwd if k == "stop")
         nh = sum(1 for _d, k, _w in nwd if k == "hol")
+        self.lbl_log.setToolTip("Σε μέρες με πολλές εργασίες το ίδιο συνεργείο μετράει μία φορά")
         self.lbl_log.setText(f"{n_entries} εγγραφές  ·  σύνολο ανθρωποημερών: {tw}  ·  ανθρωποώρες: {tmh:g}  ·  "
                              f"{hours_text(p)}" + (f"  ·  ⛔ {ns} διακοπές" if ns else "") +
                              (f"  ·  🎌 {nh} αργίες" if nh else ""))
@@ -27663,8 +27899,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Ημερολόγιο", "Διαλέξτε πρώτα μια εγγραφή από τον πίνακα.")
             return
         src = self.log_rows[r]
-        if src.get("_nw"):
-            self._log_add_on(src["date"])
+        if src.get("_nw") or src.get("_day"):
+            self._log_add_on(src.get("date") or src["_day"])
             return
         c = copy.deepcopy(src)
         c["id"] = new_id()
@@ -27687,6 +27923,18 @@ class MainWindow(QMainWindow):
             return
         e = self._log_entry(it_.row())
         gpos = self.log_tbl.viewport().mapToGlobal(pos)
+        if e is not None and e.get("_day"):
+            d = e["_day"]
+            m = QMenu(self)
+            m.addAction("▸ Κλείσιμο" if d not in self._log_fold else "▾ Άνοιγμα", lambda: self._log_fold_toggle(d))
+            m.addAction("▾ Άνοιγμα όλων", lambda: self._log_fold_all(False))
+            m.addAction("▸ Κλείσιμο όλων", lambda: self._log_fold_all(True))
+            m.addSeparator()
+            if not self.readonly:
+                m.addAction("📓 Νέα εγγραφή αυτή την ημέρα…", lambda: self._log_add_on(d))
+            m.addAction("📄 Ημερήσιο φύλλο της ημέρας", lambda: self.daily_sheet(d))
+            m.exec(gpos)
+            return
         if e is not None and e.get("_nw"):
             self._nw_menu(e, gpos)
             return
@@ -27712,6 +27960,23 @@ class MainWindow(QMainWindow):
     # ✏️ ημερολόγιο: γράφεις κατευθείαν στον πίνακα (ημερομηνία, ποσότητα, %, ώρες, μηχανήματα, σημειώσεις)
     LOG_EDIT = {0: "date", 3: "qty", 4: "pct", 7: "hours", 9: "machines", 11: "notes"}
 
+    def _log_click(self, r, col):
+        e = self._log_entry(r)
+        if e is not None and e.get("_day") and col == 0:
+            self._log_fold_toggle(e["_day"])
+
+    def _log_fold_toggle(self, d):
+        f = self.__dict__.setdefault("_log_fold", set())
+        f.symmetric_difference_update({d})
+        self.refresh_log()
+
+    def _log_fold_all(self, close):
+        f = self.__dict__.setdefault("_log_fold", set())
+        f.clear()
+        if close:
+            f.update(x["_day"] for x in getattr(self, "log_rows", []) if x.get("_day"))
+        self.refresh_log()
+
     def _log_entry(self, row=None):
         r = orig_row(self.log_tbl, self.log_tbl.currentRow() if row is None else row)
         return self.log_rows[r] if 0 <= r < len(getattr(self, "log_rows", [])) else None
@@ -27722,6 +27987,10 @@ class MainWindow(QMainWindow):
 
     def _log_dbl(self, idx):
         e = self._log_entry(idx.row())
+        if e is not None and e.get("_day"):
+            if idx.column() != 0:            # (στη στήλη 0 το απλό κλικ το κάνει ήδη)
+                self._log_fold_toggle(e["_day"])
+            return
         if e is not None and e.get("_nw"):
             self._nw_menu(e, QCursor.pos())
             return
@@ -27795,7 +28064,7 @@ class MainWindow(QMainWindow):
         if not (0 <= r < len(getattr(self, "log_rows", []))):
             return
         e = self.log_rows[r]
-        if e.get("_nw"):
+        if e.get("_nw") or e.get("_day"):
             return
         txt = it.text().strip()
         field = self.LOG_EDIT[col]
@@ -27840,6 +28109,9 @@ class MainWindow(QMainWindow):
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
             return
         e = self.log_rows[r]
+        if e.get("_day"):
+            self._log_fold_toggle(e["_day"])
+            return
         if e.get("_nw"):
             self._nw_menu(e, QCursor.pos())
             return
@@ -27858,6 +28130,15 @@ class MainWindow(QMainWindow):
             return
         r = orig_row(self.log_tbl, self.log_tbl.currentRow())
         if r < 0 or r >= len(getattr(self, "log_rows", [])):
+            return
+        if self.log_rows[r].get("_day"):
+            es_ = self.log_rows[r]["entries"]
+            if ask(self, "Διαγραφή", f"Διαγραφή ΟΛΩΝ των {len(es_)} εγγραφών της {fmt_date(self.log_rows[r]['_day'])};"):
+                for x in es_:
+                    if x in self.project["log"]:
+                        self.project["log"].remove(x)
+                self._save()
+                self.refresh()
             return
         if self.log_rows[r].get("_nw"):
             e = self.log_rows[r]
@@ -28646,10 +28927,8 @@ class MainWindow(QMainWindow):
         """📄 Ημερήσιο φύλλο ημερολογίου (επιλεγμένη ημέρα του ημερολογίου ή σήμερα)."""
         if not d:
             try:
-                r = self.log_tbl.currentRow()
-                it = self.log_tbl.item(r, 0) if r >= 0 else None
-                pd_ = parse_user_date(it.text()) if it else None
-                d = pd_.isoformat() if pd_ else None
+                e = self._log_entry() if self.log_tbl.currentRow() >= 0 else None
+                d = (e.get("_day") or e.get("date")) if e else None
             except Exception:
                 d = None
         DailySheetDialog(self, d or today_iso()).exec()
@@ -33328,6 +33607,23 @@ _I18N_ROWS = [
     ('Σφάλματα που η εφαρμογή ξεπέρασε μόνη της (δεν χάθηκαν δεδομένα). Αν κάτι δεν δουλεύει σωστά, στείλε αυτό το αρχείο για διόρθωση.', '', 'Errors the app recovered from by itself (no data was lost). If something does not work properly, send this file for a fix.', 'Erori depășite automat de aplicație (nu s-au pierdut date). Dacă ceva nu merge, trimite acest fișier pentru remediere.', 'Fehler, die die App selbst abgefangen hat (keine Daten verloren). Wenn etwas nicht richtig funktioniert, sende diese Datei zur Behebung.', "Erreurs surmontées par l'application (aucune donnée perdue). Si quelque chose ne fonctionne pas, envoyez ce fichier pour correction.", 'Errores que la aplicación superó sola (no se perdieron datos). Si algo no funciona bien, envía este archivo para corregirlo.', "Errori superati dall'app da sola (nessun dato perso). Se qualcosa non funziona, invia questo file per la correzione."),
     ('✔ Κανένα σφάλμα', '', '✔ No errors', '✔ Nicio eroare', '✔ Keine Fehler', '✔ Aucune erreur', '✔ Sin errores', '✔ Nessun errore'),
     ('📂 Φάκελος', '', '📂 Folder', '📂 Dosar', '📂 Ordner', '📂 Dossier', '📂 Carpeta', '📂 Cartella'),
+    ('👤 Ποιοι (προαιρετικά)', '', '👤 Who (optional)', '👤 Cine (opțional)', '👤 Wer (optional)', '👤 Qui (facultatif)', '👤 Quién (opcional)', '👤 Chi (facoltativo)'),
+    ('Προαιρετικά: ποιοι ακριβώς ήταν (π.χ. ποιος χειριστής) – κλικ για επιλογή από τα άτομα του υπεργολάβου', '', "Optional: exactly who was there (e.g. which operator) – click to pick from the subcontractor's people", 'Opțional: cine anume a fost (ex. ce operator) – click pentru a alege din oamenii subantreprenorului', 'Optional: wer genau da war (z. B. welcher Maschinenführer) – Klick zur Auswahl aus den Leuten des Subunternehmers', 'Facultatif : qui exactement était là (ex. quel conducteur) – cliquez pour choisir parmi le personnel du sous-traitant', 'Opcional: quién estuvo exactamente (p. ej. qué operador) – clic para elegir entre el personal del subcontratista', "Facoltativo: chi c'era esattamente (es. quale operatore) – clic per scegliere tra il personale del subappaltatore"),
+    ('Διάλεξε πρώτα εργολάβο / συνεργείο', '', 'Pick a subcontractor / crew first', 'Alege mai întâi subantreprenorul / echipa', 'Zuerst Subunternehmer / Trupp wählen', "Choisissez d'abord le sous-traitant / l'équipe", 'Elige primero el subcontratista / cuadrilla', 'Scegli prima il subappaltatore / la squadra'),
+    ('(κανένα όνομα ακόμα – πρόσθεσε με «Άλλο όνομα»)', '', '(no names yet – add with «Other name»)', '(niciun nume încă – adaugă cu «Alt nume»)', '(noch keine Namen – mit «Anderer Name» hinzufügen)', "(aucun nom pour l'instant – ajoutez avec «Autre nom»)", '(aún sin nombres – añade con «Otro nombre»)', '(nessun nome ancora – aggiungi con «Altro nome»)'),
+    ('✏️ Άλλο όνομα…', '', '✏️ Other name…', '✏️ Alt nume…', '✏️ Anderer Name…', '✏️ Autre nom…', '✏️ Otro nombre…', '✏️ Altro nome…'),
+    ('✖ Καθαρισμός', '', '✖ Clear', '✖ Golește', '✖ Leeren', '✖ Effacer', '✖ Borrar', '✖ Pulisci'),
+    ('👤 Όνομα', '', '👤 Name', '👤 Nume', '👤 Name', '👤 Nom', '👤 Nombre', '👤 Nome'),
+    ('Όνομα (π.χ. ο χειριστής).\nΜπαίνει και στο προσωπικό του υπεργολάβου για την επόμενη φορά:', '', "Name (e.g. the operator).\nIt is also added to the subcontractor's people for next time:", 'Nume (ex. operatorul).\nSe adaugă și la oamenii subantreprenorului pentru data viitoare:', 'Name (z. B. der Maschinenführer).\nWird auch beim Personal des Subunternehmers für das nächste Mal gespeichert:', 'Nom (ex. le conducteur).\nIl est aussi ajouté au personnel du sous-traitant pour la prochaine fois :', 'Nombre (p. ej. el operador).\nTambién se añade al personal del subcontratista para la próxima vez:', "Nome (es. l'operatore).\nViene aggiunto anche al personale del subappaltatore per la prossima volta:"),
+    ('Κλικ: διάλεξε ποιοι ήταν (προαιρετικά)', 'f', 'Click: pick who was there (optional)', 'Click: alege cine a fost (opțional)', 'Klick: wählen, wer da war (optional)', 'Clic : choisir qui était là (facultatif)', 'Clic: elige quién estuvo (opcional)', "Clic: scegli chi c'era (facoltativo)"),
+    ('▸ Κλείσιμο', '', '▸ Collapse', '▸ Restrânge', '▸ Zuklappen', '▸ Réduire', '▸ Contraer', '▸ Comprimi'),
+    ('▾ Άνοιγμα', '', '▾ Expand', '▾ Extinde', '▾ Aufklappen', '▾ Développer', '▾ Expandir', '▾ Espandi'),
+    ('▾ Άνοιγμα όλων', '', '▾ Expand all', '▾ Extinde tot', '▾ Alle aufklappen', '▾ Tout développer', '▾ Expandir todo', '▾ Espandi tutto'),
+    ('▸ Κλείσιμο όλων', '', '▸ Collapse all', '▸ Restrânge tot', '▸ Alle zuklappen', '▸ Tout réduire', '▸ Contraer todo', '▸ Comprimi tutto'),
+    ('📄 Ημερήσιο φύλλο της ημέρας', '', '📄 Daily sheet of this day', '📄 Fișa zilnică a zilei', '📄 Tagesblatt dieses Tages', '📄 Feuille journalière du jour', '📄 Hoja diaria del día', '📄 Foglio giornaliero del giorno'),
+    ('Σε μέρες με πολλές εργασίες το ίδιο συνεργείο μετράει μία φορά', '', 'On days with several tasks the same crew is counted once', 'În zilele cu mai multe lucrări aceeași echipă se numără o singură dată', 'An Tagen mit mehreren Arbeiten zählt derselbe Trupp nur einmal', "Les jours à plusieurs tâches, la même équipe ne compte qu'une fois", 'En días con varias tareas la misma cuadrilla cuenta una sola vez', 'Nei giorni con più attività la stessa squadra conta una sola volta'),
+    ('Το ίδιο συνεργείο σε πολλές εργασίες της ίδιας ημέρας μετράει μία φορά', 'f', 'The same crew on several tasks of the same day is counted once', 'Aceeași echipă pe mai multe lucrări în aceeași zi se numără o dată', 'Derselbe Trupp auf mehreren Arbeiten am selben Tag zählt einmal', 'La même équipe sur plusieurs tâches du même jour compte une fois', 'La misma cuadrilla en varias tareas del mismo día cuenta una vez', 'La stessa squadra su più attività dello stesso giorno conta una volta'),
+    (' (στην ομαδοποίηση ανά εργασία μοιράζεται στις εργασίες της ημέρας)', 'f', " (grouped by task, it is split among the day's tasks)", ' (pe lucrare, se împarte între lucrările zilei)', ' (nach Arbeit gruppiert, wird es auf die Arbeiten des Tages aufgeteilt)', ' (par tâche, il est réparti entre les tâches du jour)', ' (por tarea, se reparte entre las tareas del día)', ' (per attività, viene diviso tra le attività del giorno)'),
 ]
 
 
