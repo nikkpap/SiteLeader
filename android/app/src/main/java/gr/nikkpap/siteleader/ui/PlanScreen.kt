@@ -53,7 +53,7 @@ fun planColor(pct: Double, started: Boolean): Color {
 }
 
 @Composable
-fun PlanScreen(vm: MainViewModel, p: ProjectV, openUnit: (String) -> Unit) {
+fun PlanScreen(vm: MainViewModel, p: ProjectV, openPin: (PlanPin) -> Unit) {
     val plan = p.plan
     if (plan == null) {
         Column(Modifier.padding(16.dp)) {
@@ -79,7 +79,7 @@ fun PlanScreen(vm: MainViewModel, p: ProjectV, openUnit: (String) -> Unit) {
     var box by remember { mutableStateOf(IntSize.Zero) }
     val b = bmp
     Column(Modifier.fillMaxSize()) {
-        Text("🗺 ${plan.pins.size} θέσεις · πάτα ένα σημείο για τις εργασίες · δύο δάχτυλα = zoom",
+        Text("🗺 ${plan.pins.size} σημεία · πάτα ένα σημείο για τις εργασίες · δύο δάχτυλα = zoom",
             fontSize = 13.sp, color = Grey, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             when {
@@ -108,7 +108,7 @@ fun PlanScreen(vm: MainViewModel, p: ProjectV, openUnit: (String) -> Unit) {
                                         val py = ((dy + pin.y * b.height * fit) - cy) * scale + cy + offset.y
                                         pin to kotlin.math.hypot((px - tap.x).toDouble(), (py - tap.y).toDouble())
                                     }.minByOrNull { it.second }
-                                    if (hit != null && hit.second < rs) openUnit(hit.first.unit)
+                                    if (hit != null && hit.second < rs) openPin(hit.first)
                                 }
                             },
                     ) {
@@ -130,8 +130,17 @@ fun PlanScreen(vm: MainViewModel, p: ProjectV, openUnit: (String) -> Unit) {
                             val lab = android.graphics.Paint(paint).apply { color = 0xFF1E3A5F.toInt(); textSize = r * 0.5f }
                             plan.pins.forEach { pin: PlanPin ->
                                 val c = Offset(dx + pin.x * b.width * fit, dy + pin.y * b.height * fit)
-                                drawCircle(planColor(pin.pct, pin.started), r, c)
-                                drawCircle(Color.White, r, c, style = Stroke(width = r / 7))
+                                if (pin.kind == "unit") {
+                                    drawCircle(planColor(pin.pct, pin.started), r, c)
+                                    drawCircle(Color.White, r, c, style = Stroke(width = r / 7))
+                                } else {                       // εργασία / φάση / ελεύθερο σημείο: ρόμβος
+                                    val rr = r * 1.4f
+                                    val d = androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(c.x, c.y - rr); lineTo(c.x + rr, c.y); lineTo(c.x, c.y + rr); lineTo(c.x - rr, c.y); close()
+                                    }
+                                    drawPath(d, planColor(pin.pct, pin.started))
+                                    drawPath(d, if (pin.kind == "free") Color(0xFF1E3A5F) else Color.White, style = Stroke(width = r / 7))
+                                }
                                 drawContext.canvas.nativeCanvas.drawText("${pin.pct.toInt()}%", c.x, c.y + r * 0.22f, paint)
                                 val nm = pin.name.substringAfterLast('›').trim()
                                 drawContext.canvas.nativeCanvas.drawText(nm, c.x, c.y + r * 1.75f, lab)

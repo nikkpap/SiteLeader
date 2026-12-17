@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.53.1"
+APP_VERSION = "1.54.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -1309,6 +1309,48 @@ def task_path(t):
 
 def path_str(t):
     return PATH_SEP.join(task_path(t))
+
+
+# 🗺 Σημεία κάτοψης: θέση/ζώνη (παλιά), εργασία, φάση (sub-εργασία) ή ελεύθερο σημείο με δικό του %
+def pin_key(q):
+    k = q.get("kind") or "unit"
+    if k == "task":
+        return f"t:{q.get('task')}"
+    if k == "part":
+        return f"p:{q.get('task')}:{q.get('part')}"
+    if k == "free":
+        return f"f:{q.get('id')}"
+    return f"u:{q.get('unit')}"
+
+
+def pin_info(p, c, q, summ=None):
+    """→ {"name","pct","started","unit","task"} ή None (αν σβήστηκε αυτό στο οποίο δείχνει)"""
+    k = q.get("kind") or "unit"
+    if k == "free":
+        pct = float(q.get("pct") or 0)
+        return {"name": q.get("label") or "📌", "pct": pct, "started": pct > 0 or bool(q.get("started")), "unit": "", "task": "",
+                "free": True}
+    if k in ("task", "part"):
+        t = c.by_id.get(q.get("task"))
+        if t is None:
+            return None
+        if k == "part":
+            prt = next((x for x in parts_of(t) if x.get("id") == q.get("part")), None)
+            if prt is None:
+                return None
+            pct = part_pct(prt)
+            return {"name": f"{t['name']} › {path_str(prt)}", "short": path_str(prt), "pct": pct, "started": pct > 0 or bool(prt.get("start")),
+                    "unit": t.get("unit", ""), "task": t["id"]}
+        pct = c.progress(t)
+        return {"name": t["name"], "pct": pct, "started": pct > 0 or bool(t.get("start")), "unit": t.get("unit", ""),
+                "task": t["id"]}
+    summ = summ if summ is not None else {x["unit"]["id"]: x for x in c.units_summary()}
+    s_ = summ.get(q.get("unit"))
+    if not s_:
+        return None
+    return {"name": s_["unit"]["name"], "pct": s_["pct"],
+            "started": s_["done"] > 0 or s_["progress"] > 0 or s_["pct"] > 0, "unit": q.get("unit"), "task": "",
+            "done": s_["done"], "n": s_["n"]}
 
 
 def parse_path(s):
@@ -3917,13 +3959,17 @@ def _view_extra(p, recent):
     try:
         pl = p.get("plan") or {}
         if pl.get("image"):                           # και χωρίς σημεία (χρειάζεται στις εκκρεμότητες)
-            summ = {x["unit"]["id"]: x for x in Calc(p).units_summary()}
+            c_ = Calc(p)
+            summ = {x["unit"]["id"]: x for x in c_.units_summary()}
+            pins_ = []
+            for q in pl.get("pins") or []:
+                inf = pin_info(p, c_, q, summ)
+                if inf:
+                    pins_.append({"unit": inf["unit"], "task": inf["task"], "kind": q.get("kind") or "unit",
+                                  "x": q["x"], "y": q["y"], "name": inf["name"], "pct": round(inf["pct"], 1),
+                                  "started": inf["started"]})
             out["plan"] = {"image": pl["image"], "w": pl.get("w", 0), "h": pl.get("h", 0), "size": pl.get("size", 28),
-                           "pins": [{"unit": q["unit"], "x": q["x"], "y": q["y"], "name": summ[q["unit"]]["unit"]["name"],
-                                     "pct": round(summ[q["unit"]]["pct"], 1),
-                                     "started": summ[q["unit"]]["done"] > 0 or summ[q["unit"]]["progress"] > 0
-                                     or summ[q["unit"]]["pct"] > 0}
-                                    for q in pl["pins"] if q.get("unit") in summ]}
+                           "pins": pins_}
     except Exception as ex:
         print("plan view:", ex)
     return out
@@ -21543,14 +21589,20 @@ class PlanPanel(QWidget):
             b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); h.addWidget(b); return b
         btn("📂 Κάτοψη (εικόνα / PDF / DXF)…", self.load_plan, "Σχέδιο του έργου: PNG/JPG, PDF (1η σελίδα) ή DXF (Model)")
         h.addWidget(QLabel("Σημείο για:"))
-        self.cb = QComboBox(); self.cb.setMinimumWidth(220)
-        h.addWidget(self.cb)
-        btn("📍 Τοποθέτηση", self.start_place, "Διάλεξε θέση/ζώνη και κάνε κλικ πάνω στην κάτοψη")
+        self.cb = QComboBox(); self.cb.setMinimumWidth(320)
+        self.cb.setEditable(True); self.cb.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cb.lineEdit().setPlaceholderText("🔍 θέση, εργασία ή φάση…")
+        from PyQt6.QtWidgets import QCompleter
+        self.cb.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self.cb.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.cb.setToolTip("Σημείο για: θέση / ζώνη, εργασία, φάση (π.χ. Φάση Α) ή ✏️ ελεύθερο σημείο.\n"
+                           "Γράψε για αναζήτηση.")
+        h.addWidget(self.cb, 1)
+        btn("📍 Τοποθέτηση", self.start_place, "Διάλεξε θέση, εργασία, φάση ή ελεύθερο σημείο και κάνε κλικ πάνω στην κάτοψη")
         btn("🗑 Αφαίρεση σημείου", self.remove_pin)
         self.sp_size = QSpinBox(); self.sp_size.setRange(6, 200); self.sp_size.setSuffix(" px")
         self.sp_size.setToolTip("Μέγεθος σημείων"); self.sp_size.valueChanged.connect(self._size_changed)
         h.addWidget(self.sp_size)
-        h.addStretch(1)
         btn("⤢ Όλη η κάτοψη", self.fit)
         btn("🖼 Εξαγωγή εικόνας", self.export_png, "PNG με τα χρώματα προόδου – για αναφορές / συσκέψεις")
         v.addLayout(h)
@@ -21581,11 +21633,22 @@ class PlanPanel(QWidget):
         cur = self.cb.currentData()
         self.cb.blockSignals(True)
         self.cb.clear()
-        pins = {x.get("unit") for x in self.plan.get("pins", [])}
+        pins = {pin_key(x) for x in self.plan.get("pins", [])}
+        mk = lambda k: "📍" if k in pins else "  "
+        self.cb.addItem("✏️ Ελεύθερο σημείο (δικό σου όνομα & %)…", "f:")
         for u in p["units"]:
-            self.cb.addItem(("📍 " if u["id"] in pins else "   ") + u["name"], u["id"])
+            self.cb.addItem(f"{mk('u:' + u['id'])} 🧱 {u['name']}", f"u:{u['id']}")
+            for t in p["tasks"]:
+                if t.get("unit") != u["id"] or t.get("general"):
+                    continue
+                self.cb.addItem(f"{mk('t:' + t['id'])}      ▸ {t['name']}", f"t:{t['id']}")
+                for prt in parts_of(t):
+                    k = f"p:{t['id']}:{prt.get('id')}"
+                    self.cb.addItem(f"{mk(k)}            · {path_str(prt)}   ({t['name']})", k)
         if cur:
             self.cb.setCurrentIndex(max(0, self.cb.findData(cur)))
+        elif self.cb.count() > 1:
+            self.cb.setCurrentIndex(1)
         self.cb.blockSignals(False)
         self.sp_size.blockSignals(True)
         self.sp_size.setValue(int(self.plan.get("size", 28)))
@@ -21623,26 +21686,39 @@ class PlanPanel(QWidget):
         W, H = pm.width(), pm.height()
         r = float(pl.get("size", 28))
         summ = {x["unit"]["id"]: x for x in self.win.calc.units_summary()}
+        n_ok = 0
         for pin in pl.get("pins", []):
-            s_ = summ.get(pin.get("unit"))
-            if not s_:
+            inf = pin_info(self.win.project, self.win.calc, pin, summ)
+            if not inf:
                 continue
-            pct = s_["pct"]
-            started = s_["done"] > 0 or s_["progress"] > 0 or pct > 0
+            n_ok += 1
+            pct = inf["pct"]
+            started = inf["started"]
             col = plan_color(pct, started)
             x, y = pin["x"] * W, pin["y"] * H
-            el = sc.addEllipse(x - r, y - r, 2 * r, 2 * r, QPen(QColor("#ffffff"), max(2, r / 8)), QBrush(col))
-            el.setToolTip(f"{s_['unit']['name']}\n{pct:.0f}% · ✔ {s_['done']}/{s_['n']}")
-            el.setData(0, pin["unit"])
+            kind = pin.get("kind") or "unit"
+            pen = QPen(QColor("#1e3a5f" if kind == "free" else "#ffffff"), max(2, r / 8))
+            if kind == "unit":
+                el = sc.addEllipse(x - r, y - r, 2 * r, 2 * r, pen, QBrush(col))
+            else:                                        # εργασία / φάση / ελεύθερο: ρόμβος – ξεχωρίζει από τις θέσεις
+                rr = r * 1.4
+                el = sc.addPolygon(QPolygonF([QPointF(x, y - rr), QPointF(x + rr, y), QPointF(x, y + rr), QPointF(x - rr, y)]),
+                                   pen, QBrush(col))
+            kind_t = {"unit": "🧱 Θέση", "task": "▸ Εργασία", "part": "· Φάση", "free": "✏️ Ελεύθερο σημείο"}.get(kind, "")
+            el.setToolTip(f"{kind_t}: {inf['name']}\n{pct:.0f}%" + (f" · ✔ {inf['done']}/{inf['n']}" if "n" in inf else "")
+                          + "\nΚλικ: λεπτομέρειες")
+            el.setData(0, pin_key(pin))
             el.setZValue(2)
+            s_ = {"unit": {"name": inf.get("short") or inf["name"]}}
             tx = sc.addSimpleText(f"{pct:.0f}%")
-            f_ = tx.font(); f_.setBold(True); f_.setPointSizeF(max(6.0, r * 0.55)); tx.setFont(f_)
+            f_ = tx.font(); f_.setBold(True); f_.setPointSizeF(max(6.0, r * (0.55 if kind == "unit" else 0.45))); tx.setFont(f_)
             tx.setBrush(QBrush(QColor("#ffffff")))
             br = tx.boundingRect()
             tx.setPos(x - br.width() / 2, y - br.height() / 2)
             tx.setZValue(3)
             nm_ = s_["unit"]["name"]
-            lb = sc.addSimpleText(nm_.split("›")[-1].strip() if len(nm_) > 24 else nm_)
+            nm_ = nm_.split("›")[-1].strip() if len(nm_) > 24 else nm_
+            lb = sc.addSimpleText(nm_ if len(nm_) <= 26 else nm_[:25].rstrip() + "…")
             f2 = lb.font(); f2.setPointSizeF(max(6.0, r * 0.45)); f2.setBold(True); lb.setFont(f2)
             lb.setBrush(QBrush(QColor("#1e3a5f")))
             b2 = lb.boundingRect()
@@ -21650,10 +21726,13 @@ class PlanPanel(QWidget):
                             QPen(Qt.PenStyle.NoPen), QBrush(QColor(255, 255, 255, 215)))
             bg.setZValue(3)
             lb.setPos(x - b2.width() / 2, y + r + 3)
+            if kind != "unit":
+                bg.setY(r * 0.4); lb.setY(lb.y() + r * 0.4)
             lb.setZValue(4)
-            self.items[pin["unit"]] = el
-        n = len([pp for pp in pl.get("pins", []) if pp.get("unit") in summ])
-        self.hint.setText(f"🗺 {n}/{len(self.win.project['units'])} θέσεις/ζώνες στην κάτοψη." +
+            self.items[pin_key(pin)] = el
+        n = len([pp for pp in pl.get("pins", []) if (pp.get("kind") or "unit") == "unit" and pp.get("unit") in summ])
+        self.hint.setText(f"🗺 {n}/{len(self.win.project['units'])} θέσεις/ζώνες στην κάτοψη" +
+                          (f" · {n_ok - n} άλλα σημεία (εργασίες / φάσεις / ελεύθερα)" if n_ok > n else "") + "." +
                           (" · 📍 Κάνε κλικ στη θέση του: " + (self.cb.currentText().strip()) if self.placing else ""))
         if not getattr(self, "_fitted", False):
             self._fitted = True
@@ -21727,9 +21806,15 @@ class PlanPanel(QWidget):
     def start_place(self):
         if not self.plan.get("image"):
             return self.load_plan()
-        if not self.cb.currentData():
+        k = self.cb.currentData()
+        if not k:
             return
-        self.placing = self.cb.currentData()
+        if k == "f:":                                   # ✏️ ελεύθερο σημείο: όνομα πρώτα
+            txt, ok = QInputDialog.getText(self, "✏️ Ελεύθερο σημείο", "Όνομα σημείου (π.χ. «Φρεάτιο Φ3», «Πύλη εισόδου»):")
+            if not ok or not txt.strip():
+                return
+            self._free_label = " ".join(txt.split())
+        self.placing = k
         self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.view.setCursor(Qt.CursorShape.CrossCursor)
         self.draw()
@@ -21743,26 +21828,97 @@ class PlanPanel(QWidget):
             x, y = pos.x() / sr.width(), pos.y() / sr.height()
             if 0 <= x <= 1 and 0 <= y <= 1:
                 pl = dict(self.plan)
-                pins = [pp for pp in pl.get("pins", []) if pp.get("unit") != self.placing]
-                pins.append({"unit": self.placing, "x": round(x, 5), "y": round(y, 5)})
+                k = self.placing
+                pins = [pp for pp in pl.get("pins", []) if pin_key(pp) != k]
+                q = {"x": round(x, 5), "y": round(y, 5)}
+                if k == "f:":
+                    q.update(kind="free", id=new_id(), label=getattr(self, "_free_label", "") or "📌", pct=0)
+                elif k.startswith("t:"):
+                    q.update(kind="task", task=k[2:])
+                elif k.startswith("p:"):
+                    _t, _p = k[2:].split(":", 1)
+                    q.update(kind="part", task=_t, part=_p)
+                else:
+                    q.update(unit=k[2:])
+                pins.append(q)
                 pl["pins"] = pins
                 self.win.project["plan"] = pl
                 self.placing = None
                 self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.view.unsetCursor()
-                # επόμενη θέση χωρίς σημείο
-                have = {pp["unit"] for pp in pins}
-                for i in range(self.cb.count()):
-                    if self.cb.itemData(i) not in have:
-                        self.cb.setCurrentIndex(i)
-                        break
+                # επόμενο του ίδιου είδους χωρίς σημείο
+                have = {pin_key(pp) for pp in pins}
+                if k != "f:":
+                    start = max(0, self.cb.currentIndex())
+                    for i in list(range(start + 1, self.cb.count())) + list(range(0, start)):
+                        d_ = self.cb.itemData(i)
+                        if d_ and d_[:2] == k[:2] and d_ not in have:
+                            self.cb.setCurrentIndex(i)
+                            break
                 self._commit("📍 Το σημείο μπήκε")
             return True
-        uid = next((it.data(0) for it in self.view.items(self.view.mapFromScene(pos)) if it.data(0)), None)
-        if uid:
-            self.show_unit(uid)
+        key = next((it.data(0) for it in self.view.items(self.view.mapFromScene(pos)) if it.data(0)), None)
+        if key:
+            if ":" not in str(key):
+                key = f"u:{key}"
+            pin = next((pp for pp in self.plan.get("pins", []) if pin_key(pp) == key), None)
+            kind = (pin or {}).get("kind") or "unit"
+            if kind == "unit":
+                self.show_unit(key[2:])
+            elif kind == "free":
+                self.edit_free(pin)
+            else:
+                self.show_task(pin)
             return True
         return False
+
+    def show_task(self, pin):
+        c = self.win.calc
+        t = c.by_id.get(pin.get("task"))
+        if t is None:
+            return
+        inf = pin_info(self.win.project, c, pin) or {}
+        rows = "".join(f"<tr><td>{'✔' if part_pct(x) >= 100 else '▶' if part_pct(x) > 0 else '·'}</td><td>{_h(path_str(x))}</td>"
+                       f"<td align=right>{part_pct(x):.0f}%</td></tr>" for x in parts_of(t))
+        m = QMessageBox(self)
+        m.setWindowTitle(t["name"])
+        m.setTextFormat(Qt.TextFormat.RichText)
+        m.setText(f"<h3>{_h(inf.get('name', t['name']))} · {inf.get('pct', 0):.0f}%</h3><p>{_h(c.unit_of(t))}</p>"
+                  + (f"<table cellpadding=3>{rows}</table>" if rows else ""))
+        b_ed = m.addButton("✏️ Άνοιγμα εργασίας", QMessageBox.ButtonRole.AcceptRole)
+        b_log = m.addButton("📓 Εγγραφή ημέρας", QMessageBox.ButtonRole.ActionRole)
+        m.addButton("Κλείσιμο", QMessageBox.ButtonRole.RejectRole)
+        m.exec()
+        if m.clickedButton() is b_ed:
+            self.win._edit(t)
+        elif m.clickedButton() is b_log:
+            self.win.log_add(t["id"], pin.get("part") or None)
+
+    def edit_free(self, pin):
+        """✏️ Ελεύθερο σημείο: όνομα, % (με το χέρι), διαγραφή."""
+        dlg = QDialog(self); dlg.setWindowTitle("✏️ Ελεύθερο σημείο")
+        f = QFormLayout(dlg)
+        ed = QLineEdit(pin.get("label", "")); f.addRow("Όνομα:", ed)
+        sp = QSpinBox(); sp.setRange(0, 100); sp.setSuffix(" %"); sp.setValue(int(pin.get("pct") or 0)); f.addRow("Πρόοδος:", sp)
+        nt = QLineEdit(pin.get("notes", "")); nt.setPlaceholderText("προαιρετικά"); f.addRow("Σημειώσεις:", nt)
+        bb = ok_cancel(dlg); b_del = bb.addButton("🗑 Διαγραφή σημείου", QDialogButtonBox.ButtonRole.DestructiveRole)
+        res = {"del": False}
+        b_del.clicked.connect(lambda: (res.update(**{"del": True}), dlg.accept()))
+        bb.accepted.connect(dlg.accept); f.addRow(bb)
+        if self.win.readonly:
+            bb.setEnabled(False)
+        if not dlg.exec() or not self.win.need("plan"):
+            return
+        pl = dict(self.plan)
+        pins = [dict(pp) for pp in pl.get("pins", [])]
+        for pp in pins:
+            if pin_key(pp) == pin_key(pin):
+                pp.update(label=" ".join(ed.text().split()) or pp.get("label"), pct=sp.value(), notes=nt.text().strip())
+        if res["del"]:
+            pins = [pp for pp in pins if pin_key(pp) != pin_key(pin)]
+        pl["pins"] = pins
+        self.win.project["plan"] = pl
+        self._commit("🗑 Το σημείο αφαιρέθηκε" if res["del"] else "✏️ Το σημείο ενημερώθηκε")
 
     def show_unit(self, uid):
         p = self.win.project
@@ -21788,13 +21944,16 @@ class PlanPanel(QWidget):
                 self.win.tabs.setCurrentWidget(self.win.tab_tasks)
 
     def remove_pin(self):
-        uid = self.cb.currentData()
+        k = self.cb.currentData()
         pl = dict(self.plan)
-        if not uid or not any(pp.get("unit") == uid for pp in pl.get("pins", [])):
+        if k == "f:":
+            QMessageBox.information(self, "Κάτοψη", "Για ελεύθερο σημείο: κλικ πάνω του → «🗑 Διαγραφή σημείου».")
+            return
+        if not k or not any(pin_key(pp) == k for pp in pl.get("pins", [])):
             return
         if not self.win.need("plan"):
             return
-        pl["pins"] = [pp for pp in pl["pins"] if pp.get("unit") != uid]
+        pl["pins"] = [pp for pp in pl["pins"] if pin_key(pp) != k]
         self.win.project["plan"] = pl
         self._commit("🗑 Το σημείο αφαιρέθηκε")
 
@@ -33924,6 +34083,17 @@ _I18N_ROWS = [
     ('Ποια πακέτα εργασιών εμφανίζονται στο «➕ Προσθήκη εργασίας» για το έργο «', 'f', 'Which task packs appear in «➕ Add task» for the project «', 'Ce pachete apar în «➕ Adăugare lucrare» pentru proiectul «', 'Welche Arbeitspakete in «➕ Arbeit hinzufügen» erscheinen für das Projekt «', 'Quels packs apparaissent dans «➕ Ajouter une tâche» pour le projet «', 'Qué paquetes aparecen en «➕ Añadir tarea» para el proyecto «', 'Quali pacchetti compaiono in «➕ Aggiungi attività» per il progetto «'),
     (' εργασίες)', 'f', ' tasks)', ' lucrări)', ' Arbeiten)', ' tâches)', ' tareas)', ' attività)'),
     (' κλειστά]', 'f', ' off]', ' dezactivate]', ' aus]', ' désactivés]', ' desactivados]', ' disattivati]'),
+    ('✏️ Ελεύθερο σημείο (δικό σου όνομα & %)…', '', '✏️ Free point (your own name & %)…', '✏️ Punct liber (nume & % proprii)…', '✏️ Freier Punkt (eigener Name & %)…', '✏️ Point libre (nom & % personnels)…', '✏️ Punto libre (nombre y % propios)…', '✏️ Punto libero (nome e % propri)…'),
+    ('🔍 θέση, εργασία ή φάση…', '', '🔍 foundation, task or phase…', '🔍 poziție, lucrare sau fază…', '🔍 Fundament, Arbeit oder Phase…', '🔍 fondation, tâche ou phase…', '🔍 posición, tarea o fase…', '🔍 posizione, attività o fase…'),
+    ('Σημείο για: θέση / ζώνη, εργασία, φάση (π.χ. Φάση Α) ή ✏️ ελεύθερο σημείο.\nΓράψε για αναζήτηση.', '', 'Point for: foundation / zone, task, phase (e.g. Phase A) or ✏️ free point.\nType to search.', 'Punct pentru: poziție / zonă, lucrare, fază (ex. Faza A) sau ✏️ punct liber.\nScrie pentru căutare.', 'Punkt für: Fundament / Zone, Arbeit, Phase (z. B. Phase A) oder ✏️ freier Punkt.\nTippen zum Suchen.', 'Point pour : fondation / zone, tâche, phase (ex. Phase A) ou ✏️ point libre.\nTapez pour rechercher.', 'Punto para: posición / zona, tarea, fase (p. ej. Fase A) o ✏️ punto libre.\nEscribe para buscar.', 'Punto per: posizione / zona, attività, fase (es. Fase A) o ✏️ punto libero.\nScrivi per cercare.'),
+    ('Διάλεξε θέση, εργασία, φάση ή ελεύθερο σημείο και κάνε κλικ πάνω στην κάτοψη', '', 'Pick a foundation, task, phase or free point and click on the plan', 'Alege poziție, lucrare, fază sau punct liber și dă click pe plan', 'Fundament, Arbeit, Phase oder freien Punkt wählen und auf den Plan klicken', 'Choisissez une fondation, tâche, phase ou point libre et cliquez sur le plan', 'Elige posición, tarea, fase o punto libre y haz clic en el plano', 'Scegli posizione, attività, fase o punto libero e clicca sulla pianta'),
+    ('✏️ Ελεύθερο σημείο', '', '✏️ Free point', '✏️ Punct liber', '✏️ Freier Punkt', '✏️ Point libre', '✏️ Punto libre', '✏️ Punto libero'),
+    ('Όνομα σημείου (π.χ. «Φρεάτιο Φ3», «Πύλη εισόδου»):', '', 'Point name (e.g. «Manhole M3», «Entrance gate»):', 'Numele punctului (ex. «Cămin C3», «Poarta de intrare»):', 'Name des Punkts (z. B. «Schacht S3», «Einfahrtstor»):', "Nom du point (ex. «Regard R3», «Portail d'entrée») :", 'Nombre del punto (p. ej. «Arqueta A3», «Puerta de entrada»):', "Nome del punto (es. «Pozzetto P3», «Cancello d'ingresso»):"),
+    ('✏️ Άνοιγμα εργασίας', '', '✏️ Open task', '✏️ Deschide lucrarea', '✏️ Arbeit öffnen', '✏️ Ouvrir la tâche', '✏️ Abrir tarea', '✏️ Apri attività'),
+    ('🗑 Διαγραφή σημείου', '', '🗑 Delete point', '🗑 Șterge punctul', '🗑 Punkt löschen', '🗑 Supprimer le point', '🗑 Borrar punto', '🗑 Elimina punto'),
+    ('Για ελεύθερο σημείο: κλικ πάνω του → «🗑 Διαγραφή σημείου».', '', 'For a free point: click on it → «🗑 Delete point».', 'Pentru punct liber: click pe el → «🗑 Șterge punctul».', 'Für einen freien Punkt: darauf klicken → «🗑 Punkt löschen».', 'Pour un point libre : cliquez dessus → «🗑 Supprimer le point».', 'Para un punto libre: haz clic en él → «🗑 Borrar punto».', 'Per un punto libero: clicca sopra → «🗑 Elimina punto».'),
+    ('✏️ Το σημείο ενημερώθηκε', '', '✏️ Point updated', '✏️ Punct actualizat', '✏️ Punkt aktualisiert', '✏️ Point mis à jour', '✏️ Punto actualizado', '✏️ Punto aggiornato'),
+    (' άλλα σημεία (εργασίες / φάσεις / ελεύθερα)', 'f', ' other points (tasks / phases / free)', ' alte puncte (lucrări / faze / libere)', ' weitere Punkte (Arbeiten / Phasen / frei)', ' autres points (tâches / phases / libres)', ' otros puntos (tareas / fases / libres)', ' altri punti (attività / fasi / liberi)'),
 ]
 
 

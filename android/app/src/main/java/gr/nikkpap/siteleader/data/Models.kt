@@ -31,7 +31,8 @@ data class SubV(val name: String, val trades: List<String>)
 data class HsAlert(val days: Int, val name: String, val req: String)
 
 /** 🗺 Κάτοψη προόδου */
-data class PlanPin(val unit: String, val x: Float, val y: Float, val name: String, val pct: Double, val started: Boolean)
+data class PlanPin(val unit: String, val x: Float, val y: Float, val name: String, val pct: Double, val started: Boolean,
+                   val task: String = "", val kind: String = "unit")
 data class PlanV(val image: String, val w: Int, val h: Int, val size: Int, val pins: List<PlanPin>)
 
 /** 🦺 H&S για το κινητό */
@@ -159,7 +160,7 @@ fun parseProject(p: JSONObject): ProjectV {
             PlanV(o.optString("image"), o.optInt("w"), o.optInt("h"), o.optInt("size", 28),
                 o.optJSONArray("pins").objs().map {
                     PlanPin(it.optString("unit"), it.optDouble("x").toFloat(), it.optDouble("y").toFloat(), it.optString("name"),
-                        it.optDouble("pct"), it.optBoolean("started"))
+                        it.optDouble("pct"), it.optBoolean("started"), it.optString("task"), it.optString("kind", "unit"))
                 })
         },
         hs = p.optJSONObject("hs")?.optJSONArray("items").objs().map { x ->

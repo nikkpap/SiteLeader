@@ -480,7 +480,13 @@ fun Main(vm: MainViewModel) {
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
                 Scr.Settings -> SettingsScreen(vm)
-                Scr.PlanS -> if (p != null) PlanScreen(vm, p) { uid -> go(Scr.UnitS(uid)) } else Empty("Χωρίς έργο")
+                Scr.PlanS -> if (p != null) PlanScreen(vm, p) { pin ->
+                    when {
+                        pin.task.isNotEmpty() -> go(Scr.TaskS(pin.task))
+                        pin.unit.isNotEmpty() -> go(Scr.UnitS(pin.unit))
+                        else -> { vm.message = MainViewModel.UiMsg("✏️ ${pin.name} · ${pin.pct.toInt()}%") }
+                    }
+                } else Empty("Χωρίς έργο")
                 Scr.HsS -> if (p != null) HsScreen(p, offline = { vm.cacheHsFiles() }) { go(Scr.HsItemS(it.id)) } else Empty("Χωρίς έργο")
                 is Scr.HsItemS -> p?.hs?.firstOrNull { it.id == top.id }?.let { HsItemScreen(vm, p, it) } ?: Empty("Δεν βρέθηκε")
                 Scr.LgS -> if (p != null) LogisticsScreen(vm, p) { t, i, c ->
