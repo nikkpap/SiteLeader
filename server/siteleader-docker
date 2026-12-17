@@ -152,7 +152,11 @@ cmd_migrate() {
   ssh -t -o StrictHostKeyChecking=accept-new "$SRC_HOST" \
     "sudo systemctl stop siteleader-boot 2>/dev/null; sudo tar -C '$SRC_DIR' --exclude=./webapp --exclude=./app -czf $TGZ . && sudo chown $RU $TGZ" \
     || die "Could not read the data on the Pi"
-  scp -o StrictHostKeyChecking=accept-new "$SRC_HOST:$TGZ" "$TGZ" || die "Copy failed"
+  # copy over plain ssh (DietPi's Dropbear has no sftp-server, so modern scp fails)
+  ssh -o StrictHostKeyChecking=accept-new "$SRC_HOST" "cat $TGZ" > "$TGZ" \
+    || scp -O -o StrictHostKeyChecking=accept-new "$SRC_HOST:$TGZ" "$TGZ" || die "Copy failed"
+  [ -s "$TGZ" ] || die "Copy failed (empty file)"
+  info "Copied $(du -h "$TGZ" | cut -f1)"
   ssh "$SRC_HOST" "rm -f $TGZ" 2>/dev/null
   tar -tzf "$TGZ" >/dev/null 2>&1 || die "Broken copy"
   dc stop >/dev/null 2>&1
