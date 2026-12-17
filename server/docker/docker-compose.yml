@@ -1,0 +1,20 @@
+# SiteLeader server – docker compose (ο host έχει τα δεδομένα στο /srv/siteleader/data)
+#   εκκίνηση:   docker compose up -d --build
+#   ή απλά:     sudo siteleader-docker install
+services:
+  siteleader:
+    build:
+      context: ../..                    # ρίζα του repo (desktop/SiteLeader.pyw + server/docker/*)
+      dockerfile: server/docker/Dockerfile
+    image: siteleader-server:latest
+    container_name: siteleader
+    restart: unless-stopped
+    network_mode: host                  # θύρα 8766 + αυτόματη εύρεση server (UDP) στο τοπικό δίκτυο
+    environment:
+      - TZ=${TZ:-Europe/Athens}
+      - SITELEADER_PORT=${SITELEADER_PORT:-8766}
+    volumes:
+      - ${SITELEADER_DATA_DIR:-/srv/siteleader/data}:/data
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }

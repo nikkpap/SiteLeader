@@ -1,0 +1,31 @@
+# 🐳 SiteLeader server image – build & smoke test (δεν δημοσιεύεται πουθενά· ο server χτίζεται τοπικά με siteleader-docker)
+name: Docker server
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", "desktop/SiteLeader.pyw", ".github/workflows/docker.yml"]
+  pull_request:
+    paths: ["server/**", "desktop/SiteLeader.pyw"]
+  workflow_dispatch:
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scripts – syntax / shellcheck
+        run: |
+          bash -n server/siteleader-docker; sh -n server/docker/entry.sh; sh -n server/docker/update.sh
+          shellcheck -S error server/siteleader-docker server/docker/entry.sh server/docker/update.sh
+      - name: Build image
+        run: docker build -f server/docker/Dockerfile -t siteleader-server:test .
+      - name: Run & check
+        run: |
+          mkdir -p /tmp/sl-data
+          docker run -d --name sl -p 8766:8766 -v /tmp/sl-data:/data siteleader-server:test
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8766/api/status && break; sleep 2; done
+          echo; curl -fsS http://127.0.0.1:8766/api/status | python3 -c 'import sys,json;d=json.load(sys.stdin);assert d["app"]=="SiteLeader";assert d["kind"]=="docker",d["kind"];print("✔ v"+d["version"], d["kind"])'
+          docker exec sl siteleader-update || true
+          docker exec sl python -c "import reportlab, openpyxl, matplotlib, PIL; print('✔ libs')"
+          docker logs sl | tail -20
+          test "$(docker inspect -f '{{.State.Running}}' sl)" = true

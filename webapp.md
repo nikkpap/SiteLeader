@@ -1,9 +1,11 @@
-# SiteLeader ως πλήρες Web App – ιδέα & σχέδιο
+# SiteLeader ως πλήρες Web App – σχέδιο
 
-> **Κατάσταση: ΜΟΝΟ ΙΔΕΑ / ΠΡΟΤΑΣΗ.** Τίποτα από αυτά δεν έχει υλοποιηθεί. Το project μένει ως έχει
-> (SiteLeader.pyw + RPi server + Android + το υπάρχον web στο `docs/`) μέχρι να αποφασιστεί.
+> **Κατάσταση (v1.55.0, 17/12/2026): ΑΠΟΦΑΣΙΣΤΗΚΕ – σε υλοποίηση.**
+> - ✅ Server σε **Docker** στον Ubuntu server (uranus) → [`server/README.md`](server/README.md) · μεταφορά από το RPi · **Tailscale HTTPS**
+> - ⏳ Νέο web app **Svelte + TypeScript + Vite** (φάσεις 1–5 παρακάτω: υποδομή → καθημερινή δουλειά → γραφείο → modules → διαχείριση)
+> - Το `SiteLeader.pyw`, το APK και το σημερινό web app (`docs/`) **συνεχίζουν να δουλεύουν όπως είναι** σε όλη τη μετάβαση.
 >
-> Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM · πρόταση γραμμένη στην έκδοση v1.51.1
+> Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM
 
 ---
 
@@ -30,7 +32,7 @@
 ## 3. Αρχιτεκτονική που προτείνεται
 
 ```
- Browser / PWA (GitHub Pages)            RPi server 24/7 (Python – υπάρχει ήδη)
+ Browser / PWA (GitHub Pages)            Server 24/7 – Docker (Python – υπάρχει ήδη)
  ┌──────────────────────────────┐        ┌────────────────────────────────────┐
  │ Svelte + TypeScript (Vite)   │ HTTPS  │ ίδιος SiteLeader --server          │
  │ IndexedDB (offline δεδομένα) │◄──────►│ /api/* (sync, ops, view, files)    │
@@ -91,16 +93,17 @@
 
 ## 7. Απόφαση που εκκρεμεί
 
-- [ ] Έγκριση της αρχιτεκτονικής (Svelte + υπάρχων Python server + Tailscale HTTPS).
-- [ ] Ενεργοποίηση *HTTPS Certificates* στο Tailscale admin.
-- [ ] Έναρξη Φάσης 1.
+- [x] Έγκριση της αρχιτεκτονικής (Svelte + υπάρχων Python server + Tailscale HTTPS) – 17/12/2026.
+- [x] Server σε Docker (uranus) + μεταφορά από το RPi + `siteleader-docker tailscale` – v1.55.0.
+- [ ] Ενεργοποίηση *HTTPS Certificates* στο Tailscale admin (μία φορά).
+- [ ] Φάση 1 (υποδομή Svelte) → 2 → 3 → 4 → 5.
 
 ---
 ---
 
 # English summary
 
-**Status: idea / proposal only – nothing implemented. The project stays as it is.**
+**Status (v1.55.0): decided – in progress.** Server runs in Docker on the Ubuntu box (see `server/README.md`, Pi migration, Tailscale HTTPS). Next: the new Svelte web app, phase by phase; the `.pyw`, APK and current `docs/` web app keep working throughout.
 
 - **Goal:** the whole SiteLeader app in the browser at https://nikkpap.github.io/SiteLeader/, fast and offline-capable, so the `.pyw` is no longer needed for daily work.
 - **Main obstacle:** GitHub Pages is HTTPS, the RPi server is plain HTTP on the LAN → browsers block it (mixed content / private network access). **Fix:** Tailscale HTTPS certificate on the RPi + CORS for `nikkpap.github.io`; the RPi can also serve the same app on the LAN.

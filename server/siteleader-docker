@@ -1,0 +1,256 @@
+#!/bin/bash
+# ═══════════════════════════════════════════════════════════════════════════
+#  SiteLeader server in Docker — Ubuntu / Debian (x86-64 or arm64)
+#
+#  One command on the server (e.g. uranus):
+#    curl -fsSL https://raw.githubusercontent.com/nikkpap/SiteLeader/main/server/siteleader-docker | sudo bash -s install
+#
+#  Then:
+#    sudo siteleader-docker migrate pi@192.168.1.50   # move the data from the Raspberry Pi
+#    sudo siteleader-docker tailscale                  # https://<name>.<tailnet>.ts.net (phones / web app from anywhere)
+#    siteleader-docker status | logs | update | backup | restart | rebuild | uninstall
+#
+#  Data:  /srv/siteleader/data   (projects, photos, users, backups – survives updates / rebuilds)
+#  Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM
+# ═══════════════════════════════════════════════════════════════════════════
+set -u
+REPO=nikkpap/SiteLeader
+BRANCH=${SITELEADER_BRANCH:-main}
+BASE=/opt/siteleader-docker
+SRC=$BASE/src
+DATA=${SITELEADER_DATA_DIR:-/srv/siteleader/data}
+PORT=${SITELEADER_PORT:-8766}
+NAME=siteleader
+COMPOSE="$SRC/server/docker/docker-compose.yml"
+SELF=/usr/local/bin/siteleader-docker
+
+G='\033[32m'; Y='\033[33m'; R='\033[31m'; B='\033[1m'; D='\033[2m'; N='\033[0m'
+ok()   { echo -e "${G}✔${N} $*"; }
+info() { echo -e "${B}▶${N} $*"; }
+warn() { echo -e "${Y}⚠${N} $*"; }
+die()  { echo -e "${R}✖ $*${N}"; exit 1; }
+need_root() { [ "$(id -u)" = 0 ] || exec sudo -E bash "$0" "$@"; }
+dc() { docker compose -p siteleader -f "$COMPOSE" --env-file "$BASE/.env" "$@"; }
+lan_ip() { hostname -I 2>/dev/null | awk '{print $1}'; }
+ts_name() { command -v tailscale >/dev/null && tailscale status --json 2>/dev/null \
+            | python3 -c 'import sys,json;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null; }
+
+fetch_src() {
+  info "Downloading SiteLeader ($BRANCH) from GitHub…"
+  local T; T=$(mktemp -d)
+  curl -fsSL --max-time 300 "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" -o "$T/src.tgz" \
+    || die "Download failed (internet?)"
+  tar -xzf "$T/src.tgz" -C "$T" || die "Broken download"
+  local R_; R_=$(ls -d "$T"/SiteLeader-*/ | head -1)
+  [ -f "$R_/desktop/SiteLeader.pyw" ] && [ -f "$R_/server/docker/Dockerfile" ] || die "Unexpected repo layout"
+  rm -rf "$SRC"; mkdir -p "$SRC/desktop" "$SRC/server"
+  cp "$R_/desktop/SiteLeader.pyw" "$SRC/desktop/"
+  cp -r "$R_/server/docker" "$SRC/server/"
+  install -m 755 "$R_/server/siteleader-docker" "$SELF"
+  rm -rf "$T"
+  ok "Source: v$(sed -n 's/^APP_VERSION = "\([^"]*\)".*/\1/p' "$SRC/desktop/SiteLeader.pyw" | head -1)"
+}
+
+install_docker() {
+  if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
+    ok "Docker: $(docker --version | cut -d, -f1)"; return
+  fi
+  info "Installing Docker…"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq || true
+  apt-get install -y -qq docker.io docker-compose-v2 >/dev/null 2>&1 \
+    || apt-get install -y -qq docker.io docker-compose-plugin >/dev/null 2>&1 \
+    || { curl -fsSL https://get.docker.com | sh; }
+  systemctl enable --now docker >/dev/null 2>&1
+  command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || die "Docker could not be installed"
+  ok "Docker: $(docker --version | cut -d, -f1)"
+}
+
+write_env() {
+  mkdir -p "$BASE" "$DATA"
+  cat > "$BASE/.env" <<EOF
+SITELEADER_DATA_DIR=$DATA
+SITELEADER_PORT=$PORT
+TZ=$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || echo Europe/Athens)
+EOF
+}
+
+install_timer() {
+  cat > /etc/systemd/system/siteleader-docker-update.service <<EOF
+[Unit]
+Description=SiteLeader (docker) – check GitHub for a new version
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=$SELF update --quiet
+EOF
+  cat > /etc/systemd/system/siteleader-docker-update.timer <<EOF
+[Unit]
+Description=SiteLeader (docker) – automatic update every 6 hours
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=15min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now siteleader-docker-update.timer >/dev/null 2>&1 && ok "Automatic updates: every 6 hours"
+}
+
+wait_up() {
+  local i
+  for i in $(seq 1 60); do
+    curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
+
+show_urls() {
+  local ip t; ip=$(lan_ip); t=$(ts_name)
+  echo
+  echo -e "${B}SiteLeader server${N}"
+  echo -e "  🏠 Local network:  ${B}http://${ip:-<ip>}:$PORT${N}      web app: http://${ip:-<ip>}:$PORT/app/"
+  if [ -n "$t" ] && tailscale serve status 2>/dev/null | grep -q "$PORT"; then
+    echo -e "  🌍 From anywhere:  ${B}https://$t${N}      web app: https://$t/app/"
+  else
+    echo -e "  🌍 From anywhere:  ${D}not yet → sudo siteleader-docker tailscale${N}"
+  fi
+  echo -e "  📁 Data:           $DATA"
+  echo -e "  ${D}PC app / phones: same address as above (they also find the server by themselves on the LAN)${N}"
+}
+
+cmd_install() {
+  need_root install
+  echo -e "${B}SiteLeader server → Docker${N}  ${D}(data: $DATA · port $PORT)${N}"
+  command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl; }
+  install_docker
+  fetch_src
+  write_env
+  info "Building the image (first time ≈2–5′)…"
+  dc build --pull || die "Build failed — send a screenshot"
+  dc up -d || die "Could not start the container"
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow "$PORT"/tcp >/dev/null; ufw allow "$PORT"/udp >/dev/null; ok "Firewall: port $PORT open (LAN)"
+  fi
+  install_timer
+  if wait_up; then ok "Server is running"; else warn "Server did not answer yet → siteleader-docker logs"; fi
+  [ -n "$(ls -A "$DATA"/*.json 2>/dev/null)" ] || echo -e "\n${Y}Empty server.${N} Move your data from the Raspberry Pi:\n  sudo siteleader-docker migrate <user>@<pi-ip>"
+  show_urls
+}
+
+cmd_migrate() {
+  need_root migrate "$@"
+  local SRC_HOST=${1:-}; local SRC_DIR=${2:-/var/lib/siteleader}
+  [ -n "$SRC_HOST" ] || die "Usage: sudo siteleader-docker migrate <user>@<pi-ip> [data dir, default /var/lib/siteleader]"
+  local TGZ=/tmp/siteleader-migrate.tgz RU=${SRC_HOST%@*}
+  [ "$RU" = "$SRC_HOST" ] && RU=$(logname 2>/dev/null || echo root)
+  echo -e "${B}Move SiteLeader data${N}: $SRC_HOST:$SRC_DIR → $DATA"
+  echo -e "${D}The Pi server is stopped first (so nothing changes during the copy). You may be asked for the Pi password twice.${N}"
+  ssh -t -o StrictHostKeyChecking=accept-new "$SRC_HOST" \
+    "sudo systemctl stop siteleader-boot 2>/dev/null; sudo tar -C '$SRC_DIR' --exclude=./webapp --exclude=./app -czf $TGZ . && sudo chown $RU $TGZ" \
+    || die "Could not read the data on the Pi"
+  scp -o StrictHostKeyChecking=accept-new "$SRC_HOST:$TGZ" "$TGZ" || die "Copy failed"
+  ssh "$SRC_HOST" "rm -f $TGZ" 2>/dev/null
+  tar -tzf "$TGZ" >/dev/null 2>&1 || die "Broken copy"
+  dc stop >/dev/null 2>&1
+  if [ -n "$(ls -A "$DATA" 2>/dev/null)" ]; then
+    local K="$DATA.before-migrate-$(date +%Y%m%d-%H%M%S)"
+    mv "$DATA" "$K" && ok "Previous data on this server kept in $K"
+  fi
+  mkdir -p "$DATA"; tar -xzf "$TGZ" -C "$DATA" || die "Extract failed"
+  rm -f "$TGZ" "$DATA/board"
+  chmod 600 "$DATA"/rclone.conf "$DATA"/security.json 2>/dev/null
+  dc up -d
+  if wait_up; then ok "Data moved — the server runs on this machine"; else warn "Server did not answer yet → siteleader-docker logs"; fi
+  echo
+  read -r -p "Disable the SiteLeader server on the Pi (so phones don't sync to two servers)? [Y/n] " a </dev/tty || a=y
+  if [ "${a:-y}" != "n" ] && [ "${a:-y}" != "N" ]; then
+    ssh -t "$SRC_HOST" "sudo systemctl disable --now siteleader-boot siteleader-update.timer 2>/dev/null; echo '✔ Pi server disabled (data kept there)'"
+  else
+    warn "The Pi server stays stopped until its next reboot."
+  fi
+  show_urls
+}
+
+cmd_tailscale() {
+  need_root tailscale
+  if ! command -v tailscale >/dev/null; then
+    info "Installing Tailscale…"; curl -fsSL https://tailscale.com/install.sh | sh || die "Tailscale install failed"
+  fi
+  systemctl enable --now tailscaled >/dev/null 2>&1
+  if ! tailscale status >/dev/null 2>&1; then
+    info "Log in to Tailscale (open the link that appears):"
+    tailscale up || die "Tailscale login failed"
+  fi
+  ok "Tailscale: $(tailscale ip -4 2>/dev/null | head -1)  $(ts_name)"
+  info "HTTPS for SiteLeader (tailscale serve)…"
+  if tailscale serve --bg "$PORT" >/tmp/ts-serve.log 2>&1 || tailscale serve --bg "http://127.0.0.1:$PORT" >>/tmp/ts-serve.log 2>&1; then
+    ok "HTTPS ready → https://$(ts_name)"
+  else
+    cat /tmp/ts-serve.log
+    warn "HTTPS is not enabled for your tailnet yet: open https://login.tailscale.com/admin/dns →"
+    warn "turn on «MagicDNS» and «HTTPS Certificates», then run again:  sudo siteleader-docker tailscale"
+  fi
+  show_urls
+}
+
+cmd_update() {
+  local q=${1:-}
+  docker inspect "$NAME" >/dev/null 2>&1 || die "Not installed → sudo siteleader-docker install"
+  if [ "$q" = "--quiet" ]; then docker exec "$NAME" siteleader-update; else docker exec "$NAME" siteleader-update --force; fi
+}
+
+cmd_rebuild() {
+  need_root rebuild
+  fetch_src; write_env
+  dc build --pull && dc up -d && wait_up && ok "Rebuilt & running"
+  show_urls
+}
+
+cmd_backup() {
+  need_root backup
+  local O=/srv/siteleader/backups; mkdir -p "$O"
+  local F="$O/siteleader-$(date +%Y%m%d-%H%M%S).tgz"
+  tar -C "$DATA" --exclude=./webapp --exclude=./backups -czf "$F" . && ok "Backup: $F ($(du -h "$F" | cut -f1))"
+  ls -1t "$O"/siteleader-*.tgz 2>/dev/null | tail -n +15 | xargs -r rm -f      # keep the last 14
+}
+
+cmd_status() {
+  docker inspect "$NAME" >/dev/null 2>&1 || die "Not installed → sudo siteleader-docker install"
+  docker ps -a --filter "name=^/$NAME$" --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
+  curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/status" 2>/dev/null \
+    | python3 -c 'import sys,json;d=json.load(sys.stdin);print("✔ SiteLeader v%s · %s έργα · rev %s"%(d.get("version"),d.get("projects","?"),d.get("rev","?")))' 2>/dev/null \
+    || warn "The server does not answer on port $PORT"
+  show_urls
+}
+
+cmd_uninstall() {
+  need_root uninstall
+  dc down >/dev/null 2>&1
+  systemctl disable --now siteleader-docker-update.timer >/dev/null 2>&1
+  rm -f /etc/systemd/system/siteleader-docker-update.{service,timer}; systemctl daemon-reload
+  command -v tailscale >/dev/null && tailscale serve reset >/dev/null 2>&1
+  rm -rf "$BASE"
+  ok "Removed. Your data is still in $DATA (delete it by hand if you want)."
+  rm -f "$SELF"
+}
+
+case "${1:-help}" in
+  install)   cmd_install ;;
+  migrate)   shift; cmd_migrate "$@" ;;
+  tailscale) cmd_tailscale ;;
+  update)    shift; cmd_update "$@" ;;
+  rebuild)   cmd_rebuild ;;
+  backup)    cmd_backup ;;
+  status)    cmd_status ;;
+  logs)      docker logs -f --tail 80 "$NAME" ;;
+  restart)   docker restart "$NAME" >/dev/null && wait_up && ok "Restarted" ;;
+  stop)      docker stop "$NAME" >/dev/null && ok "Stopped" ;;
+  start)     docker start "$NAME" >/dev/null && wait_up && ok "Running" ;;
+  pin|set-pin) shift; docker exec "$NAME" sh -c "python \$(ls /data/app/SiteLeader.py 2>/dev/null || echo /opt/siteleader/SiteLeader.py) --set-pin \"${1:-}\" --data /data" ;;
+  uninstall) cmd_uninstall ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

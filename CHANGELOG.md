@@ -1,5 +1,14 @@
 # Αλλαγές
 
+## v1.55.0 – 🐳 Server σε Docker (Ubuntu) · μεταφορά από το Raspberry Pi · Tailscale HTTPS
+
+- **🐳 SiteLeader server σε Docker** για οποιοδήποτε Ubuntu / Debian (x86-64 / arm64) – ο ίδιος server του RPi, με όλες τις βιβλιοθήκες για αναφορές (reportlab, openpyxl, matplotlib, Pillow). Εγκατάσταση με μία εντολή: `curl -fsSL https://raw.githubusercontent.com/nikkpap/SiteLeader/main/server/siteleader-docker | sudo bash -s install` – οδηγίες στο `server/README.md`.
+- **`siteleader-docker`**: `install` · `migrate <χρήστης>@<ip του Pi>` (όλα τα δεδομένα, χρήστες, PIN, συσκευές – κανείς δεν ξαναγράφεται) · `tailscale` (https από παντού, χωρίς ανοιχτές θύρες) · `status` · `logs` · `update` · `backup` · `restart` · `pin` · `rebuild` · `uninstall` (τα δεδομένα μένουν).
+- **Αυτόματες ενημερώσεις** κάθε 6 ώρες χωρίς νέο build (η νέα έκδοση μπαίνει στο `/data/app`)· το κουμπί «🔄 Ενημέρωση από GitHub» και «↻ Επανεκκίνηση» της σελίδας διαχείρισης δουλεύουν και μέσα στο container.
+- Ο server αναγνωρίζεται ως **🐳 Docker server – πάντα ανοιχτός** στο PC / κινητό.
+- GitHub Actions: build & δοκιμή του image σε κάθε αλλαγή.
+- `webapp.md`: η απόφαση πάρθηκε – επόμενο βήμα το νέο web app (Svelte), σε φάσεις.
+
 ## v1.54.1 – 🗺 Κάτοψη: η μπάρα σε δύο σειρές
 
 - Η λίστα «Σημείο για:» δεν «πατάει» πια πάνω στα κουμπιά: πάνω σειρά κάτοψη · μέγεθος σημείων · όλη η κάτοψη · εξαγωγή, κάτω σειρά «Σημείο για:» σε όλο το πλάτος + 📍 Τοποθέτηση + 🗑 Αφαίρεση (σε κάθε μέγεθος οθόνης / κλίμακα).

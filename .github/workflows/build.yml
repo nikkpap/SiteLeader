@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["docs/**", ".github/workflows/pages.yml"]   # 🌐 μόνο web εφαρμογή → pages.yml
+    paths-ignore: ["docs/**", ".github/workflows/pages.yml", "server/**", ".github/workflows/docker.yml", "webapp.md"]   # 🌐 μόνο web εφαρμογή → pages.yml
   pull_request:
   workflow_dispatch:
     inputs:

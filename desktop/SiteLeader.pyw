@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.54.1"
+APP_VERSION = "1.55.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4123,6 +4123,8 @@ def _vtuple(v):
 
 def server_kind():
     """Τι μηχάνημα τρέχει τον server → (kind, περιγραφή)."""
+    if sys.platform.startswith("linux") and os.path.isfile("/.dockerenv"):
+        return "docker", "Docker server"
     if sys.platform.startswith("linux"):
         model = ""
         try:
@@ -4147,6 +4149,8 @@ def kind_label(j):
         return f"🍓 {m or 'πλακέτα'} – πλακέτα, πάντα ανοιχτή"
     if k == "linux":
         return "🐧 Linux PC – server"
+    if k == "docker":
+        return "🐳 Docker server – πάντα ανοιχτός"
     if k in ("windows", "mac"):
         return f"🖥 {m or k} (tray) – πρέπει να μένει ανοιχτό"
     return "server"
@@ -5050,6 +5054,7 @@ class ServerAdmin:
     # ── έτοιμες εντολές ──
     def commands(self):
         L, W, B = sys.platform.startswith("linux"), os.name == "nt", self.is_board()
+        D = L and os.path.isfile("/.dockerenv")         # 🐳 μέσα σε Docker (π.χ. Ubuntu server)
         sl = "/usr/local/bin/siteleader"
         C = []
 
@@ -5120,6 +5125,13 @@ class ServerAdmin:
               confirm="Επανεκκίνηση του server; Τα κινητά θα ξανασυνδεθούν μόνα τους.", detach=True)
             c("auon", g, "Αυτόματες ενημερώσεις ON", f"{sl} autoupdate on", timeout=20)
             c("auoff", g, "Αυτόματες ενημερώσεις OFF", f"{sl} autoupdate off", timeout=20)
+        elif D:
+            c("update", g, "🔄 Ενημέρωση από GitHub τώρα", "/usr/local/sbin/siteleader-update --force",
+              confirm="Έλεγχος και εγκατάσταση νέας έκδοσης; Ο server θα κάνει επανεκκίνηση (≈20″).",
+              detach=True, timeout=900, tip="Το container ξανανοίγει μόνο του με τη νέα έκδοση")
+            c("updlog", g, "Ιστορικό ενημερώσεων", f"tail -n 60 {os.path.join(self.srv.store.dir, 'update.log')}", timeout=15)
+            c("restart", g, "↻ Επανεκκίνηση server", "sh -c 'sleep 1; kill 1'", need="sh",
+              confirm="Επανεκκίνηση του server; Τα κινητά θα ξανασυνδεθούν μόνα τους.", detach=True)
         elif self.restart_cb:
             c("restart", g, "↻ Επανεκκίνηση server", internal="restart", confirm="Επανεκκίνηση του server;")
         if B and ts:
@@ -5127,7 +5139,7 @@ class ServerAdmin:
             c("tsoff", g, "Tailscale OFF", f"{sl} tailscale off", timeout=60,
               confirm="⚠ Αν είσαι συνδεδεμένος μέσω Tailscale θα χάσεις τη σύνδεση! Συνέχεια;")
         g = "⚡ Συσκευή"
-        if L:
+        if L and not D:
             c("reboot", g, "🔁 Επανεκκίνηση συσκευής", "systemctl reboot", need="systemctl", detach=True,
               confirm="Επανεκκίνηση όλης της συσκευής; Επιστρέφει σε ≈1-2′.")
             c("poweroff", g, "⏻ Τερματισμός συσκευής", "systemctl poweroff", need="systemctl", detach=True,
@@ -34105,6 +34117,7 @@ _I18N_ROWS = [
     ('✏️ Το σημείο ενημερώθηκε', '', '✏️ Point updated', '✏️ Punct actualizat', '✏️ Punkt aktualisiert', '✏️ Point mis à jour', '✏️ Punto actualizado', '✏️ Punto aggiornato'),
     (' άλλα σημεία (εργασίες / φάσεις / ελεύθερα)', 'f', ' other points (tasks / phases / free)', ' alte puncte (lucrări / faze / libere)', ' weitere Punkte (Arbeiten / Phasen / frei)', ' autres points (tâches / phases / libres)', ' otros puntos (tareas / fases / libres)', ' altri punti (attività / fasi / liberi)'),
     ('Μέγεθος σημείων:', '', 'Point size:', 'Mărime puncte:', 'Punktgröße:', 'Taille des points :', 'Tamaño de puntos:', 'Dimensione punti:'),
+    ('🐳 Docker server – πάντα ανοιχτός', '', '🐳 Docker server – always on', '🐳 Server Docker – mereu pornit', '🐳 Docker-Server – immer an', '🐳 Serveur Docker – toujours allumé', '🐳 Servidor Docker – siempre encendido', '🐳 Server Docker – sempre acceso'),
 ]
 
 
