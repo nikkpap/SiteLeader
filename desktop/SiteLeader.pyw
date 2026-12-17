@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.52.0"
+APP_VERSION = "1.53.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -290,6 +290,114 @@ DEFAULT_LIBRARY = [
     _lib("Συντήρηση σκυροδέματος", "Θεμελίωση", 2, "", 0, 7),
     _lib("Κανάλια καλωδίων / σωληνώσεις", "Η/Μ", 5, "m", 0, 3),
 ]
+
+# 🏗 Έτοιμα πακέτα εργασιών ανά τύπο έργου (τα βασικά – διορθώνονται ελεύθερα στη Βιβλιοθήκη)
+_SS, _PV, _WT, _BS = "⚡ Υποσταθμός", "☀ Φωτοβολταϊκό", "🌬 Αιολικό πάρκο", "🔋 BESS"
+LIBRARY_PACKS = [
+    # ⚡ Υποσταθμός
+    _lib("Εργοταξιακή οργάνωση & περίφραξη ΥΣ", _SS, 2, "m", 0, 5),
+    _lib("Χωματουργικά & διαμόρφωση πλατείας ΥΣ", _SS, 6, "m³", 0, 10,
+         ["Στάθμες σύμφωνα με τη μελέτη", "Συμπύκνωση – δοκιμές", "Απορροή ομβρίων"]),
+    _lib("Δίκτυο γείωσης ΥΣ", _SS, 5, "m", 0, 5,
+         ["Διατομή & βάθος αγωγού", "Συγκολλήσεις (exothermic)", "Μέτρηση αντίστασης γείωσης"]),
+    _lib("Θεμέλια εξοπλισμού υψηλής τάσης", _SS, 7, "τεμ.", 0, 15),
+    _lib("Θεμέλιο & λεκάνη ελαίου μετασχηματιστή", _SS, 8, "τεμ.", 0, 10,
+         ["Στεγανότητα λεκάνης", "Αγκύρια / ράγες", "Τοίχος πυροπροστασίας (αν προβλέπεται)"]),
+    _lib("Κανάλια καλωδίων & σωληνώσεις ΥΣ", _SS, 5, "m", 0, 8),
+    _lib("Κτίριο ελέγχου ΥΣ", _SS, 7, "", 0, 30),
+    _lib("Οδοποιία & αποχέτευση ΥΣ", _SS, 4, "m", 0, 8),
+    _lib("Μεταλλικές κατασκευές (ικριώματα / πύλες)", _SS, 6, "kg", 0, 10),
+    _lib("Εγκατάσταση μετασχηματιστή ισχύος", _SS, 9, "τεμ.", 0, 7,
+         ["Παραλαβή & έλεγχος impact recorder", "Συναρμολόγηση εξαρτημάτων", "Πλήρωση / επεξεργασία ελαίου"]),
+    _lib("Εγκατάσταση διακοπτών, αποζευκτών & Μ/Σ οργάνων", _SS, 8, "τεμ.", 0, 10),
+    _lib("Ζυγοί & αγωγοί ΥΤ", _SS, 6, "m", 0, 7),
+    _lib("Πίνακες ΜΤ, προστασίας & αυτοματισμού", _SS, 7, "τεμ.", 0, 10),
+    _lib("Καλωδιώσεις ισχύος & ελέγχου ΥΣ", _SS, 6, "m", 0, 15),
+    _lib("Αλεξικεραύνωση & φωτισμός ΥΣ", _SS, 3, "", 0, 5),
+    _lib("Δοκιμές & θέση σε λειτουργία ΥΣ", _SS, 8, "", 0, 10,
+         ["Δοκιμές εξοπλισμού (FAT/SAT)", "Δοκιμές προστασιών", "Πρωτόκολλα παραλαβής"]),
+    _lib("Σύνδεση με το δίκτυο & ενεργοποίηση ΥΣ", _SS, 9, "", 0, 2),
+    # ☀ Φωτοβολταϊκό
+    _lib("Εργοταξιακή οργάνωση & περίφραξη ΦΒ", _PV, 2, "m", 0, 7),
+    _lib("Καθαρισμός & διαμόρφωση γηπέδου ΦΒ", _PV, 4, "m²", 0, 10),
+    _lib("Εσωτερική οδοποιία & αποχέτευση ΦΒ", _PV, 4, "m", 0, 10),
+    _lib("Τοπογραφική χάραξη πασσάλων", _PV, 2, "τεμ.", 0, 5),
+    _lib("Έμπηξη πασσάλων", _PV, 7, "τεμ.", 0, 20,
+         ["Δοκιμές εξόλκευσης (pull-out)", "Ανοχές θέσης / κατακορυφότητας", "Βάθος έμπηξης"]),
+    _lib("Συναρμολόγηση βάσεων / trackers", _PV, 7, "τεμ.", 0, 20, ["Ροπές σύσφιξης", "Ευθυγράμμιση"]),
+    _lib("Τοποθέτηση φωτοβολταϊκών πλαισίων", _PV, 8, "τεμ.", 0, 20, ["Σειριακοί αριθμοί / flash list", "Ροπές clamps"]),
+    _lib("Καλωδιώσεις DC (strings)", _PV, 6, "m", 0, 15, ["Πολικότητα", "Συνδέσεις MC4 (crimp)", "Σήμανση καλωδίων"]),
+    _lib("Τοποθέτηση inverters / string boxes", _PV, 6, "τεμ.", 0, 7),
+    _lib("Σταθμοί ΜΤ (inverter station / Μ/Σ)", _PV, 8, "τεμ.", 0, 10),
+    _lib("Τάφροι & καλώδια ΜΤ ΦΒ", _PV, 6, "m", 0, 10),
+    _lib("Δίκτυο γείωσης ΦΒ", _PV, 4, "m", 0, 5),
+    _lib("Σύστημα ασφαλείας & CCTV ΦΒ", _PV, 3, "", 0, 7),
+    _lib("SCADA & μετεωρολογικός σταθμός ΦΒ", _PV, 4, "", 0, 7),
+    _lib("Δοκιμές & θέση σε λειτουργία ΦΒ", _PV, 8, "", 0, 10,
+         ["Μετρήσεις μόνωσης & Voc / Isc", "Καμπύλες I-V", "Θερμογράφηση"]),
+    # 🌬 Αιολικό πάρκο
+    _lib("Οδοποιία πρόσβασης & διαπλατύνσεις", _WT, 6, "m", 0, 30),
+    _lib("Πλατείες ανέγερσης (crane pads)", _WT, 6, "τεμ.", 0, 10, ["Φέρουσα ικανότητα – δοκιμή πλάκας", "Κλίσεις"]),
+    _lib("Εκσκαφή θεμελίου ανεμογεννήτριας", _WT, 5, "m³", 0, 5),
+    _lib("Κλωβός αγκύρωσης (anchor cage) & γείωση", _WT, 7, "τεμ.", 0, 3, ["Οριζοντίωση flange", "Τοπογραφικός έλεγχος"]),
+    _lib("Οπλισμός θεμελίου ανεμογεννήτριας", _WT, 7, "kg", 0, 10),
+    _lib("Σκυροδέτηση θεμελίου ανεμογεννήτριας", _WT, 9, "m³", 0, 2,
+         ["Συνεχής σκυροδέτηση – εφεδρική αντλία", "Δοκίμια", "Θερμοκρασία μάζας (curing)"]),
+    _lib("Επίχωση θεμελίου ανεμογεννήτριας", _WT, 4, "m³", 0, 3),
+    _lib("Τάφροι & καλώδια ΜΤ αιολικού", _WT, 6, "m", 0, 20),
+    _lib("Μεταφορά τμημάτων ανεμογεννήτριας", _WT, 5, "τεμ.", 0, 10),
+    _lib("Ανέγερση πύργου", _WT, 8, "τεμ.", 0, 3, ["Ροπές κοχλιών flange", "Όριο ανέμου γερανού"]),
+    _lib("Ανύψωση nacelle & ρότορα", _WT, 9, "τεμ.", 0, 2, ["Όριο ανέμου γερανού", "Lifting plan εγκεκριμένο"]),
+    _lib("Mechanical completion & σύσφιξη κοχλιών", _WT, 6, "τεμ.", 0, 5),
+    _lib("Ηλεκτρολογική σύνδεση & SCADA ανεμογεννήτριας", _WT, 6, "τεμ.", 0, 5),
+    _lib("Δοκιμές & θέση σε λειτουργία ανεμογεννήτριας", _WT, 8, "τεμ.", 0, 5),
+    _lib("Αποκατάσταση περιβάλλοντος χώρου", _WT, 3, "m²", 0, 10),
+    # 🔋 BESS
+    _lib("Εργοταξιακή οργάνωση & περίφραξη BESS", _BS, 2, "m", 0, 5),
+    _lib("Χωματουργικά & διαμόρφωση πλατείας BESS", _BS, 6, "m³", 0, 10, ["Στάθμες", "Συμπύκνωση – δοκιμές"]),
+    _lib("Δίκτυο γείωσης BESS", _BS, 5, "m", 0, 5, ["Συγκολλήσεις", "Μέτρηση αντίστασης γείωσης"]),
+    _lib("Θεμέλια containers μπαταριών", _BS, 7, "τεμ.", 0, 15, ["Στάθμη & επιπεδότητα", "Αγκύρια / αναμονές καλωδίων"]),
+    _lib("Θεμέλια PCS & μετασχηματιστών", _BS, 7, "τεμ.", 0, 10),
+    _lib("Κανάλια καλωδίων & σωληνώσεις BESS", _BS, 5, "m", 0, 8),
+    _lib("Τοποθέτηση containers μπαταριών", _BS, 8, "τεμ.", 0, 7, ["Lifting plan", "Στερέωση / αγκύρωση"]),
+    _lib("Τοποθέτηση PCS & μετασχηματιστών", _BS, 8, "τεμ.", 0, 5),
+    _lib("Καλωδιώσεις DC / AC / ΜΤ BESS", _BS, 7, "m", 0, 15, ["Ροπές ακροδεκτών", "Μετρήσεις μόνωσης"]),
+    _lib("Πυρόσβεση & ανίχνευση BESS", _BS, 6, "", 0, 7),
+    _lib("HVAC / ψύξη containers", _BS, 4, "τεμ.", 0, 5),
+    _lib("EMS, SCADA & επικοινωνίες BESS", _BS, 5, "", 0, 7),
+    _lib("Εσωτερική οδοποιία & αποχέτευση BESS", _BS, 4, "m", 0, 7),
+    _lib("Δοκιμές & θέση σε λειτουργία BESS", _BS, 8, "", 0, 10, ["Δοκιμές SAT", "Δοκιμές φόρτισης / εκφόρτισης"]),
+    _lib("Σύνδεση με το δίκτυο & ενεργοποίηση BESS", _BS, 9, "", 0, 2),
+]
+LIBRARY_PACKS_V = 1
+PACK_CATS = [_SS, _PV, _WT, _BS]
+
+
+def lib_on(p, x):
+    """🧰 Η εργασία της βιβλιοθήκης φαίνεται σε αυτό το έργο; (πακέτα ΥΣ / ΦΒ / αιολικό / BESS με on/off ανά έργο)"""
+    cat = (x or {}).get("category") or ""
+    return not (cat in PACK_CATS and cat in ((p or {}).get("lib_packs_off") or []))
+
+
+def lib_match(x, q):
+    """🔍 Αναζήτηση στη βιβλιοθήκη: όλες οι λέξεις, χωρίς τόνους / κεφαλαία (όνομα, κατηγορία, λίστα ελέγχου)."""
+    hay = _noacc(" ".join([x.get("name", ""), x.get("category", ""), x.get("uom", "")] + list(x.get("checklist") or []))).lower()
+    return all(w in hay for w in _noacc(q or "").lower().split())
+
+
+def add_library_packs(data):
+    """Μία φορά: βάζει τα πακέτα εργασιών (ΥΣ / ΦΒ / αιολικό / BESS) στη βιβλιοθήκη όσων δεν τα έχουν.
+    Αν ο χρήστης σβήσει κάποιες, δεν ξαναμπαίνουν. → True αν άλλαξε κάτι."""
+    if int(data.get("lib_packs") or 0) >= LIBRARY_PACKS_V:
+        return False
+    lib = data.setdefault("library", [])
+    have = {_noacc(x.get("name", "")).upper() for x in lib if isinstance(x, dict)}
+    for x in LIBRARY_PACKS:
+        if _noacc(x["name"]).upper() not in have:
+            lib.append(copy.deepcopy(x))
+    data["lib_packs"] = LIBRARY_PACKS_V
+    return True
+
 
 
 # 📋 Πρότυπα σειράς εργασιών: (όνομα, ημέρες, βαρύτητα, σύνδεση με την προηγούμενη, καθυστέρηση, έλεγχος)
@@ -910,7 +1018,7 @@ class Store:
 
     def load(self):
         with self.lock:
-            self.data = {"library": copy.deepcopy(DEFAULT_LIBRARY), "projects": [], "last_project": None,
+            self.data = {"library": copy.deepcopy(DEFAULT_LIBRARY + LIBRARY_PACKS), "projects": [], "last_project": None,
                          "first_run": True}
             legacy = None
             if os.path.exists(self.file):
@@ -968,7 +1076,8 @@ class Store:
             self.snapshot = copy.deepcopy(self.data)
             if legacy:
                 self.save(stamp_changes=False)
-            if migrate_names(self.data):          # v1.9.2: ΕΚΣΚΑΦΗ → Εκσκαφή (συγχρονίζεται κανονικά)
+            packs = add_library_packs(self.data)  # v1.53: πακέτα ΥΣ / ΦΒ / αιολικό / BESS
+            if migrate_names(self.data) or packs:  # v1.9.2: ΕΚΣΚΑΦΗ → Εκσκαφή (συγχρονίζεται κανονικά)
                 self.save()
             self.sig = self._disk_sig()
 
@@ -12414,6 +12523,56 @@ class UnitsDialog(QDialog):
         self.lbl.setText(f"{n[0]} … {n[-1]}  ({len(n)} τεμ.)" if n else "—")
 
 
+class LibSearchDialog(QDialog):
+    """🔍 Αναζήτηση εργασίας στη βιβλιοθήκη (όλες οι λέξεις, χωρίς τόνους) – Enter / διπλό κλικ = επιλογή."""
+
+    def __init__(self, parent, library, p):
+        super().__init__(parent)
+        self.setWindowTitle("🔍 Αναζήτηση εργασίας")
+        _scr = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(640, int(_scr.width() * 0.9)), min(560, int(_scr.height() * 0.85)))
+        self.lib, self.p, self.choice = library, p, None
+        v = QVBoxLayout(self)
+        self.q = QLineEdit(); self.q.setPlaceholderText("π.χ. γείωση, μετασχηματιστή, πασσάλων…")
+        self.q.setClearButtonEnabled(True)
+        v.addWidget(self.q)
+        self.ck_all = QCheckBox("Και από τα κλειστά πακέτα εργασιών")
+        self.ck_all.setVisible(any(not lib_on(p, x) for x in library))
+        v.addWidget(self.ck_all)
+        self.lst = QListWidget(); v.addWidget(self.lst, 1)
+        self.lbl = QLabel(); self.lbl.setStyleSheet(f"color:{T['muted']};"); v.addWidget(self.lbl)
+        bb = ok_cancel(self); bb.accepted.connect(self._ok); v.addWidget(bb)
+        self.q.textChanged.connect(self._fill); self.ck_all.toggled.connect(self._fill)
+        self.lst.itemDoubleClicked.connect(lambda *_: self._ok())
+        self.q.returnPressed.connect(self._ok)
+        self._fill()
+        self.q.setFocus()
+
+    def _fill(self):
+        self.lst.clear()
+        q = self.q.text()
+        n = 0
+        for x in self.lib:
+            if (lib_on(self.p, x) or self.ck_all.isChecked()) and lib_match(x, q):
+                it = QListWidgetItem(f"{x['name']}    ·  📂 {tr(x.get('category') or '')}"
+                                     + (f"  ·  {x['uom']}" if x.get("uom") else ""))
+                it.setData(Qt.ItemDataRole.UserRole, x)
+                if x.get("checklist"):
+                    it.setToolTip("\n".join("• " + c for c in x["checklist"]))
+                self.lst.addItem(it)
+                n += 1
+        if self.lst.count():
+            self.lst.setCurrentRow(0)
+        self.lbl.setText(f"{n} εργασίες" + ("" if q.strip() else "  ·  γράψε για αναζήτηση"))
+
+    def _ok(self):
+        it = self.lst.currentItem()
+        if it is None:
+            return
+        self.choice = it.data(Qt.ItemDataRole.UserRole)
+        self.accept()
+
+
 class MultiAddDialog(QDialog):
     """Προσθήκη εργασιών βιβλιοθήκης σε πολλές θέσεις, με αλυσίδα και αυτόματο πρόγραμμα."""
 
@@ -12427,6 +12586,8 @@ class MultiAddDialog(QDialog):
         g1 = QGroupBox("1. Εργασίες (με τη σειρά εκτέλεσης)"); l1 = QVBoxLayout(g1)
         self.lst_t = QListWidget(); self.lst_t.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         for x in store.library:
+            if not lib_on(p, x) and x.get("category") != preselect_cat:
+                continue
             it = QListWidgetItem(f"{x['name']}   [{x.get('category', '')}, βαρ. {x.get('weight', 5)}, "
                                  f"{x.get('days', 1)} ημ.]")
             it.setData(Qt.ItemDataRole.UserRole, x)
@@ -25969,7 +26130,13 @@ class MainWindow(QMainWindow):
         self._btn(hl, "▲", lambda: self.lib_move(-1))
         self._btn(hl, "▼", lambda: self.lib_move(1))
         self._btn(hl, "↺ Προεπιλογές", self.lib_reset)
-        hl.addStretch()
+        self._btn(hl, "🧰 Πακέτα on/off…", lambda: self.lib_packs(), "Ποια πακέτα (Υποσταθμός / ΦΒ / Αιολικό / BESS) "
+                  "εμφανίζονται στο έργο")
+        hl.addSpacing(12)
+        self.lib_q = QLineEdit(); self.lib_q.setPlaceholderText("🔍 Αναζήτηση εργασίας…"); self.lib_q.setClearButtonEnabled(True)
+        self.lib_q.setMinimumWidth(220)
+        self.lib_q.textChanged.connect(lambda *_: self._lib_filter())
+        hl.addWidget(self.lib_q, 1)
         l6.addLayout(hl)
         self.lib_table = QTreeWidget()
         self.lib_table.setColumnCount(7)
@@ -27187,9 +27354,17 @@ class MainWindow(QMainWindow):
 
     # ── μενού προσθήκης
     def _build_add_menu(self):
-        m = QMenu(self)
+        m = getattr(self, "_add_menu", None)
+        if m is None:
+            m = self._add_menu = QMenu(self)
+            m.aboutToShow.connect(self._build_add_menu)     # πάντα φρέσκο (έργο, πακέτα on/off, βιβλιοθήκη)
+        m.clear()
+        m.addAction("🔍 Αναζήτηση εργασίας…").triggered.connect(lambda: self.lib_search())
+        m.addSeparator()
         cats = {}
         for x in self.store.library:
+            if not lib_on(self.project, x):
+                continue
             cats.setdefault(x.get("category") or "Χωρίς κατηγορία", []).append(x)
         for cat, items in cats.items():
             sm = m.addMenu(f"📂 {tr(cat)}")
@@ -27204,7 +27379,44 @@ class MainWindow(QMainWindow):
             lambda: self.template_apply())
         m.addAction("🧱 Μαζική προσθήκη σε θέσεις…").triggered.connect(lambda: self.multi_add())
         m.addAction("✏️ Νέα εργασία (εκτός λίστας)…").triggered.connect(lambda: self.add_task(None))
-        self.btn_add.setMenu(m)
+        m.addSeparator()
+        off = len([c for c in PACK_CATS if c in (self.project.get("lib_packs_off") or [])])
+        m.addAction("🧰 Πακέτα εργασιών (Υποσταθμός / ΦΒ / Αιολικό / BESS)…" + (f"  [{off} κλειστά]" if off else "")
+                    ).triggered.connect(lambda: self.lib_packs())
+        if self.btn_add.menu() is not m:
+            self.btn_add.setMenu(m)
+
+    def lib_search(self):
+        """🔍 Αναζήτηση στη βιβλιοθήκη → νέα εργασία."""
+        if self._ro():
+            return
+        d = LibSearchDialog(self, self.store.library, self.project)
+        if d.exec() and d.choice is not None:
+            self.add_task(d.choice)
+
+    def lib_packs(self):
+        """🧰 Πακέτα εργασιών on/off για το τρέχον έργο."""
+        if self._ro():
+            return
+        p = self.project
+        dlg = QDialog(self); dlg.setWindowTitle("🧰 Πακέτα εργασιών")
+        v = QVBoxLayout(dlg)
+        v.addWidget(QLabel(f"Ποια πακέτα εργασιών εμφανίζονται στο «➕ Προσθήκη εργασίας» για το έργο «{p.get('name', '')}»:"))
+        off = set(p.get("lib_packs_off") or [])
+        cbs = []
+        for c in PACK_CATS:
+            n = sum(1 for x in self.store.library if x.get("category") == c)
+            cb = QCheckBox(f"{tr(c)}   ({n} εργασίες)"); cb.setChecked(c not in off)
+            v.addWidget(cb); cbs.append((c, cb))
+        v.addWidget(QLabel("<small style='color:gray'>Ισχύει μόνο για αυτό το έργο. Οι εργασίες μένουν στη βιβλιοθήκη – "
+                           "απλώς δεν εμφανίζονται.</small>"))
+        bb = ok_cancel(dlg); bb.accepted.connect(dlg.accept); v.addWidget(bb)
+        if dlg.exec():
+            p["lib_packs_off"] = [c for c, cb in cbs if not cb.isChecked()]
+            self._save()
+            self._build_add_menu()
+            self.statusBar().showMessage("🧰 Πακέτα εργασιών: " + ", ".join(
+                f"{tr(c)} {'✔' if cb.isChecked() else '✖'}" for c, cb in cbs), 6000)
 
     # ── εργασίες
     def add_task(self, lib_item):
@@ -29370,6 +29582,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"📋 Δημιουργήθηκαν {len(made)} εργασίες σε {len(ids)} θέσ"
                                      f"{'η' if len(ids) == 1 else 'εις'} – συνδεδεμένες στη σειρά, με ημερομηνίες", 9000)
 
+    def _lib_filter(self):
+        q = self.lib_q.text() if hasattr(self, "lib_q") else ""
+        L = self.store.library
+        for i in range(self.lib_table.topLevelItemCount()):
+            it = self.lib_table.topLevelItem(i)
+            r = it.data(0, Qt.ItemDataRole.UserRole)
+            x = L[r] if isinstance(r, int) and 0 <= r < len(L) else {}
+            it.setHidden(bool(q.strip()) and not lib_match(x, q))
+
     def _fill_library(self, select=None):
         L = self.store.library
         tb = self.lib_table
@@ -29397,6 +29618,7 @@ class MainWindow(QMainWindow):
             if select is not None and r == select:
                 tb.setCurrentItem(row)
         tree_resort(tb)
+        self._lib_filter()
         self._fill_templates(self._tpl_sel())
         if first and L:
             self._lib_sized = True
@@ -29458,7 +29680,7 @@ class MainWindow(QMainWindow):
         if self._ro():
             return
         if ask(self, "Προεπιλογές", "Επαναφορά του μενού εργασιών στις αρχικές;"):
-            self.store.data["library"] = copy.deepcopy(DEFAULT_LIBRARY)
+            self.store.data["library"] = copy.deepcopy(DEFAULT_LIBRARY + LIBRARY_PACKS)
             self._save(); self._fill_library(); self._build_add_menu()
 
     # ── βοήθεια
@@ -33624,6 +33846,23 @@ _I18N_ROWS = [
     ('Σε μέρες με πολλές εργασίες το ίδιο συνεργείο μετράει μία φορά', '', 'On days with several tasks the same crew is counted once', 'În zilele cu mai multe lucrări aceeași echipă se numără o singură dată', 'An Tagen mit mehreren Arbeiten zählt derselbe Trupp nur einmal', "Les jours à plusieurs tâches, la même équipe ne compte qu'une fois", 'En días con varias tareas la misma cuadrilla cuenta una sola vez', 'Nei giorni con più attività la stessa squadra conta una sola volta'),
     ('Το ίδιο συνεργείο σε πολλές εργασίες της ίδιας ημέρας μετράει μία φορά', 'f', 'The same crew on several tasks of the same day is counted once', 'Aceeași echipă pe mai multe lucrări în aceeași zi se numără o dată', 'Derselbe Trupp auf mehreren Arbeiten am selben Tag zählt einmal', 'La même équipe sur plusieurs tâches du même jour compte une fois', 'La misma cuadrilla en varias tareas del mismo día cuenta una vez', 'La stessa squadra su più attività dello stesso giorno conta una volta'),
     (' (στην ομαδοποίηση ανά εργασία μοιράζεται στις εργασίες της ημέρας)', 'f', " (grouped by task, it is split among the day's tasks)", ' (pe lucrare, se împarte între lucrările zilei)', ' (nach Arbeit gruppiert, wird es auf die Arbeiten des Tages aufgeteilt)', ' (par tâche, il est réparti entre les tâches du jour)', ' (por tarea, se reparte entre las tareas del día)', ' (per attività, viene diviso tra le attività del giorno)'),
+    ('⚡ Υποσταθμός', '', '⚡ Substation', '⚡ Substație', '⚡ Umspannwerk', '⚡ Poste électrique', '⚡ Subestación', '⚡ Sottostazione'),
+    ('☀ Φωτοβολταϊκό', '', '☀ Photovoltaic', '☀ Fotovoltaic', '☀ Photovoltaik', '☀ Photovoltaïque', '☀ Fotovoltaica', '☀ Fotovoltaico'),
+    ('🌬 Αιολικό πάρκο', '', '🌬 Wind farm', '🌬 Parc eolian', '🌬 Windpark', '🌬 Parc éolien', '🌬 Parque eólico', '🌬 Parco eolico'),
+    ('🔋 BESS', '', '🔋 BESS', '🔋 BESS', '🔋 BESS', '🔋 BESS', '🔋 BESS', '🔋 BESS'),
+    ('🔍 Αναζήτηση εργασίας…', '', '🔍 Search task…', '🔍 Caută lucrare…', '🔍 Arbeit suchen…', '🔍 Rechercher une tâche…', '🔍 Buscar tarea…', '🔍 Cerca attività…'),
+    ('🔍 Αναζήτηση εργασίας', '', '🔍 Search task', '🔍 Caută lucrare', '🔍 Arbeit suchen', '🔍 Rechercher une tâche', '🔍 Buscar tarea', '🔍 Cerca attività'),
+    ('🧰 Πακέτα εργασιών (Υποσταθμός / ΦΒ / Αιολικό / BESS)…', 'f', '🧰 Task packs (Substation / PV / Wind / BESS)…', '🧰 Pachete de lucrări (Substație / FV / Eolian / BESS)…', '🧰 Arbeitspakete (Umspannwerk / PV / Wind / BESS)…', '🧰 Packs de tâches (Poste / PV / Éolien / BESS)…', '🧰 Paquetes de tareas (Subestación / FV / Eólico / BESS)…', '🧰 Pacchetti di attività (Sottostazione / FV / Eolico / BESS)…'),
+    ('🧰 Πακέτα εργασιών', '', '🧰 Task packs', '🧰 Pachete de lucrări', '🧰 Arbeitspakete', '🧰 Packs de tâches', '🧰 Paquetes de tareas', '🧰 Pacchetti di attività'),
+    ('🧰 Πακέτα on/off…', '', '🧰 Packs on/off…', '🧰 Pachete on/off…', '🧰 Pakete an/aus…', '🧰 Packs on/off…', '🧰 Paquetes on/off…', '🧰 Pacchetti on/off…'),
+    ('Ποια πακέτα (Υποσταθμός / ΦΒ / Αιολικό / BESS) εμφανίζονται στο έργο', '', 'Which packs (Substation / PV / Wind / BESS) are shown in the project', 'Ce pachete (Substație / FV / Eolian / BESS) apar în proiect', 'Welche Pakete (Umspannwerk / PV / Wind / BESS) im Projekt angezeigt werden', 'Quels packs (Poste / PV / Éolien / BESS) sont affichés dans le projet', 'Qué paquetes (Subestación / FV / Eólico / BESS) se muestran en el proyecto', 'Quali pacchetti (Sottostazione / FV / Eolico / BESS) sono mostrati nel progetto'),
+    ('🔍 Αναζήτηση εργασίας…', 'f', '🔍 Search task…', '🔍 Caută lucrare…', '🔍 Arbeit suchen…', '🔍 Rechercher une tâche…', '🔍 Buscar tarea…', '🔍 Cerca attività…'),
+    ('π.χ. γείωση, μετασχηματιστή, πασσάλων…', '', 'e.g. earthing, transformer, piles…', 'ex. împământare, transformator, piloți…', 'z. B. Erdung, Transformator, Pfähle…', 'ex. mise à la terre, transformateur, pieux…', 'p. ej. puesta a tierra, transformador, pilotes…', 'es. messa a terra, trasformatore, pali…'),
+    ('Και από τα κλειστά πακέτα εργασιών', '', 'Also from the disabled task packs', 'Și din pachetele de lucrări dezactivate', 'Auch aus den ausgeschalteten Arbeitspaketen', 'Aussi depuis les packs désactivés', 'También de los paquetes desactivados', 'Anche dai pacchetti disattivati'),
+    ('Ισχύει μόνο για αυτό το έργο. Οι εργασίες μένουν στη βιβλιοθήκη – απλώς δεν εμφανίζονται.', 'f', 'Applies to this project only. The tasks stay in the library – they are just hidden.', 'Se aplică doar acestui proiect. Lucrările rămân în bibliotecă – doar nu apar.', 'Gilt nur für dieses Projekt. Die Arbeiten bleiben in der Bibliothek – sie werden nur ausgeblendet.', "Ne s'applique qu'à ce projet. Les tâches restent dans la bibliothèque – elles sont juste masquées.", 'Solo para este proyecto. Las tareas siguen en la biblioteca – solo se ocultan.', 'Vale solo per questo progetto. Le attività restano nella libreria – vengono solo nascoste.'),
+    ('Ποια πακέτα εργασιών εμφανίζονται στο «➕ Προσθήκη εργασίας» για το έργο «', 'f', 'Which task packs appear in «➕ Add task» for the project «', 'Ce pachete apar în «➕ Adăugare lucrare» pentru proiectul «', 'Welche Arbeitspakete in «➕ Arbeit hinzufügen» erscheinen für das Projekt «', 'Quels packs apparaissent dans «➕ Ajouter une tâche» pour le projet «', 'Qué paquetes aparecen en «➕ Añadir tarea» para el proyecto «', 'Quali pacchetti compaiono in «➕ Aggiungi attività» per il progetto «'),
+    (' εργασίες)', 'f', ' tasks)', ' lucrări)', ' Arbeiten)', ' tâches)', ' tareas)', ' attività)'),
+    (' κλειστά]', 'f', ' off]', ' dezactivate]', ' aus]', ' désactivés]', ' desactivados]', ' disattivati]'),
 ]
 
 
