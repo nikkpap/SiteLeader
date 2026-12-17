@@ -1,5 +1,9 @@
 # Αλλαγές
 
+## v1.55.1 – 👁 Εμφάνιση PIN στον «Έλεγχο server»
+
+- «🖥 Έλεγχος server»: κουμπί **👁** δίπλα στο PIN / κωδικό ελέγχου – δείχνει τι έχει γραφτεί (ή τι έχει αποθηκευτεί με «θυμήσου»)· ξαναπατάς (🙈) για απόκρυψη. Κρύβεται ξανά μόνο του όταν αλλάζεις server.
+
 ## v1.55.0 – 🐳 Server σε Docker (Ubuntu) · μεταφορά από το Raspberry Pi · Tailscale HTTPS
 
 - **🐳 SiteLeader server σε Docker** για οποιοδήποτε Ubuntu / Debian (x86-64 / arm64) – ο ίδιος server του RPi, με όλες τις βιβλιοθήκες για αναφορές (reportlab, openpyxl, matplotlib, Pillow). Εγκατάσταση με μία εντολή: `curl -fsSL https://raw.githubusercontent.com/nikkpap/SiteLeader/main/server/siteleader-docker | sudo bash -s install` – οδηγίες στο `server/README.md`.

@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.55.0"
+APP_VERSION = "1.55.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -19135,6 +19135,11 @@ class RemoteControlDialog(QDialog):
                                "Κωδικός ελέγχου (siteleader set-admin) → και ελεύθερες εντολές/τερματικό.")
         self.ed_key.returnPressed.connect(self.connect_)
         top.addWidget(self.ed_key)
+        self.b_eye = QToolButton(); self.b_eye.setText("👁"); self.b_eye.setCheckable(True)
+        self.b_eye.setToolTip("Εμφάνιση / απόκρυψη του PIN / κωδικού")
+        self.b_eye.toggled.connect(lambda on: (self.ed_key.setEchoMode(
+            QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password), self.b_eye.setText("🙈" if on else "👁")))
+        top.addWidget(self.b_eye)
         self.ck_rem = QCheckBox("θυμήσου"); top.addWidget(self.ck_rem)
         self.b_con = QPushButton("🔌 Σύνδεση"); self.b_con.clicked.connect(self.connect_); top.addWidget(self.b_con)
         b_tsd = QPushButton("🌍 Tailscale"); b_tsd.setToolTip("Λογαριασμός Tailscale · server στο Tailscale · links κοινής χρήσης")
@@ -19223,7 +19228,8 @@ class RemoteControlDialog(QDialog):
     def _target_changed(self, *_):
         loc = self._is_local()
         keys = self.cfg.get("admin_keys", {})
-        self.ed_key.setVisible(not loc); self.ck_rem.setVisible(not loc)
+        self.ed_key.setVisible(not loc); self.ck_rem.setVisible(not loc); self.b_eye.setVisible(not loc)
+        self.b_eye.setChecked(False)
         k_ = keys.get(self._url(), "")
         if not k_ and self.win.me_user().get("role") == "admin":
             k_ = self.cfg.get("server_pin", "") or _SESSION["pin"]          # 🔑 συνδεδεμένος Admin: το PIN του
@@ -34118,6 +34124,7 @@ _I18N_ROWS = [
     (' άλλα σημεία (εργασίες / φάσεις / ελεύθερα)', 'f', ' other points (tasks / phases / free)', ' alte puncte (lucrări / faze / libere)', ' weitere Punkte (Arbeiten / Phasen / frei)', ' autres points (tâches / phases / libres)', ' otros puntos (tareas / fases / libres)', ' altri punti (attività / fasi / liberi)'),
     ('Μέγεθος σημείων:', '', 'Point size:', 'Mărime puncte:', 'Punktgröße:', 'Taille des points :', 'Tamaño de puntos:', 'Dimensione punti:'),
     ('🐳 Docker server – πάντα ανοιχτός', '', '🐳 Docker server – always on', '🐳 Server Docker – mereu pornit', '🐳 Docker-Server – immer an', '🐳 Serveur Docker – toujours allumé', '🐳 Servidor Docker – siempre encendido', '🐳 Server Docker – sempre acceso'),
+    ('Εμφάνιση / απόκρυψη του PIN / κωδικού', '', 'Show / hide the PIN / key', 'Arată / ascunde PIN-ul / codul', 'PIN / Schlüssel anzeigen / verbergen', 'Afficher / masquer le PIN / code', 'Mostrar / ocultar el PIN / clave', 'Mostra / nascondi PIN / codice'),
 ]
 
 
