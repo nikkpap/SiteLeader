@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.53.0"
+APP_VERSION = "1.53.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -21391,7 +21391,7 @@ class BackupDialog(QDialog):
         self.lbl.setText(f"✔ Επαναφορά: {cnt} αρχεία. Αντίγραφο της προηγούμενης κατάστασης: {os.path.basename(safety)}")
 
 
-from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene
+from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsItem
 from PyQt6.QtGui import QPainter, QPen, QImage
 from PyQt6.QtCore import QRectF
 
@@ -21486,12 +21486,54 @@ def dxf_to_png(fn, out, max_px=4000):
     return out
 
 
+# 🗺 Η εικόνα της κάτοψης διαβάζεται ΜΙΑ φορά (κοινή για Κάτοψη / Εκκρεμότητες / Μετρήσεις) και ξαναδιαβάζεται μόνο
+#    αν αλλάξει το αρχείο· στην εκκίνηση φορτώνεται στο παρασκήνιο, ώστε η καρτέλα να ανοίγει αμέσως.
+_PLAN_PM = {}
+
+
+def _plan_key(path):
+    try:
+        st = os.stat(path)
+        return (os.path.normcase(os.path.abspath(path)), st.st_mtime, st.st_size)
+    except OSError:
+        return None
+
+
+def plan_pixmap(path):
+    key = _plan_key(path)
+    if key is None:
+        return QPixmap()
+    if _PLAN_PM.get("key") == key and _PLAN_PM.get("pm") is not None:
+        return _PLAN_PM["pm"]
+    img = _PLAN_PM.get("img") if _PLAN_PM.get("img_key") == key else None
+    pm = QPixmap.fromImage(img) if img is not None and not img.isNull() else QPixmap(path)
+    _PLAN_PM.update(key=key, pm=pm, img=None, img_key=None)
+    return pm
+
+
+def plan_preload(path):
+    """Αποκωδικοποίηση της εικόνας σε νήμα (το QImage επιτρέπεται εκτός κύριου νήματος)."""
+    key = _plan_key(path) if path else None
+    if key is None or _PLAN_PM.get("key") == key or _PLAN_PM.get("img_key") == key:
+        return
+
+    def work():
+        try:
+            img = QImage(path)
+            if not img.isNull() and _PLAN_PM.get("key") != key:
+                _PLAN_PM.update(img=img, img_key=key)
+        except Exception:
+            log_quiet()
+    threading.Thread(target=work, daemon=True).start()
+
+
 class PlanPanel(QWidget):
     """🗺 Κάτοψη προόδου: εικόνα/PDF του έργου με ένα σημείο ανά θέση/ζώνη, χρωματισμένο με την πρόοδο."""
 
     def __init__(self, win):
         super().__init__()
         self.win = win
+        QTimer.singleShot(1500, self.preload)
         self.placing = None          # unit id προς τοποθέτηση
         self.items = {}
         v = QVBoxLayout(self)
@@ -21526,6 +21568,14 @@ class PlanPanel(QWidget):
     def plan(self):
         return self.win.project.get("plan") or {}
 
+    def preload(self):
+        try:
+            img = self.plan.get("image")
+            if img:
+                plan_preload(self.win.store.photo_path(img))
+        except Exception:
+            log_quiet()
+
     def refresh(self):
         p = self.win.project
         cur = self.cb.currentData()
@@ -21544,21 +21594,32 @@ class PlanPanel(QWidget):
 
     def draw(self):
         sc = self.view.scene()
-        sc.clear()
         self.items = {}
         pl = self.plan
         img = pl.get("image")
         path = self.win.store.photo_path(img) if img else None
         if not path or not os.path.isfile(path):
+            sc.clear(); self._pm_item = None
             self.hint.setText("ℹ Βάλε την κάτοψη του έργου («📂 Κάτοψη») και μετά τοποθέτησε ένα σημείο για κάθε θέση/ζώνη. "
                               "Τα σημεία παίρνουν μόνα τους χρώμα από την πρόοδο – και φαίνονται και στο κινητό.")
             return
-        pm = QPixmap(path)
+        pm = plan_pixmap(path)
         if pm.isNull():
+            sc.clear(); self._pm_item = None
             self.hint.setText("✖ Η εικόνα της κάτοψης δεν διαβάστηκε.")
             return
-        sc.addPixmap(pm)
-        sc.setSceneRect(QRectF(pm.rect()))
+        it_ = getattr(self, "_pm_item", None)
+        if it_ is None or it_.scene() is not sc or getattr(self, "_pm_key", None) != _PLAN_PM.get("key"):
+            sc.clear()                                   # νέα εικόνα → από την αρχή
+            it_ = self._pm_item = sc.addPixmap(pm)
+            it_.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+            it_.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)   # γρήγορο zoom / μετακίνηση
+            self._pm_key = _PLAN_PM.get("key")
+            sc.setSceneRect(QRectF(pm.rect()))
+        else:                                            # ίδια εικόνα → ξαναζωγραφίζονται μόνο τα σημεία
+            for x in list(sc.items()):
+                if x is not it_ and x.parentItem() is None:
+                    sc.removeItem(x)
         W, H = pm.width(), pm.height()
         r = float(pl.get("size", 28))
         summ = {x["unit"]["id"]: x for x in self.win.calc.units_summary()}
@@ -23912,7 +23973,7 @@ class PunchPanel(QWidget):
             return
         pm = getattr(self, "_pm", None)
         if pm is None or getattr(self, "_pm_path", None) != path:
-            self._pm, self._pm_path = QPixmap(path), path
+            self._pm, self._pm_path = plan_pixmap(path), path
             pm = self._pm
             self._fitted = False
         sc.addPixmap(pm)
@@ -24276,7 +24337,7 @@ class MeasurePanel(QWidget):
             t_ = sc.addText(tr("🗺 Χωρίς κάτοψη – βάλ' την στην καρτέλα «🗺 Κάτοψη».")); t_.setDefaultTextColor(QColor("#777"))
             return
         if getattr(self, "_pm_path", None) != path:
-            self._pm, self._pm_path, self._fitted = QPixmap(path), path, False
+            self._pm, self._pm_path, self._fitted = plan_pixmap(path), path, False
         pm = self._pm
         sc.addPixmap(pm); sc.setSceneRect(QRectF(pm.rect()))
         W, H = pm.width(), pm.height()
