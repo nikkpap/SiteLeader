@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.54.0"
+APP_VERSION = "1.54.1"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -21588,8 +21588,13 @@ class PlanPanel(QWidget):
         def btn(t_, f_, tip=""):
             b = QPushButton(t_); b.setToolTip(tip); b.clicked.connect(f_); h.addWidget(b); return b
         btn("📂 Κάτοψη (εικόνα / PDF / DXF)…", self.load_plan, "Σχέδιο του έργου: PNG/JPG, PDF (1η σελίδα) ή DXF (Model)")
+        h1 = h                                           # 1η σειρά: κάτοψη · μέγεθος · όλη · εξαγωγή
+        h = QHBoxLayout()                                # 2η σειρά: σημείο για … · τοποθέτηση · αφαίρεση
         h.addWidget(QLabel("Σημείο για:"))
-        self.cb = QComboBox(); self.cb.setMinimumWidth(320)
+        self.cb = QComboBox(); self.cb.setMinimumWidth(200)
+        self.cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cb.setMinimumContentsLength(20)
+        self.cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cb.setEditable(True); self.cb.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.cb.lineEdit().setPlaceholderText("🔍 θέση, εργασία ή φάση…")
         from PyQt6.QtWidgets import QCompleter
@@ -21600,12 +21605,17 @@ class PlanPanel(QWidget):
         h.addWidget(self.cb, 1)
         btn("📍 Τοποθέτηση", self.start_place, "Διάλεξε θέση, εργασία, φάση ή ελεύθερο σημείο και κάνε κλικ πάνω στην κάτοψη")
         btn("🗑 Αφαίρεση σημείου", self.remove_pin)
+        h2, h = h, h1
+        h.addSpacing(8)
+        h.addWidget(QLabel("Μέγεθος σημείων:"))
         self.sp_size = QSpinBox(); self.sp_size.setRange(6, 200); self.sp_size.setSuffix(" px")
         self.sp_size.setToolTip("Μέγεθος σημείων"); self.sp_size.valueChanged.connect(self._size_changed)
         h.addWidget(self.sp_size)
+        h.addStretch(1)
         btn("⤢ Όλη η κάτοψη", self.fit)
         btn("🖼 Εξαγωγή εικόνας", self.export_png, "PNG με τα χρώματα προόδου – για αναφορές / συσκέψεις")
-        v.addLayout(h)
+        v.addLayout(h1)
+        v.addLayout(h2)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         v.addWidget(self.hint)
@@ -34094,6 +34104,7 @@ _I18N_ROWS = [
     ('Για ελεύθερο σημείο: κλικ πάνω του → «🗑 Διαγραφή σημείου».', '', 'For a free point: click on it → «🗑 Delete point».', 'Pentru punct liber: click pe el → «🗑 Șterge punctul».', 'Für einen freien Punkt: darauf klicken → «🗑 Punkt löschen».', 'Pour un point libre : cliquez dessus → «🗑 Supprimer le point».', 'Para un punto libre: haz clic en él → «🗑 Borrar punto».', 'Per un punto libero: clicca sopra → «🗑 Elimina punto».'),
     ('✏️ Το σημείο ενημερώθηκε', '', '✏️ Point updated', '✏️ Punct actualizat', '✏️ Punkt aktualisiert', '✏️ Point mis à jour', '✏️ Punto actualizado', '✏️ Punto aggiornato'),
     (' άλλα σημεία (εργασίες / φάσεις / ελεύθερα)', 'f', ' other points (tasks / phases / free)', ' alte puncte (lucrări / faze / libere)', ' weitere Punkte (Arbeiten / Phasen / frei)', ' autres points (tâches / phases / libres)', ' otros puntos (tareas / fases / libres)', ' altri punti (attività / fasi / liberi)'),
+    ('Μέγεθος σημείων:', '', 'Point size:', 'Mărime puncte:', 'Punktgröße:', 'Taille des points :', 'Tamaño de puntos:', 'Dimensione punti:'),
 ]
 
 
