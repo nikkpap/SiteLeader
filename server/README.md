@@ -1,5 +1,7 @@
 # 🐳 SiteLeader server σε Docker (Ubuntu – π.χ. uranus)
 
+> 🗄 **Synology NAS;** → [`synology/README.md`](synology/README.md) (Container Manager, χωρίς εντολές, μεταφορά από το Pi με backup zip).
+
 Ο **ίδιος** server που τρέχει στο Raspberry Pi, μέσα σε Docker σε οποιοδήποτε Ubuntu / Debian
 (x86-64 ή arm64). Το `SiteLeader.pyw` στο PC, το APK και το web app δουλεύουν **όπως πριν** – απλώς
 συνδέονται σε άλλη διεύθυνση.

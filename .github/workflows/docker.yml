@@ -1,4 +1,4 @@
-# 🐳 SiteLeader server image – build & smoke test (δεν δημοσιεύεται πουθενά· ο server χτίζεται τοπικά με siteleader-docker)
+# 🐳 SiteLeader server image – build, smoke test και δημοσίευση στο ghcr.io (x86-64 + ARM64)
 name: Docker server
 on:
   push:
@@ -29,3 +29,41 @@ jobs:
           docker exec sl python -c "import reportlab, openpyxl, matplotlib, PIL; print('✔ libs')"
           docker logs sl | tail -20
           test "$(docker inspect -f '{{.State.Running}}' sl)" = true
+
+  # 📦 Έτοιμο image για Synology / NAS / VPS (x86-64 + ARM64) → ghcr.io/nikkpap/siteleader-server
+  publish:
+    needs: build-test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: echo "ver=$(sed -n 's/^APP_VERSION = \"\([^\"]*\)\".*/\1/p' desktop/SiteLeader.pyw | head -1)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/nikkpap/siteleader-server:latest
+            ghcr.io/nikkpap/siteleader-server:${{ steps.v.outputs.ver }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/nikkpap/SiteLeader
+            org.opencontainers.image.title=SiteLeader server
+            org.opencontainers.image.description=SiteLeader sync server (Docker) – Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM
+            org.opencontainers.image.version=${{ steps.v.outputs.ver }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

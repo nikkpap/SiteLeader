@@ -1,0 +1,22 @@
+# ═══════════════════════════════════════════════════════════════
+#  SiteLeader server – Synology Container Manager (Project)
+#  Επικόλλησε αυτό στο «Δημιουργία έργου» → Πηγή: «Δημιουργία docker-compose.yml»
+#  Τα δεδομένα μένουν στον φάκελο του έργου: /docker/siteleader/data
+#  Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM
+# ═══════════════════════════════════════════════════════════════
+services:
+  siteleader:
+    image: ghcr.io/nikkpap/siteleader-server:latest
+    container_name: siteleader
+    restart: unless-stopped
+    network_mode: host            # θύρα 8766 + αυτόματη εύρεση server στο τοπικό δίκτυο
+    environment:
+      - TZ=Europe/Athens
+      - SITELEADER_PORT=8766
+    volumes:
+      - ./data:/data              # = /docker/siteleader/data (έργα, φωτογραφίες, χρήστες, backups)
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
