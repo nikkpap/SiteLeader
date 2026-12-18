@@ -1,0 +1,21 @@
+# 🔓 Έλεγχος: κατεβαίνει το image χωρίς login (όπως θα το κατεβάσει ένα Synology / VPS);
+name: Image public check
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Docker server"]
+    types: [completed]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Anonymous pull (amd64 + arm64)
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if docker manifest inspect ghcr.io/nikkpap/siteleader-server:latest > m.json 2>err.txt; then
+            python3 -c "import json;d=json.load(open('m.json'));print('✔ PUBLIC – platforms:', [m['platform']['architecture'] for m in d.get('manifests',[])])"
+          else
+            cat err.txt
+            echo "::error::Το image είναι ΙΔΙΩΤΙΚΟ – GitHub → Packages → siteleader-server → Package settings → Change visibility → Public"
+            exit 1
+          fi
