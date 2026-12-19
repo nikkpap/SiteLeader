@@ -44,7 +44,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8767/api/status)" = 401 && echo "✔ χωρίς είσοδο = 401"
           for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8766/api/status >/dev/null && break; sleep 2; done
           OLD=$(docker inspect -f '{{.Id}}' siteleader)
-          docker exec siteleader-manager python - <<'PY'
+          docker exec -i siteleader-manager python - <<'PY'
           import runpy, sys
           g = runpy.run_path("/opt/siteleader/manager.py", run_name="mgr")
           g["recreate"]("siteleader", g["wait_server"])
@@ -55,7 +55,7 @@ jobs:
           print("✔ logs:", len(g["logs"]("siteleader", 20)), "chars")
           PY
           NEW=$(docker inspect -f '{{.Id}}' siteleader)
-          test "$OLD" != "$NEW" && echo "✔ νέο container, ίδιες ρυθμίσεις"
+          test "$OLD" != "$NEW"; echo "✔ νέο container, ίδιες ρυθμίσεις"
           docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}} {{.Config.Env}}' siteleader
           docker inspect -f '{{.HostConfig.NetworkMode}}' siteleader | grep -q host
           docker inspect -f '{{.Config.Env}}' siteleader | grep -q SITELEADER_BIND=127.0.0.1
