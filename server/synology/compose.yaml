@@ -7,6 +7,7 @@
 services:
   siteleader:
     image: ghcr.io/nikkpap/siteleader-server:latest
+    pull_policy: always           # κάθε «Έναρξη / Δημιουργία» κατεβάζει το νεότερο image
     container_name: siteleader
     restart: unless-stopped
     network_mode: host            # θύρα 8766 + αυτόματη εύρεση server στο τοπικό δίκτυο

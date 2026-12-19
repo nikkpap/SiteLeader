@@ -49,5 +49,9 @@ if [ -f "$DATA/app/SiteLeader.py" ]; then
   fi
 fi
 echo docker > "$DATA/board" 2>/dev/null
+# 🔄 αυτόματη ενημέρωση κάθε 6 ώρες μέσα από το container (Synology / NAS χωρίς timer στο host)
+if [ "${SITELEADER_AUTOUPDATE:-1}" != "0" ]; then
+  ( sleep 900; while true; do /usr/local/sbin/siteleader-update >/dev/null 2>&1; sleep 21600; done ) &
+fi
 echo "▶ SiteLeader v$(ver_of "$APP") (docker) → http://0.0.0.0:$PORT   δεδομένα: $DATA"
 exec python "$APP" --server --data "$DATA" --port "$PORT"
