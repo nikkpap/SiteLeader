@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.55.1"
+APP_VERSION = "1.55.2"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4029,6 +4029,15 @@ def local_ips():
     for x in ips:
         if x not in seen and not x.startswith("127.") and not x.startswith("169.254."):
             seen.append(x)
+    # 🐳 εσωτερικά δίκτυα Docker (172.17–31.x) – άχρηστα για κινητά/PC όταν υπάρχει κανονική διεύθυνση LAN
+    def _dock(x):
+        try:
+            a, b = (int(v) for v in x.split(".")[:2])
+            return a == 172 and 17 <= b <= 31
+        except Exception:
+            return False
+    if any(not _dock(x) for x in seen):
+        seen = [x for x in seen if not _dock(x)]
     return seen
 
 
@@ -4055,13 +4064,17 @@ def http_call(url, method="GET", body=None, pin="", device="", timeout=25, ctype
 
 
 def norm_url(u):
+    """Διεύθυνση server → πλήρες URL. «192.168.1.150» → http://192.168.1.150:8766 ·
+    «rhea.tail1234.ts.net» / https://… → https χωρίς θύρα (Tailscale serve, reverse proxy)."""
     u = (u or "").strip().rstrip("/")
     if not u:
         return ""
-    if not u.startswith("http"):
-        u = "http://" + u
-    if u.count(":") < 2:
-        u += f":{SERVER_PORT}"
+    if not u.lower().startswith(("http://", "https://")):
+        u = ("https://" if ".ts.net" in u.lower() else "http://") + u
+    scheme, rest = u.split("://", 1)
+    host = rest.split("/", 1)[0]
+    if scheme.lower() == "http" and ":" not in host.rsplit("]", 1)[-1]:
+        u = f"{scheme}://{host}:{SERVER_PORT}" + (rest[len(host):] if len(rest) > len(host) else "")
     return u
 
 
@@ -6691,6 +6704,8 @@ class SiteServer:
         self.store = store
         self.port = int(port)
         self.pin = pin or ""
+        self.bind = "0.0.0.0"         # 🔒 "127.0.0.1" = μόνο μέσα από το μηχάνημα (π.χ. πίσω από tailscale serve)
+        self.public_url = ""          # η διεύθυνση που δίνεται στα κινητά/PC όταν bind=127.0.0.1 (π.χ. https://rhea.….ts.net)
         self.lock = threading.RLock()
         self.run = run or self._run_locked
         self.diary = {}               # κλείδωμα ημερολογίου ανά έργο: {pid: {"by", "name", "since", "until"}}
@@ -7004,10 +7019,18 @@ class SiteServer:
             self.emit("📷 Νέα φωτογραφία", f"{r_.pop('_t', '')}" + (f" – {caption}" if caption else ""))
         return r_
 
+    def loopback_only(self):
+        return str(self.bind or "").startswith("127.") or self.bind == "localhost"
+
     def status(self):
-        urls = [{"url": f"http://{ip}:{self.port}", "kind": "local"} for ip in local_ips()]
-        urls.append({"url": f"http://{socket.gethostname()}.local:{self.port}", "kind": "mdns"})
-        urls += [{"url": u, "kind": "tailscale"} for u in tailscale_urls(self.port)]
+        if self.loopback_only():                 # 🔒 μόνο μέσω Tailscale – καμία τοπική διεύθυνση
+            urls = [{"url": self.public_url, "kind": "tailscale"}] if self.public_url else []
+        else:
+            urls = [{"url": f"http://{ip}:{self.port}", "kind": "local"} for ip in local_ips()]
+            urls.append({"url": f"http://{socket.gethostname()}.local:{self.port}", "kind": "mdns"})
+            urls += [{"url": u, "kind": "tailscale"} for u in tailscale_urls(self.port)]
+            if self.public_url:
+                urls.insert(0, {"url": self.public_url, "kind": "tailscale"})
         d = self.store.data
         return {"app": APP_NAME, "version": APP_VERSION, "rev": self.rev, "host": socket.gethostname(),
                 "pin": bool(self.pin) or bool(users_active(d)), "projects": len(d.get("projects", [])), "urls": urls,
@@ -7130,7 +7153,14 @@ class SiteServer:
                 self.do_GET()
 
             def _ip(self):
-                return self.client_address[0]
+                ip = self.client_address[0]
+                # 🔒 πίσω από tailscale serve (ο server ακούει μόνο στο 127.0.0.1): η πραγματική συσκευή
+                #    είναι στο X-Forwarded-For – ώστε κλείδωμα λάθος PIN / ιστορικό να είναι ανά συσκευή
+                if srv.loopback_only() and ip.startswith("127."):
+                    fw = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+                    if fw:
+                        return fw
+                return ip
 
             def _adm(self, q):
                 """→ "tok" (κωδικός ελέγχου) · "pin" (συνδεδεμένος χρήστης με ρόλο Admin) · None"""
@@ -7433,7 +7463,7 @@ class SiteServer:
             daemon_threads = True
             allow_reuse_address = True
 
-        self.httpd = TS(("0.0.0.0", self.port), H)
+        self.httpd = TS((self.bind or "0.0.0.0", self.port), H)
         if getattr(self, "mailer", None) is None:
             def _sent(kind, wk):
                 def fn():
@@ -7801,9 +7831,14 @@ def cli_main(argv):
     scfg = load_server_cfg(data_dir)
     pin = scfg.get("pin", "")
     srv = SiteServer(store, port, pin)
+    srv.bind = opt("--bind") or os.environ.get("SITELEADER_BIND") or scfg.get("bind") or "0.0.0.0"
+    srv.public_url = (opt("--url") or os.environ.get("SITELEADER_URL") or scfg.get("url") or "").strip().rstrip("/")
     srv.admin.rec = scfg.get("admin") or {}
     srv.admin.shell = scfg.get("admin_shell", True) is not False
-    print(f"▶ {APP_NAME} v{APP_VERSION} server · http://0.0.0.0:{port} · δεδομένα {data_dir} · "
+    if srv.loopback_only():
+        print(f"🔒 Μόνο τοπικά ({srv.bind}:{port}) – πρόσβαση μόνο μέσω Tailscale (tailscale serve)"
+              + (f" · {srv.public_url}" if srv.public_url else ""), flush=True)
+    print(f"▶ {APP_NAME} v{APP_VERSION} server · http://{srv.bind}:{port} · δεδομένα {data_dir} · "
           f"PIN {'ναι' if pin else 'όχι'} · έλεγχος /admin {'ναι' if srv.admin.enabled else 'όχι'}", flush=True)
     srv.serve()
     return 0

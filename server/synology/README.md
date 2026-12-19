@@ -117,6 +117,60 @@ DSM → **Hyper Backup** → φάκελος **docker/siteleader/data** → πρ�
 
 ---
 
+## 🔒 Μόνο μέσω Tailscale (https) – κανείς από LAN / internet
+
+Ο server ακούει **μόνο μέσα στο NAS** (127.0.0.1) και το **Tailscale** τον δίνει με **https**
+(`https://rhea.<tailnet>.ts.net`) μόνο στις συσκευές του δικού σου Tailscale. Στο σπίτι και στο εργοτάξιο
+όλες οι συσκευές μπαίνουν από την ίδια διεύθυνση.
+
+> ⚠ Πρώτα: PC με **SiteLeader v1.55.2+** και κινητά με **APK v1.55.2+** (οι παλιές εκδόσεις έβαζαν
+> «:8766» στις διευθύνσεις https). Και **Tailscale** σε κάθε PC / κινητό, συνδεδεμένο στον ίδιο λογαριασμό.
+
+### T1 – Tailscale admin (μία φορά)
+<https://login.tailscale.com/admin/dns> → **MagicDNS: ON** και **HTTPS Certificates: Enable**.
+
+### T2 – https στο NAS (χωρίς SSH)
+1. File Station → ανέβασε το **`tailscale-serve.sh`** (από το zip) στο **docker/siteleader**.
+2. DSM → **Πίνακας ελέγχου → Χρονοδιάγραμμα εργασιών (Task Scheduler) → Δημιουργία →
+   Προγραμματισμένη εργασία → Σενάριο ορισμένο από τον χρήστη**:
+   - Γενικά: Εργασία `SiteLeader Tailscale` · Χρήστης **root**
+   - Χρονοδιάγραμμα: **Εκτέλεση την ακόλουθη ημερομηνία** (σήμερα, μία φορά)
+   - Ρυθμίσεις εργασίας → Σενάριο: `sh /volume1/docker/siteleader/tailscale-serve.sh`
+   - **OK** → διάλεξε την εργασία → **Εκτέλεση**
+3. File Station → **docker/siteleader/tailscale.txt** → γράφει τη διεύθυνση, π.χ.
+   `"DNSName": "rhea.tail1234.ts.net."` → δική σου: **`https://rhea.tail1234.ts.net`** (χωρίς την τελεία).
+   Αν γράφει ότι τα HTTPS certificates δεν είναι ενεργά → κάνε το T1 και ξανά **Εκτέλεση**.
+4. Δοκιμή από το PC (με Tailscale): `https://rhea.tail1234.ts.net/api/status` → `"app": "SiteLeader"`.
+   (Το `tailscale serve` θυμάται τη ρύθμιση και μετά από επανεκκίνηση του NAS.)
+
+### T3 – Κλείσιμο του LAN
+Container Manager → **Έργο → siteleader → Διακοπή** → καρτέλα **YAML** (Ρυθμίσεις YAML) →
+σβήσε όλο το κείμενο και επικόλλησε το **`compose-tailscale.yaml`** → άλλαξε τη γραμμή
+`SITELEADER_URL=` με τη δική σου διεύθυνση → **Αποθήκευση** → **Έναρξη** (αν ρωτήσει: «Δημιουργία» ξανά).
+Στο αρχείο καταγραφής: `🔒 Μόνο τοπικά (127.0.0.1:8766) – πρόσβαση μόνο μέσω Tailscale`.
+
+### T4 – Σύνδεση συσκευών
+| Συσκευή | Διεύθυνση server |
+|---|---|
+| **PC** (⚙ Ρυθμίσεις → Server) | `https://rhea.tail1234.ts.net` |
+| **Κινητό** (Ρυθμίσεις → Server) | `https://rhea.tail1234.ts.net` |
+| **Browser / web app** | `https://rhea.tail1234.ts.net/app/` → «Προσθήκη στην αρχική οθόνη» |
+
+Ίδιοι χρήστες & PIN. Η παλιά `http://192.168.1.150:8766` **δεν απαντά πια** (αυτός είναι ο σκοπός).
+Επιστροφή στο LAN: ξανά το `compose.yaml` στο T3.
+
+## ☁ Μεγάλα αρχεία στο OneDrive – βάση & συγχρονισμός στο NAS
+
+| Πού | Τι |
+|---|---|
+| **NAS** (`docker/siteleader/data`) | έργα, ημερολόγιο, χρήστες & PIN, ρυθμίσεις, συγχρονισμός PC / κινητών / web |
+| **OneDrive** | φωτογραφίες, PDF, σχέδια, αναφορές (το NAS κρατά μόνο τη λίστα και τα κατεβάζει όταν χρειαστούν) |
+
+PC → **⚙ Ρυθμίσεις → ☁ Cloud αρχείων (OneDrive / Google Drive)…** → OneDrive → σύνδεση. Ο server
+κατεβάζει μόνος του το `rclone` για το NAS (και για ARM) και ανεβάζει ό,τι περιμένει.
+
+---
+
 # English summary
 
 1. Install **Container Manager**; create `docker/siteleader/data/import/` in File Station.
@@ -125,3 +179,4 @@ DSM → **Hyper Backup** → φάκελος **docker/siteleader/data** → πρ�
 4. Container Manager → **Project → Create** → path `docker/siteleader` → paste [`compose.yaml`](compose.yaml). On first start the server restores the zip automatically (log: `✔ … files restored`).
 5. Connect PC / phones to `http://<NAS-IP>:8766` (same users & PINs). Remote: Tailscale; optional https: `sudo tailscale serve --bg 8766`.
 6. Reconnect the cloud (rclone.conf is never in backups); back up `docker/siteleader/data` with Hyper Backup. Updates are automatic every 6 h.
+7. **Tailscale-only (https):** enable MagicDNS + HTTPS certs, run `tailscale-serve.sh` once as root from Task Scheduler (writes your `https://<nas>.<tailnet>.ts.net` to `tailscale.txt`), then switch the project YAML to `compose-tailscale.yaml` (`SITELEADER_BIND=127.0.0.1`, `SITELEADER_URL=…`). LAN access stops; PC (v1.55.2+), phones (APK v1.55.2+) and the web app use the https address.

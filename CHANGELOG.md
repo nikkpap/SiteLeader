@@ -1,5 +1,13 @@
 # Αλλαγές
 
+## v1.55.2 – 🔒 Server μόνο μέσω Tailscale (https) · διευθύνσεις https σε PC & κινητό
+
+- **🔒 Μόνο μέσω Tailscale**: `SITELEADER_BIND=127.0.0.1` (ή `--bind`) → ο server ακούει μόνο μέσα στο μηχάνημα και τον δίνει το `tailscale serve` με https (`https://<nas>.<tailnet>.ts.net`). Από LAN / internet: τίποτα. `SITELEADER_URL` = η διεύθυνση που δίνεται σε PC / κινητά.
+- Πίσω από το Tailscale η κάθε συσκευή αναγνωρίζεται από τη δική της διεύθυνση (X-Forwarded-For) → το κλείδωμα μετά από λάθος PIN και το ιστορικό είναι **ανά συσκευή**, όχι για όλους μαζί.
+- **PC & κινητό: διευθύνσεις https** χωρίς θύρα (`https://rhea.….ts.net` ή σκέτο `rhea.….ts.net`) – πριν έβαζαν λάθος «:8766».
+- Ο server δεν δίνει πια στα κινητά τις εσωτερικές διευθύνσεις Docker (172.17–31.x).
+- Synology: `compose-tailscale.yaml` + `tailscale-serve.sh` (Χρονοδιάγραμμα εργασιών, χωρίς SSH) + οδηγίες· ☁ μεγάλα αρχεία στο OneDrive, βάση & συγχρονισμός στο NAS.
+
 ## Server 🐳 – Synology (Container Manager) · έτοιμο image x86-64 + ARM64 · αυτόματη επαναφορά από backup
 
 - **🗄 Synology NAS** (π.χ. DS223): οδηγίες βήμα-βήμα **χωρίς εντολές** στο `server/synology/README.md` + έτοιμο `compose.yaml` για το Container Manager. Ο NAS κάνει ό,τι έκανε το Raspberry Pi (συγχρονισμός, χρήστες, φωτογραφίες, backup)· τα βαριά (MS Project, Docling, αναφορές) μένουν στο PC.

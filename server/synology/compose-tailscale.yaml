@@ -1,0 +1,25 @@
+# ═══════════════════════════════════════════════════════════════
+#  SiteLeader server – Synology · 🔒 ΜΟΝΟ μέσω Tailscale (https)
+#  Ο server ακούει μόνο μέσα στο NAS (127.0.0.1) – το Tailscale (tailscale serve)
+#  τον δίνει με https στις συσκευές του Tailscale σου. Από LAN / internet: τίποτα.
+#  ✏️ Άλλαξε ΜΟΝΟ τη γραμμή SITELEADER_URL με τη δική σου διεύθυνση (αρχείο tailscale.txt).
+#  Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM
+# ═══════════════════════════════════════════════════════════════
+services:
+  siteleader:
+    image: ghcr.io/nikkpap/siteleader-server:latest
+    container_name: siteleader
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - TZ=Europe/Athens
+      - SITELEADER_PORT=8766
+      - SITELEADER_BIND=127.0.0.1                          # 🔒 μόνο μέσα στο NAS
+      - SITELEADER_URL=https://rhea.ΤΟ-TAILNET-ΣΟΥ.ts.net  # ✏️ η διεύθυνση από το tailscale.txt
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

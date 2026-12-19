@@ -17,9 +17,14 @@ class Api(base: String, private val pin: String, private val device: String) {
         fun normUrl(u: String): String {
             var s = u.trim().trimEnd('/')
             if (s.isEmpty()) return s
-            if (!s.startsWith("http")) s = "http://$s"
-            val hostPart = s.substringAfter("://")
-            if (!hostPart.contains(':')) s = "$s:$PORT"
+            // «rhea.tail1234.ts.net» / https://… → https χωρίς θύρα (Tailscale serve) · «192.168.1.150» → http://…:8766
+            if (!s.startsWith("http://", true) && !s.startsWith("https://", true))
+                s = (if (s.contains(".ts.net", true)) "https://" else "http://") + s
+            val hostPart = s.substringAfter("://").substringBefore('/')
+            if (s.startsWith("http://", true) && !hostPart.contains(':')) {
+                val path = s.substringAfter("://").removePrefix(hostPart)
+                s = "http://$hostPart:$PORT$path"
+            }
             return s
         }
         fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
