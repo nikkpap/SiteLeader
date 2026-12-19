@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
 DATA = os.environ.get("SITELEADER_DATA", "/data")
 SERVER = os.environ.get("SERVER_CONTAINER", "siteleader")
@@ -35,6 +35,7 @@ IMAGE = os.environ.get("SITELEADER_IMAGE", "ghcr.io/nikkpap/siteleader-server:la
 SL_PORT = int(os.environ.get("SITELEADER_PORT", "8766"))
 PORT = int(os.environ.get("MANAGER_PORT", "8767"))
 BIND = os.environ.get("MANAGER_BIND", "127.0.0.1")
+FRAME_ANC = os.environ.get("MANAGER_FRAME_ANCESTORS", "*")
 REPO = "nikkpap/SiteLeader"
 CFG_F = os.path.join(DATA, "manager.json")
 LOG_F = os.path.join(DATA, "manager.log")
@@ -538,100 +539,143 @@ def daemon():
 
 PAGE = r"""<!doctype html><html lang="el"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14213d">
-<link rel="manifest" href="manifest.json"><title>SiteLeader NAS</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon.svg"><title>SiteLeader NAS Manager</title>
 <style>
-:root{--bg:#f3f5f9;--card:#fff;--tx:#1b2333;--mu:#6b778c;--ac:#2563eb;--ok:#16a34a;--wa:#d97706;--er:#dc2626;--bd:#e2e8f0}
+:root{--bg:#eef1f6;--side:#14213d;--card:#fff;--tx:#1b2333;--mu:#6b778c;--ac:#2563eb;--ok:#16a34a;--wa:#d97706;--er:#dc2626;--bd:#e2e8f0;--hov:#1f2f55}
 @media(prefers-color-scheme:dark){:root{--bg:#0e1420;--card:#172033;--tx:#e6ebf3;--mu:#93a1b8;--bd:#26324a}}
-*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx)}
-header{background:#14213d;color:#fff;padding:14px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-header h1{font-size:19px;margin:0;flex:1}main{max-width:1100px;margin:auto;padding:14px;display:grid;gap:14px;
-grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
-.c{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;min-width:0}
-.c h2{font-size:16px;margin:0 0 10px}.w{grid-column:1/-1}.row{display:flex;justify-content:space-between;gap:10px;padding:4px 0;
-border-bottom:1px dashed var(--bd)}.row span:first-child{color:var(--mu)}.row span:last-child{text-align:right;overflow-wrap:anywhere}
-button{font:inherit;border:0;border-radius:10px;padding:10px 14px;background:var(--ac);color:#fff;cursor:pointer;margin:4px 4px 0 0}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx)}
+#shell{display:flex;height:100%}
+nav{width:210px;flex:none;background:var(--side);color:#cfd8ea;display:flex;flex-direction:column}
+nav .brand{display:flex;gap:10px;align-items:center;padding:14px 14px 10px;color:#fff;font-weight:700;font-size:15px}
+nav .brand img{width:30px;height:30px}nav a{display:flex;gap:10px;align-items:center;padding:10px 16px;color:#cfd8ea;text-decoration:none;cursor:pointer;border-left:3px solid transparent}
+nav a:hover{background:var(--hov)}nav a.on{background:var(--hov);color:#fff;border-left-color:#60a5fa;font-weight:600}
+nav .grow{flex:1}nav .foot{font-size:11px;padding:12px 14px;color:#8fa0bf}
+main{flex:1;min-width:0;overflow:auto;padding:18px}
+.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}.top h1{font-size:20px;margin:0;flex:1}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;min-width:0}.c h2{font-size:15px;margin:0 0 10px}
+.tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px}
+.tile{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px}.tile b{display:block;font-size:20px;margin-top:4px}
+.tile small{color:var(--mu)}
+.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed var(--bd)}.row span:first-child{color:var(--mu)}
+.row span:last-child{text-align:right;overflow-wrap:anywhere}
+button{font:inherit;border:0;border-radius:8px;padding:9px 14px;background:var(--ac);color:#fff;cursor:pointer;margin:4px 6px 0 0}
 button.g{background:var(--ok)}button.o{background:var(--wa)}button.r{background:var(--er)}button.s{background:transparent;color:var(--ac);border:1px solid var(--ac)}
-button:disabled{opacity:.5;cursor:default}.btns{display:flex;flex-wrap:wrap}
-pre{background:#0b1220;color:#cfe3ff;border-radius:10px;padding:10px;max-height:420px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-word}
-.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-weight:600;font-size:13px}
+button:disabled{opacity:.45;cursor:default}
+pre{background:#0b1220;color:#cfe3ff;border-radius:10px;padding:12px;margin:0;height:calc(100vh - 170px);min-height:240px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-word}
+.pill{display:inline-block;padding:3px 10px;border-radius:99px;font-weight:600;font-size:12px}
 .ok{background:#dcfce7;color:#166534}.wa{background:#fef3c7;color:#92400e}.er{background:#fee2e2;color:#991b1b}
-input,select{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);max-width:100%}
-#login{max-width:380px;margin:12vh auto;padding:16px}#login input{width:100%;margin:8px 0}
-.bar{height:8px;background:var(--bd);border-radius:9px;overflow:hidden}.bar>i{display:block;height:100%;background:var(--ac)}
-#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#14213d;color:#fff;padding:10px 16px;border-radius:10px;
-display:none;max-width:92vw;z-index:9}table{width:100%;border-collapse:collapse}td{padding:5px 4px;border-bottom:1px solid var(--bd);font-size:14px}
-small{color:var(--mu)}footer{text-align:center;color:var(--mu);font-size:12px;padding:18px}
+input,select{font:inherit;padding:7px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);max-width:100%}
+.bar{height:8px;background:var(--bd);border-radius:9px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:var(--ac)}
+table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--bd);text-align:left}th{color:var(--mu);font-weight:600;font-size:13px}
+small{color:var(--mu)}.notes{white-space:pre-wrap;max-height:300px;overflow:auto;font-size:13px;background:var(--bg);border-radius:8px;padding:10px}
+#login{max-width:380px;margin:12vh auto}#login input{width:100%;margin:8px 0}
+#toast{position:fixed;right:18px;bottom:18px;background:#14213d;color:#fff;padding:10px 16px;border-radius:10px;display:none;max-width:92vw;z-index:9;box-shadow:0 6px 20px #0004}
+.page{display:none}.page.on{display:block}
+@media(max-width:700px){#shell{flex-direction:column}nav{width:auto;flex-direction:row;overflow-x:auto}nav .brand,nav .foot,nav .grow{display:none}
+nav a{border-left:0;border-bottom:3px solid transparent;white-space:nowrap;padding:10px 12px}nav a.on{border-bottom-color:#60a5fa}pre{height:60vh}}
 </style></head><body>
-<header><h1>🗄 SiteLeader · NAS</h1><span id="hb" class="pill"></span><button class="s" style="color:#fff;border-color:#fff" onclick="logout()">Έξοδος</button></header>
-<div id="login" class="c" style="display:none"><h2>🔐 Είσοδος</h2><small>Ο κωδικός / PIN του <b>Admin</b> του SiteLeader.</small>
+<div id="login" class="c" style="display:none"><h2>🔐 SiteLeader NAS Manager</h2><small>Ο κωδικός / PIN του <b>Admin</b> του SiteLeader.</small>
 <input id="key" type="password" placeholder="Κωδικός" autocomplete="current-password" onkeydown="if(event.key=='Enter')login()">
 <button onclick="login()" style="width:100%">Είσοδος</button><p id="lerr" style="color:var(--er)"></p></div>
-<main id="app" style="display:none">
-<section class="c"><h2>📊 Κατάσταση</h2><div id="st"></div></section>
-<section class="c"><h2>🔄 Ενημερώσεις</h2><div id="up"></div><div class="btns">
-<button class="g" id="bUp" onclick="act('update','Να γίνει ενημέρωση τώρα; Ο server θα είναι κλειστός ~1 λεπτό.')">⬆ Ενημέρωση τώρα</button>
-<button class="s" onclick="act('check')">🔍 Έλεγχος</button></div><p id="prog"></p></section>
-<section class="c"><h2>⚙ Ενέργειες</h2><div class="btns">
+<div id="shell" style="display:none">
+<nav><div class="brand"><img src="icon.svg" alt="">SiteLeader NAS</div>
+<a data-p="ov" class="on">📊 Επισκόπηση</a><a data-p="up">🔄 Ενημερώσεις</a><a data-p="ct">🐳 Server</a>
+<a data-p="bk">💾 Backups</a><a data-p="lg">📜 Μηνύματα</a><a data-p="hi">🗒 Ιστορικό</a><a data-p="se">⚙ Ρυθμίσεις</a>
+<div class="grow"></div><a onclick="logout()">🚪 Έξοδος</a><div class="foot" id="foot">Nikolaos K. Paridis (aka nikkpap)<br>ALU DEV TEAM</div></nav>
+<main>
+<div class="top"><h1 id="ttl">📊 Επισκόπηση</h1><span id="hb" class="pill"></span></div>
+<section class="page on" id="p-ov"><div class="tiles" id="tiles"></div><div class="grid"><div class="c"><h2>🏗 SiteLeader</h2><div id="st"></div></div>
+<div class="c"><h2>💽 Δίσκος</h2><div id="dk"></div></div><div class="c"><h2>⚡ Γρήγορα</h2>
+<button class="g" onclick="act('update','Να γίνει ενημέρωση τώρα; Ο server θα κλείσει για ~1 λεπτό.')">⬆ Ενημέρωση τώρα</button>
+<button onclick="act('restart','Επανεκκίνηση του server;')">↻ Επανεκκίνηση</button><button class="s" onclick="act('backup')">💾 Backup τώρα</button>
+<p id="prog"></p></div></div></section>
+<section class="page" id="p-up"><div class="grid"><div class="c"><h2>🔄 Κατάσταση ενημερώσεων</h2><div id="up"></div>
+<button class="g" onclick="act('update','Να γίνει ενημέρωση τώρα; Ο server θα κλείσει για ~1 λεπτό.')">⬆ Ενημέρωση τώρα</button>
+<button class="s" onclick="act('check')">🔍 Έλεγχος τώρα</button><p id="prog2"></p></div>
+<div class="c"><h2>📝 Τι νέο έχει η τελευταία έκδοση</h2><div class="notes" id="notes">—</div></div></div></section>
+<section class="page" id="p-ct"><div class="grid"><div class="c"><h2>🐳 Container «siteleader»</h2><div id="ct"></div>
 <button onclick="act('restart','Επανεκκίνηση του server; Οι συσκευές ξανασυνδέονται μόνες τους.')">↻ Επανεκκίνηση</button>
 <button class="o" onclick="act('stop','Να σταματήσει ο server; Κανείς δεν θα μπορεί να συγχρονίσει.')">■ Διακοπή</button>
-<button class="g" onclick="act('start')">▶ Εκκίνηση</button>
-<button class="s" onclick="act('backup')">💾 Backup τώρα</button></div>
-<h2 style="margin-top:16px">🕒 Αυτόματη ενημέρωση</h2>
-<label><input type="checkbox" id="cAuto"> Αυτόματα (service)</label><br>
-<small>Έλεγχος κάθε</small> <select id="cEvery"><option>1</option><option>3</option><option>6</option><option>12</option><option>24</option></select> <small>ώρες ·
-μόνο μεταξύ</small> <select id="cFrom"></select> <small>και</small> <select id="cTo"></select>
-<br><button class="s" onclick="saveCfg()">✔ Αποθήκευση</button><br><small>Ίδιες ώρες = οποιαδήποτε ώρα. Προτείνεται νύχτα (π.χ. 02–06), για να μην κλείνει την ώρα της δουλειάς.</small></section>
-<section class="c"><h2>💾 Backups</h2><div id="bk"></div></section>
-<section class="c w"><h2>📜 Μηνύματα server <button class="s" onclick="loadLogs()">↻</button></h2><pre id="lg">…</pre></section>
-<section class="c w"><h2>🗒 Ιστορικό manager</h2><pre id="hist">…</pre></section>
-</main><div id="toast"></div>
-<footer>SiteLeader NAS Manager · Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM</footer>
+<button class="g" onclick="act('start')">▶ Εκκίνηση</button></div>
+<div class="c"><h2>🌐 Σύνδεση</h2><div id="urls"></div></div></div></section>
+<section class="page" id="p-bk"><div class="c"><h2>💾 Backups στο NAS <button class="s" onclick="act('backup')">+ Backup τώρα</button></h2>
+<small>Φάκελος: docker/siteleader/data/backups · Το «☁ Cloud» ανεβάζει επιπλέον backups στο OneDrive/Drive.</small><div id="bk"></div></div></section>
+<section class="page" id="p-lg"><div class="c"><h2>📜 Μηνύματα server <label style="font-weight:400;font-size:13px"><input type="checkbox" id="live" checked> ζωντανά</label>
+<button class="s" onclick="loadLogs()">↻</button></h2><pre id="lg">…</pre></div></section>
+<section class="page" id="p-hi"><div class="c"><h2>🗒 Ιστορικό manager (ενημερώσεις, ενέργειες, είσοδοι)</h2><pre id="hist">…</pre></div></section>
+<section class="page" id="p-se"><div class="grid"><div class="c"><h2>🕒 Αυτόματη ενημέρωση</h2>
+<label><input type="checkbox" id="cAuto"> Ενεργή (service στο NAS)</label><br><br>
+Έλεγχος κάθε <select id="cEvery"><option>1</option><option>3</option><option>6</option><option>12</option><option>24</option></select> ώρες<br><br>
+Ενημέρωση μόνο μεταξύ <select id="cFrom"></select> και <select id="cTo"></select><br><small>Ίδιες ώρες = οποιαδήποτε ώρα. Προτείνεται νύχτα, για να μην κλείνει την ώρα της δουλειάς.</small><br>
+<button class="g" onclick="saveCfg()">✔ Αποθήκευση</button></div>
+<div class="c"><h2>ℹ Πληροφορίες</h2><div id="info"></div></div></div></section>
+</main></div><div id="toast"></div>
 <script>
-let T=localStorage.getItem('slm')||'';const $=id=>document.getElementById(id);
+let T=localStorage.getItem('slm')||'',S=null,page='ov';const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtB=b=>b>1e9?(b/1e9).toFixed(1)+' GB':b>1e6?(b/1e6).toFixed(1)+' MB':(b/1e3).toFixed(0)+' KB';
+const row=(a,b)=>`<div class="row"><span>${a}</span><span>${b}</span></div>`;
 function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',6000)}
 async function api(p,o={}){o.headers=Object.assign({'X-Token':T,'Content-Type':'application/json'},o.headers||{});
  const r=await fetch('api/'+p,o);if(r.status==401){show(false);throw new Error('auth')}return r}
-function show(ok){$('login').style.display=ok?'none':'block';$('app').style.display=ok?'grid':'none';if(!ok)$('key').focus()}
+function show(ok){$('login').style.display=ok?'none':'block';$('shell').style.display=ok?'flex':'none';if(!ok)$('key').focus()}
 async function login(){$('lerr').textContent='…';const r=await fetch('api/login',{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify({key:$('key').value})});const j=await r.json();if(j.ok){T=j.token;localStorage.setItem('slm',T);$('key').value='';
- $('lerr').textContent='';show(true);load();loadLogs()}else $('lerr').textContent=j.msg||'Λάθος'}
+ $('lerr').textContent='';show(true);load()}else $('lerr').textContent=j.msg||'Λάθος'}
 function logout(){localStorage.removeItem('slm');T='';show(false)}
-function row(a,b){return `<div class="row"><span>${a}</span><span>${b}</span></div>`}
-for(let h=0;h<24;h++){for(const s of ['cFrom','cTo'])$(s).insertAdjacentHTML('beforeend',`<option value="${h}">${String(h).padStart(2,'0')}:00</option>`)}
+document.querySelectorAll('nav a[data-p]').forEach(a=>a.onclick=()=>go(a.dataset.p));
+function go(p){page=p;document.querySelectorAll('nav a[data-p]').forEach(a=>a.classList.toggle('on',a.dataset.p==p));
+ document.querySelectorAll('.page').forEach(s=>s.classList.toggle('on',s.id=='p-'+p));
+ $('ttl').textContent=document.querySelector(`nav a[data-p="${p}"]`).textContent;location.hash=p;
+ if(p=='lg')loadLogs();if(p=='hi')loadHist();if(p=='bk')loadBk()}
+for(let h=0;h<24;h++)for(const s of ['cFrom','cTo'])$(s).insertAdjacentHTML('beforeend',`<option value="${h}">${String(h).padStart(2,'0')}:00</option>`);
 let cfgSet=false;
-async function load(){try{const s=await (await api('status')).json();const a=s.app||{},v=s.server||{},c=s.check||{};
- const up=v.state=='running'&&s.app;$('hb').className='pill '+(up?'ok':v.state=='running'?'wa':'er');
+function tile(t,v,s){return `<div class="tile"><small>${t}</small><b>${v}</b><small>${s||''}</small></div>`}
+async function load(){try{S=await (await api('status')).json();const a=S.app||{},v=S.server||{},c=S.check||{},d=S.disk;
+ const up=v.state=='running'&&S.app;$('hb').className='pill '+(up?'ok':v.state=='running'?'wa':'er');
  $('hb').textContent=up?'🟢 Σε λειτουργία':v.state=='running'?'🟡 Ξεκινά…':'🔴 '+(v.state||'δεν βρέθηκε');
- $('st').innerHTML=row('Server',esc(v.state||'—')+(v.health?' · '+esc(v.health):''))+row('Έκδοση SiteLeader',a.version?'v'+esc(a.version):'—')
-  +row('Από',esc(v.started||'—'))+row('Επανεκκινήσεις',esc(v.restarts??'—'))+row('Έργα / χρήστες',(a.projects??'—')+' / '+(a.users?'✔':'—'))
-  +row('☁ Cloud',a.cloud?(a.cloud.on?'✔ '+esc(a.cloud.state||'')+(a.cloud.pending?' · '+a.cloud.pending+' σε αναμονή':''):'— κλειστό'):'—')
-  +row('Δεδομένα',fmtB(s.disk.data))+row('Ελεύθερος χώρος',fmtB(s.disk.free)+' / '+fmtB(s.disk.total))
-  +`<div class="bar" title="χρήση δίσκου"><i style="width:${(100-100*s.disk.free/s.disk.total).toFixed(0)}%"></i></div>`
-  +row('Image',esc(v.image||'—'))+row('Manager','v'+esc(s.manager));
  const nu=c.app_update||c.image_update;
- $('up').innerHTML=row('Τρέχουσα','v'+esc(c.running||a.version||'—'))+row('GitHub',c.latest?'v'+esc(c.latest):'—')
+ $('tiles').innerHTML=tile('Server',up?'🟢 OK':'🔴 '+esc(v.state||'—'),v.started?'από '+esc(v.started):'')
+  +tile('Έκδοση',a.version?'v'+esc(a.version):'—',nu?'⬆ υπάρχει νεότερη':'✔ ενημερωμένο')
+  +tile('Έργα',a.projects??'—',a.users?'με χρήστες':'')+tile('☁ Cloud',a.cloud?(a.cloud.on?'✔ ON':'— OFF'):'—',a.cloud&&a.cloud.pending?a.cloud.pending+' σε αναμονή':'')
+  +tile('Ελεύθερος χώρος',fmtB(d.free),'από '+fmtB(d.total));
+ $('st').innerHTML=row('Κατάσταση',esc(v.state||'—')+(v.health?' · '+esc(v.health):''))+row('Έκδοση',a.version?'v'+esc(a.version):'—')
+  +row('Μηχάνημα',esc(a.host||'—'))+row('Χρήστες',a.users?'✔':'—')+row('PIN/είσοδος',a.pin?'✔':'—')
+  +row('Επανεκκινήσεις container',esc(v.restarts??'—'));
+ $('dk').innerHTML=row('Δεδομένα SiteLeader',fmtB(d.data))+row('Ελεύθερα',fmtB(d.free))+row('Σύνολο',fmtB(d.total))
+  +`<div class="bar"><i style="width:${(100-100*d.free/d.total).toFixed(0)}%"></i></div><small>${(100-100*d.free/d.total).toFixed(0)}% σε χρήση</small>`;
+ $('up').innerHTML=row('Τρέχουσα','v'+esc(c.running||a.version||'—'))+row('Στο GitHub',c.latest?'v'+esc(c.latest):'—')
   +row('Νέο image',c.image_update?'<span class="pill wa">διαθέσιμο</span>':'✔ ίδιο')
   +row('Κατάσταση',nu?'<span class="pill wa">⬆ Υπάρχει ενημέρωση</span>':'<span class="pill ok">✔ Ενημερωμένο</span>')
+  +row('Αυτόματα',S.cfg.auto?`✔ ${String(S.cfg.win_from).padStart(2,'0')}:00–${String(S.cfg.win_to).padStart(2,'0')}:00`:'— κλειστό')
   +row('Τελευταίος έλεγχος',esc(c.time||'—'))+(c.blocked?row('⚠','Η v'+esc(c.latest)+' είχε αποτύχει – μόνο χειροκίνητα'):'')
   +((c.errors||[]).length?`<small style="color:var(--er)">${esc(c.errors.join(' · '))}</small>`:'');
- $('prog').textContent=s.busy?('⏳ '+(s.progress||'Εργασία σε εξέλιξη…')):'';
- document.querySelectorAll('button').forEach(b=>{if(b.closest('.btns'))b.disabled=!!s.busy});
- if(!cfgSet){const g=s.cfg;$('cAuto').checked=!!g.auto;$('cEvery').value=String(g.every_h);$('cFrom').value=g.win_from;$('cTo').value=g.win_to;cfgSet=true}
- const bk=await (await api('backups')).json();$('bk').innerHTML=bk.backups.length?'<table>'+bk.backups.slice(0,12).map(b=>
-  `<tr><td>${esc(b.name)}<br><small>${new Date(b.time*1000).toLocaleString('el-GR')} · ${fmtB(b.size)}</small></td>
-  <td style="text-align:right"><button class="s" onclick="dl('${encodeURIComponent(b.name)}')">⬇</button></td></tr>`).join('')+'</table>':'<small>Κανένα ακόμα</small>';
- const h=await (await api('history')).text();$('hist').textContent=h||'—';
+ $('notes').textContent=c.notes||'—';
+ $('ct').innerHTML=row('Κατάσταση',esc(v.state||'—'))+row('Υγεία',esc(v.health||'—'))+row('Ξεκίνησε',esc(v.started||'—'))
+  +row('Δημιουργήθηκε',esc(v.created||'—'))+row('Image',esc(v.image||'—'))+row('Επανεκκινήσεις',esc(v.restarts??'—'));
+ $('urls').innerHTML=(a.urls||[]).map(u=>row(esc(u.kind),`<a href="${esc(u.url)}" target="_blank">${esc(u.url)}</a>`)).join('')
+  +(a.urls&&a.urls[0]?row('Web app',`<a href="${esc(a.urls[0].url)}/app/" target="_blank">${esc(a.urls[0].url)}/app/</a>`):'');
+ $('info').innerHTML=row('NAS Manager','v'+esc(S.manager))+row('SiteLeader','v'+esc(a.version||'—'))+row('Image',esc(v.image||'—'))
+  +row('Repo','<a href="https://github.com/nikkpap/SiteLeader" target="_blank">nikkpap/SiteLeader</a>');
+ const busy=S.busy?('⏳ '+(S.progress||'Εργασία σε εξέλιξη…')):'';$('prog').textContent=busy;$('prog2').textContent=busy;
+ document.querySelectorAll('main button').forEach(b=>{if(!b.closest('#p-se')&&!b.closest('#p-lg'))b.disabled=!!S.busy});
+ if(!cfgSet){const g=S.cfg;$('cAuto').checked=!!g.auto;$('cEvery').value=String(g.every_h);$('cFrom').value=g.win_from;$('cTo').value=g.win_to;cfgSet=true}
 }catch(e){if(e.message!='auth')$('hb').textContent='⚠ '+e.message}}
-async function loadLogs(){try{$('lg').textContent=await (await api('logs')).text();$('lg').scrollTop=1e9}catch(e){}}
-async function dl(n){const r=await api('backup?name='+n);const b=await r.blob();const a=document.createElement('a');
- a.href=URL.createObjectURL(b);a.download=decodeURIComponent(n);a.click()}
+async function loadBk(){const bk=await (await api('backups')).json();$('bk').innerHTML=bk.backups.length?'<table><tr><th>Αρχείο</th><th>Ημερομηνία</th><th>Μέγεθος</th><th></th></tr>'
+ +bk.backups.map(b=>`<tr><td>${esc(b.name)}</td><td>${new Date(b.time*1000).toLocaleString('el-GR')}</td><td>${fmtB(b.size)}</td>
+ <td style="text-align:right;white-space:nowrap"><button class="s" onclick="dl('${encodeURIComponent(b.name)}')">⬇</button><button class="r" onclick="del('${encodeURIComponent(b.name)}')">🗑</button></td></tr>`).join('')+'</table>':'<p><small>Κανένα ακόμα</small></p>'}
+async function loadLogs(){try{const p=$('lg'),end=p.scrollTop+p.clientHeight>=p.scrollHeight-30;p.textContent=await (await api('logs')).text();if(end)p.scrollTop=1e9}catch(e){}}
+async function loadHist(){try{const p=$('hist');p.textContent=await (await api('history')).text()||'—';p.scrollTop=1e9}catch(e){}}
+async function dl(n){const r=await api('backup?name='+n);const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=decodeURIComponent(n);a.click()}
+async function del(n){if(!confirm('Διαγραφή του '+decodeURIComponent(n)+';'))return;const j=await (await api('action',{method:'POST',body:JSON.stringify({action:'delbackup',name:decodeURIComponent(n)})})).json();toast(j.msg);loadBk()}
 async function act(a,conf){if(conf&&!confirm(conf))return;toast('⏳ …');try{const j=await (await api('action',{method:'POST',body:JSON.stringify({action:a})})).json();
- toast(j.msg||(j.ok?'✔':'✖'))}catch(e){}load();setTimeout(loadLogs,4000)}
+ toast(j.msg||(j.ok?'✔':'✖'))}catch(e){}load();if(a=='backup')loadBk();setTimeout(loadLogs,4000)}
 async function saveCfg(){const j=await (await api('config',{method:'POST',body:JSON.stringify({auto:$('cAuto').checked,every_h:+$('cEvery').value,
- win_from:+$('cFrom').value,win_to:+$('cTo').value})})).json();toast(j.msg||'✔')}
-if(T){show(true);load();loadLogs()}else show(false);setInterval(()=>{if(T)load()},5000);
+ win_from:+$('cFrom').value,win_to:+$('cTo').value})})).json();toast(j.msg||'✔');load()}
+if(T){show(true);load()}else show(false);
+const h0=location.hash.slice(1);if(h0&&$('p-'+h0))go(h0);
+setInterval(()=>{if(!T)return;load();if(page=='lg'&&$('live').checked)loadLogs()},4000);
 </script></body></html>"""
 
 MANIFEST = {"name": "SiteLeader NAS", "short_name": "SL NAS", "start_url": ".", "display": "standalone",
@@ -664,7 +708,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        # 🗄 ανοίγει και ΜΕΣΑ σε παράθυρο του DSM (πακέτο SiteLeader) – η είσοδος θέλει πάντα κωδικό
+        self.send_header("Content-Security-Policy", f"frame-ancestors {FRAME_ANC}")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -757,6 +802,14 @@ class H(BaseHTTPRequestHandler):
                     log(f"{'↻' if a == 'restart' else '■' if a == 'stop' else '▶'} {a} server [{who}]")
                     return self._send(200, {"ok": True, "msg": {"restart": "↻ Επανεκκίνηση…", "stop": "■ Σταμάτησε",
                                                                 "start": "▶ Ξεκινά…"}[a]})
+                if a == "delbackup":
+                    name = os.path.basename(str(j.get("name", "")))
+                    full = os.path.join(DATA, "backups", name)
+                    if not name.endswith(".zip") or not os.path.isfile(full):
+                        return self._send(200, {"ok": False, "msg": "Δεν βρέθηκε"})
+                    os.remove(full)
+                    log(f"🗑 Backup διαγράφηκε: {name} [{who}]")
+                    return self._send(200, {"ok": True, "msg": f"🗑 {name}"})
                 if a == "backup":
                     fn = backup_now()
                     return self._send(200, {"ok": True, "msg": f"💾 {os.path.basename(fn)}"})

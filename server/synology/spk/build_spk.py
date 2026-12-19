@@ -6,7 +6,7 @@ import io, json, os, sys, tarfile, time
 from PIL import Image, ImageDraw
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "https://rhea.tail1451f3.ts.net:8443"
-VER = sys.argv[2] if len(sys.argv) > 2 else "1.0.0"
+VER = sys.argv[2] if len(sys.argv) > 2 else "1.1.0"
 APP = "SYNO.SDS.SiteLeader.Manager"
 
 
@@ -35,9 +35,11 @@ def add(tar, name, data, mode=0o644):
     tar.addfile(ti, io.BytesIO(data))
 
 
+# «legacy» = ανοίγει ΜΕΣΑ σε παράθυρο του DSM (όπως οι εφαρμογές της Synology), όχι σε νέα καρτέλα
 cfg = {".url": {APP: {
-    "type": "url", "title": "SiteLeader", "desc": "Διαχείριση SiteLeader server: κατάσταση, ενημερώσεις, backup",
-    "icon": "images/icon_{0}.png", "url": URL, "allUsers": False,
+    "type": "legacy", "title": "SiteLeader", "desc": "Διαχείριση SiteLeader server: κατάσταση, ενημερώσεις, backup, μηνύματα",
+    "icon": "images/icon_{0}.png", "url": URL, "allUsers": False, "allowMultiInstance": False,
+    "width": 1180, "height": 760, "minWidth": 720, "minHeight": 520,
     "grantPrivilege": "local", "advanceGrantPrivilege": True}}}
 pkg = io.BytesIO()
 with tarfile.open(fileobj=pkg, mode="w:gz") as t:
