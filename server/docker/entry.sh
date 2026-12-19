@@ -2,6 +2,11 @@
 # SiteLeader – εκκίνηση μέσα στο container: τρέχει την ΝΕΟΤΕΡΗ εφαρμογή (image ή /data/app)
 DATA=${SITELEADER_DATA:-/data}
 PORT=${SITELEADER_PORT:-8766}
+# 🗄 ίδιο image, άλλος ρόλος: ο manager (service ενημερώσεων + web GUI για το NAS)
+case "${1:-}" in
+  manager) exec python /opt/siteleader/manager.py ;;
+  manager-selfupdate) exec python /opt/siteleader/manager.py --recreate "${MANAGER_NAME:-siteleader-manager}" ;;
+esac
 mkdir -p "$DATA/app" "$DATA/import"
 # 📦 Πρώτη εκκίνηση (άδειος φάκελος): αυτόματη επαναφορά από το backup zip που έβαλες στο import/
 #    (μεταφορά από Raspberry Pi / άλλον server: PC → «💾 Backup τώρα» → το zip στο data/import/)

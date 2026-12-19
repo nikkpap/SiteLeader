@@ -122,6 +122,7 @@ sealed class Scr {
     data class LogS(val taskId: String?) : Scr()
     data class Pick(val start: Boolean) : Scr()
     data object Settings : Scr()
+    data object AdminS : Scr()
     data object HsS : Scr()
     data object PlanS : Scr()
     data object TasksS : Scr()
@@ -167,7 +168,8 @@ fun ConnectScreen(vm: MainViewModel) {
         kotlinx.coroutines.delay(700)
         val l = vm.users(url) ?: return@LaunchedEffect
         names.clear(); names.addAll(l)
-        if (l.none { it.first == vm.loginUser }) vm.loginUser = if (l.size == 1) l[0].first else ""
+        l.firstOrNull { it.first == vm.loginUser }?.let { vm.loginUser = it.second }     // παλιά αποθήκευση: id → όνομα
+        if (vm.loginUser.isBlank() && l.size == 1) vm.loginUser = l[0].second
     }
 
     /** Ονόματα για αναζήτηση στο Tailscale: ό,τι γράφτηκε + η πλακέτα «siteleader» + γνωστά */
@@ -304,22 +306,26 @@ fun ConnectScreen(vm: MainViewModel) {
             }
             HorizontalDivider()
             Text("Ή χειροκίνητα:", fontWeight = FontWeight.Bold)
-            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("Διεύθυνση (π.χ. siteleader.local)") },
+            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("📡 Server (π.χ. rhea ή 192.168.1.150)") },
                 singleLine = true)
-            Text("Εκτός WiFi; Γράψε το όνομα του server στο Tailscale (π.χ. siteleader ή το όνομα του υπολογιστή) " +
+            Text("Εκτός WiFi; Γράψε το όνομα του server στο Tailscale (π.χ. rhea, siteleader ή το όνομα του υπολογιστή) " +
                 "ή την IP 100.x.x.x — το Tailscale ανοίγει μόνο του.", fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (names.isNotEmpty()) {
-                Text("👤 Ποιος είσαι;", fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(names) { (id, nm) ->
-                        FilterChip(selected = vm.loginUser == id, onClick = { vm.loginUser = id }, label = { Text(nm) })
-                    }
+            Text("🔐 Είσοδος", fontWeight = FontWeight.Bold)
+            OutlinedTextField(vm.loginUser, { vm.loginUser = it }, Modifier.fillMaxWidth(), label = { Text("👤 Όνομα χρήστη") },
+                singleLine = true)
+            if (names.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(names) { (id, nm) ->
+                    FilterChip(selected = vm.loginUser == nm || vm.loginUser == id, onClick = { vm.loginUser = nm }, label = { Text(nm) })
                 }
             }
-            OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("PIN") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            var showPin by remember { mutableStateOf(false) }
+            OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("🔑 Κωδικός (ή PIN)") }, singleLine = true,
+                visualTransformation = if (showPin) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = { TextButton(onClick = { showPin = !showPin }) { Text(if (showPin) "🙈" else "👁") } })
+            Text("Ο ρόλος σου (Admin, Site Manager, Μηχανικός, H&S…) αναγνωρίζεται μόνος του – βλέπεις ό,τι σου επιτρέπεται.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             BigButton("✔ Σύνδεση", Green, Modifier.fillMaxWidth(), enabled = url.isNotBlank() && !busy) { tryConnect(url, pin) }
             if (status.isNotBlank()) Text(status, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(20.dp))
@@ -426,6 +432,9 @@ fun Main(vm: MainViewModel) {
                     }
                     HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 }
+                if (vm.me.legacy || vm.can("users") || vm.can("server") || vm.can("plan"))
+                    NavigationDrawerItem(label = { Text("Διαχείριση", fontSize = 17.sp) }, icon = { Text("🛠", fontSize = 20.sp) },
+                        selected = rootOf == Scr.AdminS, onClick = { root(Scr.AdminS) }, colors = navCol)
                 NavigationDrawerItem(label = { Text("Ρυθμίσεις", fontSize = 17.sp) }, icon = { Text("⚙", fontSize = 20.sp) },
                     selected = rootOf == Scr.Settings, onClick = { root(Scr.Settings) }, colors = navCol)
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
@@ -479,7 +488,8 @@ fun Main(vm: MainViewModel) {
                 is Scr.TaskS -> p?.task(top.id)?.let { (u, t) -> TaskScreen(vm, u, t, actions) } ?: Empty("Η εργασία δεν βρέθηκε")
                 is Scr.LogS -> if (p != null) LogScreen(vm, p, top.taskId) { back() } else Empty("Χωρίς έργο")
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
-                Scr.Settings -> SettingsScreen(vm)
+                Scr.Settings -> SettingsScreen(vm) { go(Scr.AdminS) }
+                Scr.AdminS -> AdminScreen(vm)
                 Scr.PlanS -> if (p != null) PlanScreen(vm, p) { pin ->
                     when {
                         pin.task.isNotEmpty() -> go(Scr.TaskS(pin.task))
@@ -526,6 +536,7 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         is Scr.LogS -> "📓 Τι έγινε σήμερα"
         is Scr.Pick -> if (top.start) "▶ Τι ξεκινάει;" else "✔ Τι τελείωσε;"
         Scr.Settings -> "⚙ Ρυθμίσεις"
+        Scr.AdminS -> "🛠 Διαχείριση"
         Scr.TasksS -> "🧱 Εργασίες"
         Scr.DiaryS -> "📓 Ημερολόγιο"
         Scr.HsS -> "🦺 H&S"
@@ -1400,7 +1411,7 @@ fun ChecklistDialog(t: TaskV, onOk: (List<Boolean>) -> Unit, onDismiss: () -> Un
 
 // ════════════════════════════ ΡΥΘΜΙΣΕΙΣ ════════════════════════════
 @Composable
-fun SettingsScreen(vm: MainViewModel) {
+fun SettingsScreen(vm: MainViewModel, openAdmin: () -> Unit = {}) {
     var dev by remember { mutableStateOf(vm.prefs.device) }
     var rem by remember { mutableStateOf(vm.prefs.reminders) }
     var confirm by remember { mutableStateOf(false) }
@@ -1431,6 +1442,9 @@ fun SettingsScreen(vm: MainViewModel) {
                 }) { Text(if (sending) "… αποστολή" else "🐞 Αποστολή αναφοράς") }
             }
         }
+        if (vm.me.legacy || vm.can("users") || vm.can("server") || vm.can("plan"))
+            BigButton("🛠 Διαχείριση (χρήστες · cloud · server · modules)", Navy, Modifier.fillMaxWidth()) { openAdmin() }
+        if (!vm.me.legacy && vm.me.name.isNotBlank()) MyPasswordCard(vm)
         if (!vm.me.legacy) Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("👥 Ο ρόλος μου: ${vm.me.label}" + if (vm.me.name.isNotBlank()) " · ${vm.me.name}" else "",

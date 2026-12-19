@@ -17,9 +17,10 @@ RUN apt-get update \
 COPY desktop/SiteLeader.pyw /opt/siteleader/SiteLeader.py
 COPY server/docker/entry.sh /usr/local/bin/siteleader-entry
 COPY server/docker/update.sh /usr/local/sbin/siteleader-update
+COPY server/docker/manager.py /opt/siteleader/manager.py
 RUN chmod 755 /usr/local/bin/siteleader-entry /usr/local/sbin/siteleader-update \
  && echo docker > /opt/siteleader/board \
- && python -m py_compile /opt/siteleader/SiteLeader.py
+ && python -m py_compile /opt/siteleader/SiteLeader.py /opt/siteleader/manager.py
 
 VOLUME ["/data"]
 EXPOSE 8766/tcp 8766/udp

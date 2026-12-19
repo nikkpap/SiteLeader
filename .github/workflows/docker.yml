@@ -16,6 +16,7 @@ jobs:
       - name: Scripts – syntax / shellcheck
         run: |
           bash -n server/siteleader-docker; sh -n server/docker/entry.sh; sh -n server/docker/update.sh
+          sh -n server/synology/siteleader-nas-setup.sh; python3 -m py_compile server/docker/manager.py
           shellcheck -S error server/siteleader-docker server/docker/entry.sh server/docker/update.sh
       - name: Build image
         run: docker build -f server/docker/Dockerfile -t siteleader-server:test .
@@ -29,6 +30,37 @@ jobs:
           docker exec sl python -c "import reportlab, openpyxl, matplotlib, PIL; print('✔ libs')"
           docker logs sl | tail -20
           test "$(docker inspect -f '{{.State.Running}}' sl)" = true
+      - name: 🗄 Manager – service + GUI + recreate μέσω Docker API
+        run: |
+          docker rm -f sl
+          mkdir -p /tmp/nas/data
+          docker run -d --name siteleader --network host --restart unless-stopped -e SITELEADER_BIND=127.0.0.1 \
+            -e SITELEADER_AUTOUPDATE=0 -v /tmp/nas/data:/data siteleader-server:test
+          docker run -d --name siteleader-manager --network host -e MANAGER_NAME=siteleader-manager \
+            -e SITELEADER_IMAGE=siteleader-server:test -v /tmp/nas/data:/data -v /var/run/docker.sock:/var/run/docker.sock \
+            siteleader-server:test manager
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8767/api/ping && break; sleep 2; done; echo
+          curl -fsS http://127.0.0.1:8767/ | grep -q "SiteLeader · NAS" && echo "✔ GUI"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8767/api/status)" = 401 && echo "✔ χωρίς είσοδο = 401"
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8766/api/status >/dev/null && break; sleep 2; done
+          OLD=$(docker inspect -f '{{.Id}}' siteleader)
+          docker exec siteleader-manager python - <<'PY'
+          import runpy, sys
+          g = runpy.run_path("/opt/siteleader/manager.py", run_name="mgr")
+          g["recreate"]("siteleader", g["wait_server"])
+          s = g["status"]()
+          print("✔ recreate:", s["server"]["state"], "app", (s["app"] or {}).get("version"))
+          assert s["server"]["state"] == "running" and s["app"]
+          print("✔ backup:", g["backup_now"]())
+          print("✔ logs:", len(g["logs"]("siteleader", 20)), "chars")
+          PY
+          NEW=$(docker inspect -f '{{.Id}}' siteleader)
+          test "$OLD" != "$NEW" && echo "✔ νέο container, ίδιες ρυθμίσεις"
+          docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}} {{.Config.Env}}' siteleader
+          docker inspect -f '{{.HostConfig.NetworkMode}}' siteleader | grep -q host
+          docker inspect -f '{{.Config.Env}}' siteleader | grep -q SITELEADER_BIND=127.0.0.1
+          test -z "$(docker ps -aq -f name=siteleader-old)" && echo "✔ το παλιό σβήστηκε"
+          docker logs siteleader-manager | tail -20
 
   # 📦 Έτοιμο image για Synology / NAS / VPS (x86-64 + ARM64) → ghcr.io/nikkpap/siteleader-server
   publish:

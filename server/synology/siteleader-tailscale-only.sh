@@ -34,6 +34,9 @@ for f in compose.yaml compose.yml docker-compose.yml docker-compose.yaml; do
   [ -f "$DIR/$f" ] && { Y="$DIR/$f"; break; }
 done
 [ -n "$Y" ] || Y="$DIR/compose.yaml"
+if grep -q "siteleader-manager" "$Y" 2>/dev/null; then
+  die "This project already has the 🗄 Manager – use siteleader-nas-setup.sh (it keeps the Tailscale mode)"
+fi
 
 # ── Tailscale ──
 TS=$(command -v tailscale 2>/dev/null)

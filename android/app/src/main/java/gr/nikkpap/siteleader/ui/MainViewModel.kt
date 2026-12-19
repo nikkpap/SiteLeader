@@ -131,6 +131,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openTsStore() = Net.openTsStore(getApplication())
 
+    // ── ⚙ διαχείριση από το κινητό (ό,τι επιτρέπει ο ρόλος) ──
+    suspend fun aGet(path: String, timeout: Int = 20000): JSONObject = withContext(Dispatchers.IO) { api().get(path, timeout) }
+    suspend fun aPost(path: String, body: JSONObject, timeout: Int = 30000): JSONObject =
+        withContext(Dispatchers.IO) { api().post(path, body.toString().toByteArray(Charsets.UTF_8), timeout = timeout) }
+    suspend fun aBytes(path: String): ByteArray = withContext(Dispatchers.IO) { api().bytes(path, 180000) }
+
     fun deviceName(): String = prefs.device.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" }
 
     init {
@@ -678,13 +684,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .put("name", "📱 " + deviceName()).put("kind", "android").put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("app", "SiteLeader-Android/${gr.nikkpap.siteleader.BuildConfig.VERSION_NAME}"))
             val r = Api(url, "", deviceName()).post("/api/login", body.toString().toByteArray(Charsets.UTF_8), timeout = 15000)
-            if (r.optBoolean("ok")) r.optString("token").ifBlank { null } else null
+            if (r.optBoolean("ok")) { loginMe = r.optJSONObject("me"); r.optString("token").ifBlank { null } } else null
         } catch (e: HttpError) {
             if (e.code == 404) null else throw e
         }
     }
 
     var loginUser by mutableStateOf("")
+    @Volatile private var loginMe: JSONObject? = null
 
     /** Σύνδεση με είσοδο χρήστη: το κινητό κρατά μόνο το κλειδί της συσκευής (όχι το PIN). */
     fun connectLogin(url: String, pin: String, ts: List<String> = emptyList()) = viewModelScope.launch {
@@ -693,6 +700,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         prefs.lastUser = loginUser
         connect(url, tok ?: pin, ts)
+        loginMe?.let { m -> message = UiMsg("👋 Γεια σου ${m.optString("name")} · ${m.optString("label")}") }
+        loginMe = null
     }
 
     fun connect(url: String, pin: String, ts: List<String> = emptyList()) {

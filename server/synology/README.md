@@ -180,3 +180,24 @@ PC → **⚙ Ρυθμίσεις → ☁ Cloud αρχείων (OneDrive / Google 
 5. Connect PC / phones to `http://<NAS-IP>:8766` (same users & PINs). Remote: Tailscale; optional https: `sudo tailscale serve --bg 8766`.
 6. Reconnect the cloud (rclone.conf is never in backups); back up `docker/siteleader/data` with Hyper Backup. Updates are automatic every 6 h.
 7. **Tailscale-only (https):** enable MagicDNS + HTTPS certs, run `tailscale-serve.sh` once as root from Task Scheduler (writes your `https://<nas>.<tailnet>.ts.net` to `tailscale.txt`), then switch the project YAML to `compose-tailscale.yaml` (`SITELEADER_BIND=127.0.0.1`, `SITELEADER_URL=…`). LAN access stops; PC (v1.55.2+), phones (APK v1.55.2+) and the web app use the https address.
+
+## 🗄 NAS Manager – αυτόματες ενημερώσεις (service) + GUI διαχείρισης
+
+Ένα δεύτερο μικρό container (**siteleader-manager**) που τρέχει μόνιμα δίπλα στον server:
+
+- **Service ενημερώσεων:** ελέγχει το GitHub κάθε 3 ώρες. Αν βγει νέα έκδοση SiteLeader ή νέο image, ενημερώνει
+  **μόνο μέσα στις ώρες που ορίζεις** (προεπιλογή 02:00–06:00), ελέγχει ότι ο server ξανάνοιξε και, αν όχι,
+  **γυρνά μόνο του στην προηγούμενη έκδοση**.
+- **GUI** (και από το κινητό): κατάσταση, έκδοση, χώρος δίσκου, cloud, **⬆ Ενημέρωση τώρα**, ↻ Επανεκκίνηση, ■ Διακοπή / ▶ Εκκίνηση,
+  💾 Backup (και λήψη), μηνύματα server, ιστορικό, ρυθμίσεις ωρών.
+- **Είσοδος:** ο κωδικός / PIN του **Admin** του SiteLeader.
+
+**Εγκατάσταση (μία φορά, PuTTY στο NAS):**
+
+```
+curl -fsSL https://raw.githubusercontent.com/nikkpap/SiteLeader/main/server/synology/siteleader-nas-setup.sh | sudo sh
+```
+
+Κρατά όπως είναι τη λειτουργία σου (🔒 μόνο Tailscale ή LAN) και τα δεδομένα. Στο τέλος γράφει τη διεύθυνση του GUI:
+`https://<nas>.tailXXXX.ts.net:8443` (Tailscale) ή `http://<IP-NAS>:8767` (LAN).
+Ανοίγει και από το SiteLeader: PC → ⚙ Ρυθμίσεις → **🗄 NAS Manager** · κινητό → 🛠 Διαχείριση → Server → **🗄 NAS Manager**.

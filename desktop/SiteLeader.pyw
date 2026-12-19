@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.56.0"
+APP_VERSION = "1.57.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2623,6 +2623,82 @@ def users_secure(data):
             n += 1
         u.pop("pin", None)
     return n
+
+
+def secret_ok(p):
+    """🔑 Κωδικός χρήστη: PIN 4–8 ψηφία ή password 6–64 χαρακτήρες (γράμματα, αριθμοί, σύμβολα)."""
+    p = str(p or "")
+    return (p.isdigit() and 4 <= len(p) <= 8) or (6 <= len(p) <= 64 and p == p.strip() and not p.isdigit())
+
+
+SECRET_HINT = "PIN 4–8 ψηφία ή κωδικός 6+ χαρακτήρων"
+
+
+def user_public(u):
+    return {"id": u.get("id", ""), "name": u.get("name", ""), "role": u.get("role", "viewer"),
+            "label": role_label(u.get("role")), "active": u.get("active", True), "has_pw": has_pin(u),
+            "phone": u.get("phone", ""), "email": u.get("email", ""), "owner": bool(u.get("owner")),
+            "mods": None if u.get("mods") is None else list(u["mods"])}
+
+
+def manage_user(data, actor, j, delete=False):
+    """👥 Αλλαγή / νέος / διαγραφή χρήστη από κινητό ή web (ίδιοι κανόνες με το PC). → (ok, μήνυμα, χρήστης)"""
+    if not user_can(actor, "users"):
+        return False, "⛔ Μόνο Admin / Site Manager", None
+    is_adm = (actor or {}).get("role") == "admin" or (actor or {}).get("owner") or (actor or {}).get("legacy")
+    users = data.setdefault("users", [])
+    uid = str(j.get("id") or "")
+    u = next((x for x in users if x.get("id") == uid), None) if uid else None
+    if uid and u is None:
+        return False, "Δεν βρέθηκε ο χρήστης", None
+    if u is not None and u.get("role") == "admin" and not is_adm:
+        return False, "⛔ Μόνο ο Admin αλλάζει Admin", None
+    if delete:
+        if u is None:
+            return False, "Δεν βρέθηκε ο χρήστης", None
+        if u.get("id") == (actor or {}).get("id"):
+            return False, "Δεν σβήνεις τον εαυτό σου", None
+        rest = [x for x in users if x is not u]
+        if not any(x.get("role") == "admin" and x.get("active", True) for x in rest):
+            return False, "Χρειάζεται τουλάχιστον ένας ενεργός Admin", None
+        users.remove(u)
+        return True, f"🗑 Ο/Η «{u.get('name')}» διαγράφηκε (οι εγγραφές του/της μένουν)", None
+    name = str(j.get("name", u.get("name", "") if u else "")).strip()
+    role = j.get("role", u.get("role", "site_engineer") if u else "site_engineer")
+    if not name:
+        return False, "Γράψε όνομα", None
+    if role not in ROLES:
+        return False, "Άγνωστος ρόλος", None
+    if role == "admin" and not is_adm:
+        return False, "⛔ Μόνο ο Admin φτιάχνει Admin", None
+    if any(_sfold(x.get("name")) == _sfold(name) and x is not u for x in users):
+        return False, f"Υπάρχει ήδη χρήστης «{name}»", None
+    pw = str(j.get("password") or "")
+    if pw:
+        if not secret_ok(pw):
+            return False, f"Ο κωδικός θέλει: {SECRET_HINT}", None
+        if any(pin_ok(x, pw) for x in users if x is not u):
+            return False, "Αυτόν τον κωδικό τον έχει άλλος χρήστης – διάλεξε άλλον", None
+    elif u is None or not has_pin(u):
+        return False, f"Ο νέος χρήστης θέλει κωδικό ({SECRET_HINT})", None
+    new = u is None
+    if new:
+        u = {"id": new_id()}
+        users.append(u)
+    u.update(name=name, role=role, active=bool(j.get("active", u.get("active", True))),
+             phone=str(j.get("phone", u.get("phone", "")) or "").strip(), email=str(j.get("email", u.get("email", "")) or "").strip())
+    if pw:
+        u["pin_h"] = pin_hash(pw)
+        u.pop("pin", None)
+    if "mods" in j and is_adm:
+        if j["mods"] is None or role == "admin":
+            u.pop("mods", None)
+        else:
+            u["mods"] = [k for k in j["mods"] if k in MOD_READY]
+    if not any(x.get("role") == "admin" and x.get("active", True) for x in users):
+        u["role"], u["active"] = "admin", True
+        return False, "Χρειάζεται τουλάχιστον ένας ενεργός Admin", None
+    return True, ("✔ Νέος χρήστης: " if new else "✔ Αποθηκεύτηκε: ") + name, user_public(u)
 
 
 def new_pin(data, n=6):
@@ -6385,6 +6461,96 @@ class CloudSync:
         self.kick()
         return res
 
+    # ── 🔑 σύνδεση cloud από κινητό / web: το rclone τρέχει στον server, το login γίνεται στο κινητό ──
+    def auth_start(self, kind):
+        import re
+        if kind not in CLOUD_KINDS:
+            return {"ok": False, "msg": "Άγνωστο cloud"}
+        try:
+            b = self.ensure_bin()
+        except Exception as ex:
+            return {"ok": False, "msg": cloud_err_text(str(ex))}
+        old = getattr(self, "_auth", None)
+        if old and old["proc"].poll() is None:
+            old["proc"].kill()
+        try:
+            if os.name != "nt":
+                subprocess.run(["pkill", "-f", "rclone.*authorize"], capture_output=True, timeout=10)
+        except Exception:
+            log_quiet()
+        pr = subprocess.Popen([b, "authorize", kind, "--auth-no-open-browser"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_NOWIN)
+        st = {"proc": pr, "kind": kind, "out": [], "t": time.time()}
+        self._auth = st
+
+        def rd():
+            for ln in iter(pr.stdout.readline, b""):
+                st["out"].append(ln.decode("utf-8", "replace"))
+        threading.Thread(target=rd, daemon=True).start()
+        loc = ""
+        for _ in range(60):
+            m = re.search(r"(http://127\.0\.0\.1:53682/auth\?state=[\w-]+)", "".join(st["out"]))
+            if m:
+                class NoRedir(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self, *a, **k):
+                        return None
+                try:
+                    urllib.request.build_opener(NoRedir, urllib.request.ProxyHandler({})).open(m.group(1), timeout=10)
+                except urllib.error.HTTPError as ex:
+                    loc = ex.headers.get("Location", "")
+                break
+            if pr.poll() is not None:
+                break
+            time.sleep(0.5)
+        if not loc:
+            pr.kill()
+            return {"ok": False, "msg": "Δεν ξεκίνησε το login του rclone: " + "".join(st["out"])[-300:]}
+        return {"ok": True, "url": loc, "kind": kind,
+                "msg": "Κάνε login και πάτα «Αποδοχή». Στο τέλος ο browser πάει σε σελίδα «localhost» – αυτό είναι σωστό."}
+
+    def auth_finish(self, url, root="SiteLeader"):
+        """url = η διεύθυνση http://localhost:53682/?code=…&state=… όπου κατέληξε ο browser του κινητού."""
+        import re
+        st = getattr(self, "_auth", None)
+        if not st or st["proc"].poll() is not None and not st["out"]:
+            return {"ok": False, "msg": "Το login έληξε – πάτα ξανά «Σύνδεση»"}
+        qs = urllib.parse.urlparse(url.strip()).query or url.strip().lstrip("?")
+        if "code=" not in qs:
+            return {"ok": False, "msg": "Η διεύθυνση δεν έχει «code=» – αντέγραψε όλη τη διεύθυνση της σελίδας localhost"}
+        if st["proc"].poll() is None:
+            try:
+                urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:53682/?" + qs, timeout=60).read()
+            except Exception as ex:
+                print("☁ auth callback:", ex, flush=True)
+            try:
+                st["proc"].wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                st["proc"].kill()
+        time.sleep(0.5)
+        out = "".join(st["out"])
+        m = re.search(r"--->\s*(\{.*?\})\s*<---", out, re.S) or re.search(r"(\{\s*\"access_token\".*?\})\s*$", out, re.S | re.M)
+        if not m:
+            return {"ok": False, "msg": cloud_err_text(out[-400:]) if out else "Δεν ολοκληρώθηκε το login"}
+        token = " ".join(m.group(1).split())
+        kind, acc = st["kind"], ""
+        if kind == "onedrive":
+            try:
+                rq = urllib.request.Request("https://graph.microsoft.com/v1.0/me/drive",
+                                            headers={"Authorization": "Bearer " + json.loads(token)["access_token"]})
+                with urllib.request.urlopen(rq, timeout=30) as r_:
+                    dj = json.loads(r_.read().decode("utf-8"))
+            except Exception as ex:
+                return {"ok": False, "msg": "Το login έγινε αλλά ο λογαριασμός δεν έχει χώρο OneDrive: " + str(ex)[:120]}
+            dtype = dj.get("driveType", "personal")
+            txt = f"[sl]\ntype = onedrive\ntoken = {token}\ndrive_id = {dj['id']}\ndrive_type = {dtype}\n"
+            who = ((dj.get("owner") or {}).get("user") or {}).get("displayName", "")
+            acc = {"personal": "OneDrive προσωπικό", "business": "OneDrive εταιρικό", "documentLibrary": "SharePoint"}.get(dtype, "")
+            acc = f"{acc} · {who}" if who and acc else (who or acc)
+        else:
+            txt = f"[sl]\ntype = drive\nscope = drive\ntoken = {token}\n"
+        self._auth = None
+        return self.setup(kind, txt, root, acc)
+
     def off(self):
         self.set_cfg(on=False)
         self.st.update(state="off")
@@ -7066,6 +7232,15 @@ class SiteServer:
             self.emit("📷 Νέα φωτογραφία", f"{r_.pop('_t', '')}" + (f" – {caption}" if caption else ""))
         return r_
 
+    def manager_url(self):
+        """🗄 Διεύθυνση του NAS Manager (τη γράφει το siteleader-nas-setup.sh στο data/manager.url)."""
+        try:
+            with open(os.path.join(self.store.dir, "manager.url"), encoding="utf-8") as f:
+                u = f.read().strip()
+            return u if u.startswith(("http://", "https://")) else ""
+        except OSError:
+            return ""
+
     def loopback_only(self):
         return str(self.bind or "").startswith("127.") or self.bind == "localhost"
 
@@ -7084,6 +7259,7 @@ class SiteServer:
                 "users": bool(users_active(d)),
                 "admin": self.admin.enabled, "kind": server_kind()[0], "model": server_kind()[1],
                 "uptime": int(time.time() - self.started), "time": dt.datetime.now().isoformat(timespec="seconds"),
+                "manager": self.manager_url(),
                 "cloud": {"on": self.cloud.enabled(), "state": self.cloud.st.get("state"), "pending": self.cloud.st.get("pending", 0)}}
 
     # ── HTTP ──
@@ -7381,6 +7557,31 @@ class SiteServer:
                     inc = sorted(k for k in srv.cloud.idx if not k.startswith("_") and k.startswith("photos/"))
                     files = sorted(set(files) | set(inc))
                     return self._send(200, {"ok": True, "files": files, "cloud": srv.cloud.enabled(), "in_cloud": inc})
+                if path == "/api/manage":                 # ⚙ διαχείριση από κινητό / web (ό,τι επιτρέπει ο ρόλος)
+                    u_ = self.user or {}
+                    is_adm = u_.get("role") == "admin" or u_.get("owner") or u_.get("legacy")
+
+                    def mk_():
+                        d = srv.store.data
+                        out = {"ok": True, "me": me_info(u_), "admin": bool(is_adm),
+                               "roles": [{"key": r, "label": role_label(r)} for r in ROLE_ORDER if is_adm or r != "admin"],
+                               "modules": [{"key": k, "title": t, "desc": ds} for k, t, ds, _d in MODULES if k in MOD_READY],
+                               "secret_hint": SECRET_HINT}
+                        if user_can(u_, "users") or u_.get("legacy"):
+                            out["users"] = [user_public(x) for x in d.get("users", [])]
+                        if is_adm or user_can(u_, "plan"):
+                            out["projects"] = [{"id": p["id"], "name": p.get("name", ""), "modules": mod_map(p)}
+                                               for p in d.get("projects", [])]
+                        if user_can(u_, "server") or u_.get("legacy"):
+                            out["server"] = srv.status()
+                            out["cmds"] = [{k: c[k] for k in ("id", "group", "title", "confirm", "tip")}
+                                           for c in srv.admin.commands() if c["id"] not in ("live", "tsoff", "tson", "tsjoin")]
+                        return out
+                    return self._send(200, srv.run(mk_))
+                if path == "/api/server/job":
+                    if not (user_can(self.user, "server") or (self.user or {}).get("legacy")):
+                        return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin"})
+                    return self._send(200, srv.admin.poll(q.get("id"), int(q.get("off") or 0)))
                 if path == "/api/cloud":
                     st = srv.cloud.status()
                     if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
@@ -7452,6 +7653,67 @@ class SiteServer:
                             return self._send(403, {"ok": False, "msg": "⛔ Μόνο Admin / Site Manager"})
                         j = self._json() or {}
                         return self._send(200, srv.sec.revoke(j.get("id", ""), j.get("on", True), self.user, self._ip()))
+                    if path == "/api/me/password":           # 🔑 ο καθένας αλλάζει τον δικό του κωδικό
+                        j = self._json() or {}
+                        uid = (self.user or {}).get("id")
+                        if not uid:
+                            return self._send(200, {"ok": False, "msg": "Χωρίς χρήστη"})
+
+                        def fpw():
+                            d = srv.store.data
+                            me_ = next((x for x in d.get("users", []) if x.get("id") == uid), None)
+                            new_ = str(j.get("new") or "")
+                            if not me_ or not pin_ok(me_, j.get("old", "")):
+                                return {"ok": False, "msg": "✖ Λάθος τρέχων κωδικός"}
+                            if not secret_ok(new_):
+                                return {"ok": False, "msg": f"Ο νέος κωδικός θέλει: {SECRET_HINT}"}
+                            if any(pin_ok(x, new_) for x in d.get("users", []) if x is not me_):
+                                return {"ok": False, "msg": "Διάλεξε άλλον κωδικό"}
+                            me_["pin_h"] = pin_hash(new_)
+                            me_.pop("pin", None)
+                            srv.changed(actor=self.user, ip=self._ip(), act="password", m="🔑 άλλαξε τον κωδικό του")
+                            return {"ok": True, "msg": "✔ Ο κωδικός άλλαξε"}
+                        return self._send(200, srv.run(fpw, True))
+                    if path in ("/api/users/save", "/api/users/delete"):
+                        j = self._json() or {}
+
+                        def fus():
+                            ok_, msg_, pu_ = manage_user(srv.store.data, self.user, j, delete=path.endswith("delete"))
+                            if ok_:
+                                srv.changed(actor=self.user, ip=self._ip(), act="users", m=msg_)
+                            return {"ok": ok_, "msg": msg_, "user": pu_}
+                        return self._send(200, srv.run(fus, True))
+                    if path == "/api/project/modules":       # 🧩 modules έργου on/off (Admin / Site Manager)
+                        u_ = self.user or {}
+                        if not (u_.get("role") == "admin" or u_.get("legacy") or user_can(u_, "plan")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Δεν επιτρέπεται"})
+                        j = self._json() or {}
+
+                        def fmo():
+                            p_ = next((x for x in srv.store.data.get("projects", []) if x.get("id") == j.get("project")), None)
+                            if not p_ or j.get("key") not in MOD_READY:
+                                return {"ok": False, "msg": "Δεν βρέθηκε"}
+                            p_.setdefault("modules", {})[j["key"]] = bool(j.get("on"))
+                            srv.changed(actor=u_, ip=self._ip(), act="modules",
+                                        m=f"🧩 {j['key']} {'ON' if j.get('on') else 'OFF'} · {p_.get('name')}")
+                            return {"ok": True, "modules": mod_map(p_)}
+                        return self._send(200, srv.run(fmo, True))
+                    if path == "/api/server/run":           # 🖥 έτοιμες εντολές server (όχι ελεύθερες) – μόνο Admin
+                        if not (user_can(self.user, "server") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin"})
+                        j = self._json() or {}
+                        if not j.get("id") or j.get("id") in ("live", "tsoff", "tson", "tsjoin"):
+                            return self._send(200, {"ok": False, "msg": "Μη επιτρεπτή εντολή"})
+                        srv.sec.log(self.user, self._ip(), "server", m=f"🖥 {j['id']}")
+                        return self._send(200, srv.admin.run({"id": j["id"]}, self._who(), self._ip()))
+                    if path in ("/api/cloud/auth/start", "/api/cloud/auth/finish"):
+                        if not (user_can(self.user, "users") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin ρυθμίζει το cloud"})
+                        j = self._json() or {}
+                        if path.endswith("start"):
+                            return self._send(200, srv.cloud.auth_start(j.get("kind", "onedrive")))
+                        srv.sec.log(self.user, self._ip(), "cloud", m="☁ σύνδεση cloud από κινητό/web")
+                        return self._send(200, srv.cloud.auth_finish(j.get("url", ""), j.get("root") or "SiteLeader"))
                     if path == "/api/cloud/done":           # 📱 ποια από τα αρχεία μου έφτασαν στο cloud → σβήνονται από το κινητό
                         j = self._json() or {}
                         fs = [str(x) for x in (j.get("files") or [])][:500]
@@ -7847,8 +8109,8 @@ def cli_main(argv):
             if not u:
                 print(f"✖ Δεν βρέθηκε χρήστης «{name}». Χρήστες: " + ", ".join(x.get("name", "") for x in users))
                 return 1
-            if not (pin.isdigit() and 4 <= len(pin) <= 8):
-                print("✖ Το PIN θέλει 4 έως 8 ψηφία, π.χ.:  siteleader reset-pin \"" + u["name"] + "\" 1234")
+            if not secret_ok(pin):
+                print(f"✖ Ο κωδικός θέλει {SECRET_HINT}, π.χ.:  siteleader reset-pin \"" + u["name"] + "\" 1234")
                 return 1
             if any(pin_ok(x, pin) for x in users if x is not u):
                 print("✖ Αυτό το PIN το έχει ήδη άλλος χρήστης – διάλεξε άλλο")
@@ -20587,8 +20849,8 @@ class UsersDialog(QDialog):
                 if not has_pin(u):
                     return f"Ο/Η «{u['name']}» δεν έχει PIN: διπλό κλικ στη στήλη PIN και γράψε ένα (4–8 ψηφία)."
                 continue
-            if not (p_.isdigit() and 4 <= len(p_) <= 8):
-                return f"Το PIN του «{u['name']}» πρέπει να είναι 4 έως 8 ψηφία (μόνο αριθμοί)."
+            if not secret_ok(p_):
+                return f"Ο κωδικός του «{u['name']}» θέλει: {SECRET_HINT}."
             for o in self.users:
                 if o is u:
                     continue
@@ -26156,6 +26418,7 @@ class MainWindow(QMainWindow):
         # ── 🖥 Server & διαχείριση (ό,τι αφορά server, χρήστες, κινητά – ο καθένας βλέπει ό,τι επιτρέπει ο ρόλος του)
         ms = self.m_server = mb.addMenu("⚙ Ρυθμίσεις")
         self._act(ms, "🖥 Έλεγχος server (υγεία · εντολές · τερματικό)…", self.remote_control, cap="server")
+        self._act(ms, "🗄 NAS Manager (ενημερώσεις · κατάσταση · backup)…", self.nas_manager, cap="server")
         self._act(ms, "🌍 Tailscale (λογαριασμός · κοινή χρήση)…", lambda: TailscaleDialog(self).exec(), cap="server")
         ms.addSeparator()
         self._act(ms, "👥 Χρήστες && ρόλοι…", self.users_dialog, cap="users")
@@ -30998,6 +31261,26 @@ class MainWindow(QMainWindow):
         if not self.can("users"):
             return self.my_role()
         UsersDialog(self).exec()
+
+    def nas_manager(self):
+        """🗄 Ανοίγει το web GUI του NAS Manager (η διεύθυνση έρχεται από τον server)."""
+        import webbrowser
+        url = norm_url(getattr(self, "_active_url", None) or self.cfg.get("server_url", ""))
+
+        def work():
+            return server_info(url, 6) if url else None
+
+        def done(st, _e):
+            mu = (st or {}).get("manager", "")
+            if mu:
+                webbrowser.open(mu)
+                self.statusBar().showMessage(f"🗄 NAS Manager: {mu} – είσοδος με τον κωδικό του Admin", 12000)
+                return
+            QMessageBox.information(self, "🗄 NAS Manager",
+                                    "Ο server δεν έχει ακόμα NAS Manager.\n\nΣτο NAS (PuTTY) τρέξε μία φορά:\n\n"
+                                    "curl -fsSL https://raw.githubusercontent.com/nikkpap/SiteLeader/main/server/synology/"
+                                    "siteleader-nas-setup.sh | sudo sh")
+        self._bg_nas = run_bg(self, work, done)
 
     def remote_control(self):
         if self.cfg.get("sync_mode", "off") == "off" and not self.cfg.get("admin_urls"):
