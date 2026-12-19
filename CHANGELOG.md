@@ -1,5 +1,12 @@
 # Αλλαγές
 
+## v1.56.0 – 🌍 Αυτόματη εύρεση server μέσω Tailscale
+- PC «🔍 Εύρεση αυτόματα»: ψάχνει στο WiFi **και** σε όλες τις συσκευές του Tailscale – βρίσκει και server «μόνο μέσω Tailscale» (NAS, https://όνομα.tailXXXX.ts.net).
+- Αρκεί να γράψεις το σκέτο όνομα (π.χ. `rhea`) ή την IP 100.x – γίνεται μόνο του https://rhea.tailXXXX.ts.net.
+- Ο server μετακόμισε (π.χ. Pi → NAS, άλλο όνομα): PC και κινητά τον βρίσκουν μόνα τους αν είναι ο μόνος SiteLeader στο Tailscale.
+- Όταν ο server δέχεται μόνο μέσω Tailscale, η https διεύθυνσή του γίνεται αυτόματα η κύρια (PC & Android).
+- Android: βρίσκει το όνομα δικτύου Tailscale από το VPN και δοκιμάζει https://όνομα.tailXXXX.ts.net.
+
 ## v1.55.2 – 🔒 Server μόνο μέσω Tailscale (https) · διευθύνσεις https σε PC & κινητό
 
 - **🔒 Μόνο μέσω Tailscale**: `SITELEADER_BIND=127.0.0.1` (ή `--bind`) → ο server ακούει μόνο μέσα στο μηχάνημα και τον δίνει το `tailscale serve` με https (`https://<nas>.<tailnet>.ts.net`). Από LAN / internet: τίποτα. `SITELEADER_URL` = η διεύθυνση που δίνεται σε PC / κινητά.

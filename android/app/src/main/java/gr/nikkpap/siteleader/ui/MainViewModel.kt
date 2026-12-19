@@ -170,6 +170,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val base = activeBase ?: prefs.server
                 val alts = withContext(Dispatchers.IO) { Net.serverUrls(base) }
                 if (alts.isNotEmpty()) prefs.alts = (prefs.alts + alts).distinct().takeLast(12)
+                // 🔒 ο server δέχεται πλέον μόνο μέσω Tailscale (https) → γίνεται η κύρια διεύθυνση
+                if (alts.isNotEmpty() && alts.all { it.startsWith("https://") && Net.isTs(it) } &&
+                    Api.normUrl(prefs.server) !in alts.map { Api.normUrl(it) }) {
+                    prefs.server = alts[0]
+                    message = UiMsg("🌍 Ο server είναι πλέον μόνο μέσω Tailscale: ${alts[0]}")
+                }
                 val h = withContext(Dispatchers.IO) { Net.serverHost(base) }
                 if (h.isNotBlank() && h != prefs.serverHost) prefs.serverHost = h
                 // ήρθες πάλι στο WiFi του server → πίσω στο τοπικό δίκτυο (πιο γρήγορο, χωρίς Tailscale)

@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.55.2"
+APP_VERSION = "1.56.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -4219,7 +4219,44 @@ def ts_peers():
     return out
 
 
-def discover_servers(timeout=0.6, port=None):
+def ts_peer_urls(peer, port=None):
+    """Πού μπορεί να απαντά ο server σε μια συσκευή Tailscale: https://όνομα.ts.net (Tailscale serve – π.χ. NAS
+    «μόνο μέσω Tailscale») και http://100.x:8766 (κλασικός server)."""
+    ip, dn, _hn = peer
+    return ([f"https://{dn}"] if dn else []) + [f"http://{ip}:{port or SERVER_PORT}"]
+
+
+def discover_ts_servers(port=None, timeout=3):
+    """🌍 SiteLeader servers σε όλες τις online συσκευές του Tailscale → [(url, info)] (πρώτα τα https)."""
+    if not ts_cli() or ts_state() != "Running":
+        return []
+    from concurrent.futures import ThreadPoolExecutor
+    urls = [u for pe in ts_peers() for u in ts_peer_urls(pe, port)]
+    if not urls:
+        return []
+    with ThreadPoolExecutor(min(32, len(urls))) as ex:
+        res = list(ex.map(lambda u: (u, server_info(u, timeout)), urls))
+    out, hosts = [], set()
+    for u, i in res:                              # ίδιος server με 2 διευθύνσεις → κρατά την πρώτη (https)
+        if i and (i.get("host") or u).lower() not in hosts:
+            hosts.add((i.get("host") or u).lower())
+            out.append((u, i))
+    return out
+
+
+def ts_resolve(name, port=None):
+    """«rhea» / 100.x.y.z / rhea.tailXXXX.ts.net → διευθύνσεις του στο Tailscale (https πρώτα)."""
+    h = (urllib.parse.urlparse(name if "://" in name else "http://" + name).hostname or "").lower().rstrip(".")
+    if not h:
+        return []
+    for pe in ts_peers():
+        ip, dn, hn = pe
+        if h in (ip, dn.lower(), dn.split(".")[0].lower(), hn.lower()):
+            return ts_peer_urls(pe, port)
+    return []
+
+
+def discover_servers(timeout=0.6, port=None, with_ts=False):
     """Ψάχνει SiteLeader servers στο τοπικό δίκτυο (θύρα 8766) + siteleader.local."""
     SERVER_PORT_ = port or SERVER_PORT
     from concurrent.futures import ThreadPoolExecutor
@@ -4247,6 +4284,12 @@ def discover_servers(timeout=0.6, port=None):
         for r in ex.map(probe, hosts):
             if r and r[0] not in [x[0] for x in found]:
                 found.append(r)
+    if with_ts:                                   # 🌍 και στο Tailscale (π.χ. NAS «μόνο μέσω Tailscale»)
+        have = {(i.get("host") or "").lower() for _u, i in found}
+        try:
+            found += [(u, i) for u, i in discover_ts_servers(SERVER_PORT_) if (i.get("host") or "").lower() not in have]
+        except Exception:
+            log_quiet()
     return found
 
 
@@ -4286,6 +4329,8 @@ def find_server(cands, allow_ts=True, want_host="", log=None, lan_scan=True):
             return hit[0], False, hit[1]
     # 3) Tailscale
     tsu = [x for x in seen if is_ts_url(x)]
+    if want_host and ts_cli():                     # «rhea» → https://rhea.tailXXXX.ts.net
+        tsu += [x for x in ts_resolve(want_host, port) if x not in tsu]
     for u in tsu:                                  # ίσως είναι ήδη ανοιχτό
         info = server_info(u)
         if info:
@@ -4309,11 +4354,13 @@ def find_server(cands, allow_ts=True, want_host="", log=None, lan_scan=True):
                 log(f"🌍 Αναζήτηση σε {len(peers)} συσκευές Tailscale…")
             # πρώτα όσες έχουν το ίδιο όνομα με τον server
             peers.sort(key=lambda pe: 0 if want_host and want_host in (pe[2].lower(), pe[1].split(".")[0].lower()) else 1)
-            urls = [f"http://{ip}:{port}" for ip, _dn, _hn in peers]
+            urls = [u for pe in peers for u in ts_peer_urls(pe, port)]
             with ThreadPoolExecutor(16) as ex:
                 res = list(ex.map(lambda u: (u, server_info(u, 3)), urls))
-            hit = next(((u, i) for u, i in res if match(i)), None) or \
-                next(((u, i) for u, i in res if i and not want_host), None)
+            # ίδιο όνομα πρώτα· αλλιώς (ο server μετακόμισε, π.χ. Pi → NAS) ο μόνος SiteLeader που βρέθηκε
+            alive_ = [(u, i) for u, i in res if i]
+            hit = next(((u, i) for u, i in alive_ if match(i)), None) or \
+                (alive_[0] if alive_ and len({(i.get("host") or "").lower() for _u, i in alive_}) == 1 else None)
             if hit:
                 return hit[0], started, hit[1]
         time.sleep(1.5)
@@ -13433,7 +13480,7 @@ class SettingsDialog(QDialog):
         self.box_cli = QWidget()
         fc = QFormLayout(self.box_cli)
         self.ed_url = QLineEdit(cfg.get("server_url", ""))
-        self.ed_url.setPlaceholderText("π.χ. siteleader.local  ή  192.168.1.50  (θύρα 8766)")
+        self.ed_url.setPlaceholderText("π.χ. rhea.tailXXXX.ts.net · rhea · 192.168.1.50 – ή «🔍 Εύρεση αυτόματα»")
         bf = QPushButton("🔍 Εύρεση αυτόματα")
         bf.clicked.connect(self._find)
         bt = QPushButton("✔ Δοκιμή")
@@ -13565,11 +13612,12 @@ class SettingsDialog(QDialog):
         self.adjustSize()
 
     def _find(self):
-        self.lbl_test.setText("🔍 Ψάχνω στο δίκτυο… (έως 20 δευτερόλεπτα)")
+        self.lbl_test.setText("🔍 Ψάχνω στο WiFi και στο Tailscale… (έως 20 δευτερόλεπτα)")
 
         def done(r, e):
             if e or not r:
-                self.lbl_test.setText("✖ Δεν βρέθηκε server. Είναι η πλακέτα ανοιχτή και στο ίδιο WiFi;")
+                self.lbl_test.setText("✖ Δεν βρέθηκε server. Είναι ανοιχτός; Αν είναι «μόνο μέσω Tailscale», "
+                                      "άνοιξε το Tailscale σε αυτόν τον υπολογιστή και ξαναπάτα.")
                 return
             url, j = r[0]
             self.ed_url.setText(url)
@@ -13577,14 +13625,27 @@ class SettingsDialog(QDialog):
             self.lbl_test.setText(f"✔ Βρέθηκε: {j.get('host')} (v{j.get('version')})" +
                                   ("  ·  🔒 θέλει PIN" if j.get("pin") else "") +
                                   (f"  ·  και άλλοι {len(r) - 1}" if len(r) > 1 else ""))
-        self._bg = run_bg(self, discover_servers, done)
+        self._bg = run_bg(self, lambda: discover_servers(with_ts=True), done)
 
     def _test(self, quiet=False):
         url, pin = norm_url(self.ed_url.text()), self.ed_pin.text().strip()
+        raw = self.ed_url.text().strip()
         self.lbl_test.setText("… δοκιμή")
 
         def work():
-            st = json.loads(http_call(url + "/api/status", timeout=6).decode("utf-8"))
+            nonlocal url
+            try:
+                st = json.loads(http_call(url + "/api/status", timeout=6).decode("utf-8"))
+            except urllib.error.HTTPError:
+                raise
+            except Exception:
+                # «rhea» / 100.x → το ίδιο μηχάνημα στο Tailscale (https://rhea.tailXXXX.ts.net)
+                alt = next((u for u in ts_resolve(raw) if u != url and server_info(u, 5)), None) if ts_cli() else None
+                if not alt:
+                    raise
+                url = alt
+                self._fixed_url = alt
+                st = json.loads(http_call(url + "/api/status", timeout=6).decode("utf-8"))
             self._st = st
             if not quiet:
                 http_call(url + "/api/view", pin=pin, timeout=6)
@@ -13598,7 +13659,12 @@ class SettingsDialog(QDialog):
             elif e:
                 self.lbl_test.setText("✖ Λάθος PIN" if getattr(e, "code", 0) == 401 else f"✖ Δεν απαντά: {e}")
             else:
-                self.lbl_test.setText(f"✔ OK: {st.get('host')} · v{st.get('version')} · {st.get('projects')} έργα")
+                fx = getattr(self, "_fixed_url", None)
+                if fx:
+                    self.ed_url.setText(fx)
+                    self._fixed_url = None
+                self.lbl_test.setText(f"✔ OK: {st.get('host')} · v{st.get('version')} · {st.get('projects')} έργα"
+                                      + ("  ·  🌍 μέσω Tailscale" if is_ts_url(url) else ""))
         self._bg = run_bg(self, work, done)
 
     def _browse(self):
@@ -30579,6 +30645,7 @@ class MainWindow(QMainWindow):
             try:
                 st = json.loads(http_call(url + "/api/status", timeout=5).decode("utf-8"))
                 meta["alt"] = [x.get("url") for x in st.get("urls", []) if x.get("url")]
+                meta["ts_only"] = bool(st.get("urls")) and all(x.get("kind") == "tailscale" for x in st["urls"])
                 meta["host"] = st.get("host", "")
             except Exception:
                 log_quiet()
@@ -30655,6 +30722,11 @@ class MainWindow(QMainWindow):
         if meta.get("found") and meta.get("url") and not is_ts_url(meta["url"]) \
                 and norm_url(meta["url"]) != norm_url(self.cfg.get("server_url", "")):
             upd["server_url"] = meta["url"]
+        # 🔒 ο server δέχεται πλέον μόνο μέσω Tailscale → η https διεύθυνσή του γίνεται η κύρια
+        if meta.get("ts_only") and meta.get("alt") and norm_url(self.cfg.get("server_url", "")) not in \
+                [norm_url(x) for x in meta["alt"]]:
+            upd["server_url"] = meta["alt"][0]
+            self.statusBar().showMessage(f"🌍 Ο server είναι πλέον μόνο μέσω Tailscale – νέα διεύθυνση: {meta['alt'][0]}", 15000)
         if upd:
             self.cfg.update(upd)
             c_ = load_config(); c_.update(upd); save_config(c_)

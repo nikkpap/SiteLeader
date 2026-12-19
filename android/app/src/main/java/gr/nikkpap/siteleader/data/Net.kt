@@ -63,6 +63,51 @@ object Net {
         return false
     }
 
+    @Volatile private var tsSuffixCache = ""
+
+    /** Το όνομα του δικτύου Tailscale (π.χ. «tail1451f3.ts.net»), από τα DNS domains του VPN. */
+    fun tsSuffix(ctx: Context): String {
+        runCatching {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            for (n in cm.allNetworks) {
+                if (cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) continue
+                val d = cm.getLinkProperties(n)?.domains ?: continue
+                d.split(' ', ',').map { it.trim().trimEnd('.') }.firstOrNull { it.endsWith(".ts.net") }
+                    ?.let { tsSuffixCache = it; return it }
+            }
+        }
+        return tsSuffixCache
+    }
+
+    /** Πλήρες όνομα Tailscale μιας συσκευής από το DNS του Tailscale (100.x ή σκέτο όνομα → rhea.tailXXXX.ts.net). */
+    private fun tsFqdn(host: String): String = runCatching {
+        val ip = java.net.InetAddress.getByName(host)
+        val a = ip.hostAddress ?: ""
+        if (!a.startsWith("100.")) "" else ip.canonicalHostName.trimEnd('.').takeIf { it.endsWith(".ts.net") } ?: ""
+    }.getOrDefault("")
+
+    /**
+     * 🔒 Server «μόνο μέσω Tailscale» (π.χ. NAS με Tailscale serve): απαντά στο https://όνομα.tailXXXX.ts.net.
+     * Από «rhea», «http://rhea:8766», «http://100.x.y.z:8766» φτιάχνει και τις https διευθύνσεις (πρώτες).
+     */
+    fun tsExpand(ctx: Context, urls: List<String>): List<String> {
+        val suf = tsSuffix(ctx)
+        val extra = mutableListOf<String>()
+        for (u in urls) {
+            val h = hostOf(u).lowercase().trimEnd('.')
+            if (h.isBlank() || h == "localhost") continue
+            when {
+                h.endsWith(".ts.net") -> extra += "https://$h"
+                h.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) -> if (isTs(u)) tsFqdn(h).takeIf { it.isNotBlank() }?.let { extra += "https://$it" }
+                !h.contains('.') -> {
+                    if (suf.isNotBlank()) extra += "https://$h.$suf"
+                    else tsFqdn(h).takeIf { it.isNotBlank() }?.let { extra += "https://$it" }
+                }
+            }
+        }
+        return (extra + urls).distinct()
+    }
+
     /** Γρήγορος έλεγχος: είναι SiteLeader server; (χωρίς PIN) */
     fun alive(url: String, timeout: Int = 2500): Boolean = runCatching {
         val c = URL(Api.normUrl(url) + "/api/status").openConnection() as HttpURLConnection
@@ -124,7 +169,7 @@ object Net {
             if (!vpnActive(ctx)) { tsSend(ctx, true); started = true }
             repeat(12) {
                 delay(1500)
-                for (u in tsC) if (alive(u, 3000)) return@withContext Pick(u, started, false)
+                for (u in tsExpand(ctx, tsC)) if (alive(u, 3000)) return@withContext Pick(u, started, false)
             }
             Pick(null, started, false)
         }
@@ -162,7 +207,7 @@ object Net {
         }
         onStep("🌍 Ψάχνω τον server στο Tailscale…")
         repeat(10) {
-            for (u in urls) if (alive(u, 3000)) return@withContext TsFind(u, started, "ok")
+            for (u in tsExpand(ctx, urls)) if (alive(u, 3000)) return@withContext TsFind(u, started, "ok")
             delay(1500)
         }
         TsFind(null, started, "notfound")
