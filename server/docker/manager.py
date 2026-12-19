@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
 DATA = os.environ.get("SITELEADER_DATA", "/data")
 SERVER = os.environ.get("SERVER_CONTAINER", "siteleader")
@@ -614,7 +614,7 @@ nav a{border-left:0;border-bottom:3px solid transparent;white-space:nowrap;paddi
 <script>
 let T=localStorage.getItem('slm')||'',S=null,page='ov';const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmtB=b=>b>1e9?(b/1e9).toFixed(1)+' GB':b>1e6?(b/1e6).toFixed(1)+' MB':(b/1e3).toFixed(0)+' KB';
+const fmtB=b=>{const K=1024;return b>=K**4?(b/K**4).toFixed(2)+' TB':b>=K**3?(b/K**3).toFixed(1)+' GB':b>=K**2?(b/K**2).toFixed(1)+' MB':(b/K).toFixed(0)+' KB'};   // όπως το DSM
 const row=(a,b)=>`<div class="row"><span>${a}</span><span>${b}</span></div>`;
 function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',6000)}
 async function api(p,o={}){o.headers=Object.assign({'X-Token':T,'Content-Type':'application/json'},o.headers||{});
