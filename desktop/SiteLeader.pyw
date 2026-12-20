@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.65.0"
+APP_VERSION = "1.66.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -461,9 +461,23 @@ def wx_merge_day(a, b):
         return b
     if not b:
         return a
-    if b.get("manual") and (not a.get("manual") or b.get("mt", 0) > a.get("mt", 0)):
-        return b
-    return a
+    r = b if (b.get("manual") and (not a.get("manual") or b.get("mt", 0) > a.get("mt", 0))) else a
+    o = a if r is b else b
+    if not r.get("by") and o.get("by"):            # 🌦 «ποιος το πέρασε πρώτος» δεν χάνεται
+        r = dict(r, by=o["by"], via=o.get("via", ""), at=o.get("at"))
+    return r
+
+
+WX_VIA = {"android": "📱 κινητό", "web": "🌐 web"}
+
+
+def wx_view(w):
+    """🌦 Καιρός ημέρας για κινητό / web: τιμές + κείμενο + ποιος τον πέρασε."""
+    if not w:
+        return None
+    return {"code": w.get("code"), "tmax": w.get("tmax"), "tmin": w.get("tmin"), "precip": w.get("precip") or 0.0,
+            "text": wmo_text(w.get("code")), "manual": bool(w.get("manual")), "by": w.get("by", ""),
+            "via": w.get("via", ""), "at": w.get("at") or w.get("mt") or 0}
 
 
 def wmo_plain(code):
@@ -2558,7 +2572,8 @@ OWNER = {"name": "", "role": "admin", "owner": True}      # το PC χωρίς �
 OP_CAPS = {"log_add": "diary", "log_edit": "diary", "log_del": "diary", "start": "diary", "finish": "diary",
            "set": "diary", "reopen": "diary", "unstart": "diary", "progress": "diary", "check": "diary",
            "next": "diary", "stop_add": "diary", "stop_del": "diary", "hs_doc": "hs",
-           "lg_move": "diary", "lg_item": "diary", "lg_del": "diary", "punch_add": "diary", "punch_set": "diary"}
+           "lg_move": "diary", "lg_item": "diary", "lg_del": "diary", "punch_add": "diary", "punch_set": "diary",
+           "wx_day": "diary"}
 
 
 def shared_role(data):
@@ -2954,6 +2969,11 @@ def op_allowed(data, op, user):
     mk = OP_MODULE.get(typ)
     if mk and not user_mod_ok(user, mk):
         return False, f"⛔ Δεν έχεις πρόσβαση στο module «{next((t for k, t, *_r in MODULES if k == mk), mk)}»"
+    if typ == "wx_day" and op.get("force") and not user_can(user, "diary_all"):
+        p_ = find_project(data, op.get("project"))
+        w_ = ((p_ or {}).get("weather") or {}).get(op.get("date") or today_iso()) or {}
+        if w_.get("manual"):
+            return False, f"⛔ Ο καιρός της ημέρας γράφτηκε ήδη από {w_.get('by') or 'άλλον'} – διόρθωση μόνο από Site Manager"
     if typ in ("log_edit", "log_del") and not user_can(user, "diary_all"):
         eid = op.get("entry_id") or op.get("id")
         for p in data.get("projects", []):
@@ -3828,6 +3848,34 @@ def apply_op(data, op, who=""):
         doc.pop("na", None)
         p["_u"] = now_ms()
         return True, f"🦺 {it.get('name')}: {req}"
+    if typ == "wx_day":         # 🌦 καιρός ημέρας: ΜΙΑ φορά – όποιος προλάβει (PC, web, κινητό)
+        p = find_project(data, op.get("project"))
+        if not p:
+            return False, "Το έργο δεν βρέθηκε"
+        pw = p.setdefault("weather", {})
+        cur = pw.get(date) or {}
+        if cur.get("manual") and not op.get("force"):
+            return True, "υπάρχει ήδη"
+        try:
+            vals = {k: (None if op.get(k) in (None, "") else float(str(op[k]).replace(",", ".")))
+                    for k in ("tmax", "tmin", "precip") if k in op}
+            code = int(op["code"]) if op.get("code") not in (None, "") else cur.get("code")
+        except (TypeError, ValueError):
+            return False, "Λάθος τιμή καιρού"
+        if code is None:
+            return False, "Διάλεξε καιρό"
+        x = {k: v for k, v in cur.items() if k in ("tmax", "tmin", "precip", "code")}
+        if cur and not cur.get("manual"):
+            x["auto"] = {k: cur.get(k) for k in ("code", "tmax", "tmin", "precip")}   # για επαναφορά από το PC
+        x.update({k: v for k, v in vals.items() if v is not None})
+        x.update(code=code, manual=True, mt=now_ms(), by=cur.get("by") if (cur.get("manual") and cur.get("by")) else who,
+                 via=op.get("via") or cur.get("via") or "", at=cur.get("at") or now_ms())
+        if op.get("force") and cur.get("manual"):
+            x["fixed_by"] = who
+        x.setdefault("precip", 0.0)
+        pw[date] = x
+        p["_u"] = now_ms()
+        return True, f"🌦 Καιρός {fmt_date(date)}: {wmo_text(code)}"
     if typ == "stop_add":
         p = find_project(data, op.get("project"))
         if not p:
@@ -4128,6 +4176,37 @@ def hs_days_text(days):
 
 
 
+def photos_feed(p, c=None, limit=400):
+    """📷 Όλες οι φωτογραφίες του έργου (εργασίες, logistics, εκκρεμότητες) – νεότερες πρώτα."""
+    out = []
+    units_ = {u["id"]: u.get("name", "") for u in p.get("units", [])}
+    for t in p.get("tasks", []):
+        un = units_.get(t.get("unit"), "")
+        if c is not None:
+            try:
+                un = c.unit_of(t) or un
+            except Exception:
+                pass
+        for ph in t.get("photos", []) or []:
+            if ph.get("file"):
+                out.append({"file": ph["file"], "date": ph.get("date", ""), "caption": ph.get("caption", ""),
+                            "src": "task", "ref": t["id"], "title": t.get("name", ""), "sub": un, "by": ph.get("by", "")})
+    for m in p.get("lg_moves", []) or []:
+        for f in m.get("photos") or []:
+            out.append({"file": f, "date": m.get("date", ""), "caption": m.get("doc", "") or m.get("notes", ""),
+                        "src": "lg", "ref": m.get("id", ""), "title": f"{LG_TYPES.get(m.get('type'), '📦')} {lg_item_label(p, m)}",
+                        "sub": m.get("sub", ""), "by": m.get("by", "")})
+    for x in p.get("punch", []) or []:
+        for k_, lab in (("photos", ""), ("photos_done", "✔ ")):
+            for f in x.get(k_) or []:
+                out.append({"file": f, "date": (x.get("done_date") if k_ == "photos_done" else x.get("created")) or "",
+                            "caption": x.get("notes", ""), "src": "punch", "ref": x.get("id", ""),
+                            "title": f"{lab}📌 #{x.get('no', '')} {x.get('title', '')}", "sub": x.get("sub", ""),
+                            "by": x.get("done_by" if k_ == "photos_done" else "by", "")})
+    out.sort(key=lambda r: (str(r["date"])[:10], r["file"]), reverse=True)
+    return out[:limit]
+
+
 def build_view(data, pid=None, user=None):
     """Έτοιμη «εικόνα» για το κινητό: ό,τι χρειάζεται για να σχεδιάσει τις οθόνες, χωρίς υπολογισμούς."""
     projects = data.get("projects", [])
@@ -4204,7 +4283,7 @@ def build_view(data, pid=None, user=None):
             ppl = sum(x["n"] for x in day_crew(p, es).values()) if es else 0
         except Exception:
             ppl = sum(entry_workers(e) for e in es if not e.get("auto"))
-        days_.append({"date": d, "stop": d in stops_, "stop_reason": stops_.get(d, ""), "weather": p.get("weather", {}).get(d),
+        days_.append({"date": d, "stop": d in stops_, "stop_reason": stops_.get(d, ""), "weather": wx_view(p.get("weather", {}).get(d)),
                       "people": ppl, "entries": [_line(e) for e in es]})
     try:
         extra = _view_extra(p, recent)
@@ -4217,7 +4296,11 @@ def build_view(data, pid=None, user=None):
         "schedule": ({"planned": round(sc["planned"] or 0, 1), "actual": round(sc["actual"], 1),
                       "delay": sc["delay"], "spi": round(sc["spi"], 2) if sc["spi"] else None} if sc else None),
         "stop_today": any(s.get("date") == td for s in p.get("stop_days", [])),
-        "weather_today": p.get("weather", {}).get(td),
+        "weather_today": wx_view(p.get("weather", {}).get(td)),
+        "wx_recent": [dict(wx_view(w_), date=d_) for d_, w_ in sorted((p.get("weather") or {}).items(), reverse=True)
+                      if d_ <= td and w_][:21],
+        "lat": p.get("lat", ""), "lon": p.get("lon", ""),
+        "photos_feed": photos_feed(p, c),
         "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20], "days": days_,
     }
     out["project"].update(extra)
@@ -7393,6 +7476,69 @@ class SiteServer:
             self.emit(f"📱 {who}", "\n".join(notes_[:6]) + (f"\n… +{len(notes_) - 6}" if len(notes_) > 6 else ""))
         return out
 
+    def wx_kick(self, who, kind=""):
+        """🌦 Ο καιρός της ημέρας γράφεται ΜΙΑ φορά: από όποιον ανοίξει πρώτος την εφαρμογή (PC, web ή κινητό)."""
+        try:
+            td = today_iso()
+            if getattr(self, "_wx_done", "") == td:
+                return
+            tries = self.__dict__.setdefault("_wx_try", {})
+
+            def chk():
+                out = []
+                for p in self.store.data.get("projects", []):
+                    if p.get("_placeholder") and not p.get("tasks"):
+                        continue
+                    if not (p.get("weather") or {}).get(td) and (p.get("lat") and p.get("lon") or p.get("location")):
+                        out.append((p["id"], p.get("lat"), p.get("lon"), p.get("location", "")))
+                return out
+            todo = self.run(chk)
+            if not todo:
+                self._wx_done = td
+                return
+            todo = [x for x in todo if time.time() - tries.get((x[0], td), 0) > 1800]   # χωρίς internet: ξανά σε 30′
+            for x in todo:
+                tries[(x[0], td)] = time.time()
+            if todo:
+                threading.Thread(target=self._wx_fetch, args=(todo, who, kind), daemon=True).start()
+        except Exception:
+            log_quiet("wx_kick")
+
+    def _wx_fetch(self, todo, who, kind):
+        via = WX_VIA.get(kind, "🖥 PC")
+        td = dt.date.today()
+        for pid, lat, lon, loc in todo:
+            try:
+                if not (lat and lon):
+                    r = geocode(loc)
+                    if not r:
+                        continue
+                    lat, lon = f"{r[0]:.4f}", f"{r[1]:.4f}"
+                w = fetch_weather(float(lat), float(lon), td, td).get(td.isoformat())
+            except Exception:
+                log_quiet("wx_fetch")
+                continue
+            if not w:
+                continue
+
+            def fn(pid=pid, w=w, lat=lat, lon=lon):
+                p = find_project(self.store.data, pid)
+                if not p:
+                    return False
+                if not p.get("lat"):
+                    p["lat"], p["lon"] = lat, lon
+                pw = p.setdefault("weather", {})
+                if pw.get(td.isoformat()):              # 👆 κάποιος πρόλαβε
+                    return False
+                pw[td.isoformat()] = dict(w, by=who, via=via, at=now_ms())
+                self.changed()
+                return True
+            try:
+                if self.run(fn, True):
+                    self.emit("🌦 Καιρός ημέρας", f"{wmo_text(w.get('code'))} {w.get('tmin', 0):.0f}/{w.get('tmax', 0):.0f}°C · {who}")
+            except Exception:
+                log_quiet("wx_save")
+
     DIARY_LEASE = 180               # δευτερόλεπτα: αν κλείσει το κινητό, ξεκλειδώνει μόνο του
 
     def lock_info(self, pid, who=""):
@@ -7766,6 +7912,7 @@ class SiteServer:
                                                                                    q.get("project", ""), q.get("q", ""),
                                                                                    min(5000, int(q.get("limit") or 500)))})
                 if path == "/api/data":
+                    srv.wx_kick(self._who(), self.headers.get("X-Device-Kind") or "")
                     if q.get("since") and q.get("since") == str(srv.rev):      # ⚡ τίποτα νέο → μικρή απάντηση
                         return self._send(200, {"ok": True, "same": True, "rev": srv.rev, "me": me_info(self.user),
                                                 "now": int(time.time() * 1000)})
@@ -7784,6 +7931,7 @@ class SiteServer:
                     return self._send(200, {"ok": True, "me": me_info(self.user)})
                 if path == "/api/view":
                     who = self._who()
+                    srv.wx_kick(who, self.headers.get("X-Device-Kind") or "")
 
                     def mk():
                         v = dict(build_view(srv.store.data, q.get("project"), self.user), rev=srv.rev, me=me_info(self.user))
@@ -7879,6 +8027,7 @@ class SiteServer:
                 who = self._who()
                 try:
                     if path == "/api/sync":
+                        srv.wx_kick(who, self.headers.get("X-Device-Kind") or "pc")
                         j = self._json()
                         if not j or "data" not in j:
                             return self._send(400, {"ok": False, "msg": "χωρίς δεδομένα"})
@@ -29663,7 +29812,8 @@ class MainWindow(QMainWindow):
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if col == 2:
                     it.setToolTip("Κλικ → αλλαγή καιρού με το χέρι (π.χ. Μπόρες → Χιόνι)" +
-                                  ("\n✍ = αλλάχτηκε με το χέρι" if x.get("manual") else ""))
+                                  ("\n✍ = αλλάχτηκε με το χέρι" if x.get("manual") else "") +
+                                  (f"\n👤 Τον πέρασε: {x['by']}" + (f" ({x['via']})" if x.get("via") else "") if x.get("by") else ""))
                 elif col in (3, 4, 5) and ed_ok:
                     it.setToolTip("Διπλό κλικ → γράψε την τιμή με το χέρι")
                 if col in (3, 4, 5):
@@ -29844,8 +29994,9 @@ class MainWindow(QMainWindow):
             before = len(pp.get("weather", {}))
             pw = pp.setdefault("weather", {})
             for d_, v_ in w.items():                 # ✍ οι χειροκίνητες αλλαγές δεν σβήνουν
-                if not (pw.get(d_) or {}).get("manual"):
-                    pw[d_] = v_
+                o_ = pw.get(d_) or {}
+                if not o_.get("manual"):
+                    pw[d_] = dict(v_, **{k: o_[k] for k in ("by", "via", "at") if o_.get(k)})   # 🌦 ποιος τον πέρασε
             self._save()
             self.refresh()
             added = len(pp["weather"]) - before

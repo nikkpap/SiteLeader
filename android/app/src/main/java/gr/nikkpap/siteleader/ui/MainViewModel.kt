@@ -27,6 +27,8 @@ import gr.nikkpap.siteleader.data.TaskV
 import gr.nikkpap.siteleader.data.Updater
 import gr.nikkpap.siteleader.data.ViewV
 import gr.nikkpap.siteleader.data.parseView
+import gr.nikkpap.siteleader.data.WxV
+import gr.nikkpap.siteleader.data.wmoText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -402,6 +404,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .put("crew_lines", crewJson(lines)).put("machines", machines).put("notes", notes))
         if (done && task.status != "done") ops.add(op("finish").put("task", task.id))
         send(ops, "📓 Η εγγραφή συμπληρώθηκε", if (done) listOf(setOp(task)) else null)
+    }
+
+    /** 📓 Άνοιγμα ημερολογίου σε συγκεκριμένη ημέρα (από την αναζήτηση) */
+    var diaryJump by mutableStateOf<String?>(null)
+    /** 🔍 τελευταία αναζήτηση (μένει όταν γυρνάς πίσω) */
+    var lastSearch by mutableStateOf("")
+
+    /** 🌦 Καιρός ημέρας με το χέρι – μία φορά την ημέρα, όποιος προλάβει (PC, web ή κινητό). force = διόρθωση (Site Manager) */
+    fun wxSet(code: Int, tmin: String, tmax: String, precip: String, date: String = today(), force: Boolean = false) {
+        val p = project ?: return
+        val o = op("wx_day").put("project", p.id).put("date", date).put("code", code).put("via", "📱 κινητό")
+        tmin.replace(',', '.').trim().toDoubleOrNull()?.let { o.put("tmin", it) }
+        tmax.replace(',', '.').trim().toDoubleOrNull()?.let { o.put("tmax", it) }
+        precip.replace(',', '.').trim().toDoubleOrNull()?.let { o.put("precip", it) }
+        if (force) o.put("force", true)
+        send(listOf(o), "🌦 Καιρός: ${wmoText(code)}")
     }
 
     fun stop(reason: String) {
@@ -817,6 +835,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 "stop_add" -> p = p.copy(stopToday = true)
+                "wx_day" -> if (o.optString("date") == td && (p.wxToday?.manual != true || o.optBoolean("force"))) {
+                    val old = p.wxToday
+                    val w = WxV(td, o.optInt("code"), o.optDouble("tmax").takeIf { !it.isNaN() } ?: old?.tmax,
+                        o.optDouble("tmin").takeIf { !it.isNaN() } ?: old?.tmin, o.optDouble("precip").takeIf { !it.isNaN() } ?: (old?.precip ?: 0.0),
+                        wmoText(o.optInt("code")), true, (if (old?.manual == true && old.by.isNotBlank()) old.by else me.display.ifBlank { deviceName() }), "📱 κινητό")
+                    p = p.copy(wxToday = w, weatherToday = w.short, wxRecent = listOf(w) + p.wxRecent.filter { it.date != td })
+                }
             }
         }
         return v.copy(project = p)

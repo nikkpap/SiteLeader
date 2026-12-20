@@ -76,6 +76,42 @@ data class LgV(val items: List<LgItemV> = emptyList(), val recent: List<LgMoveV>
     }
 }
 
+/** 🌦 Καιρός ημέρας (μία καταχώριση την ημέρα – όποιος πρόλαβε: PC, web ή κινητό). */
+data class WxV(val date: String, val code: Int?, val tmax: Double?, val tmin: Double?, val precip: Double, val text: String,
+               val manual: Boolean, val by: String, val via: String) {
+    val icon: String get() = text.substringBefore(' ').ifBlank { "🌦" }
+    val label: String get() = text.substringAfter(' ', text)
+    val temps: String get() = if (tmin != null && tmax != null) "${"%.0f".format(tmin)}/${"%.0f".format(tmax)}°C" else ""
+    /** «🌧 Βροχή · 4/11°C · 3.2mm» */
+    val short: String get() = listOf(text, temps, if (precip > 0) "${"%.1f".format(precip)}mm" else "").filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/** Κωδικός WMO → κείμενο (ίδιο με το PC). */
+fun wmoText(code: Int?): String {
+    val c = code ?: return ""
+    return when {
+    c == 0 -> "☀ Αίθριος"; c in 1..2 -> "🌤 Λίγα σύννεφα"; c == 3 -> "☁ Συννεφιά"; c in setOf(45, 48) -> "🌫 Ομίχλη"
+    c in 51..57 -> "🌦 Ψιχάλα"; c in 61..67 -> "🌧 Βροχή"; c in 71..77 -> "❄ Χιόνι"; c in 80..82 -> "🌧 Μπόρες"
+    c in setOf(85, 86) -> "❄ Χιονόπτωση"; c >= 95 -> "⛈ Καταιγίδα"; else -> "κωδ. $c"
+    }
+}
+
+/** Επιλογές για καταχώριση με το χέρι (ίδιες με το PC). */
+val WX_PICK = listOf(0 to "☀ Αίθριος", 2 to "🌤 Λίγα σύννεφα", 3 to "☁ Συννεφιά", 45 to "🌫 Ομίχλη", 51 to "🌦 Ψιχάλα",
+    63 to "🌧 Βροχή", 80 to "🌧 Μπόρες", 95 to "⛈ Καταιγίδα", 73 to "❄ Χιόνι", 85 to "❄ Χιονόπτωση")
+
+fun parseWx(o: JSONObject?, date: String = ""): WxV? {
+    if (o == null) return null
+    val code = if (o.isNull("code") || !o.has("code")) null else o.optInt("code")
+    fun d(k: String): Double? = if (o.isNull(k) || !o.has(k)) null else o.optDouble(k).takeIf { !it.isNaN() }
+    return WxV(o.optString("date", date), code, d("tmax"), d("tmin"), d("precip") ?: 0.0,
+        o.optString("text").ifBlank { wmoText(code) }, o.optBoolean("manual"), o.optString("by"), o.optString("via"))
+}
+
+/** 📷 Φωτογραφία του έργου (από εργασία, logistics ή εκκρεμότητα). */
+data class PhotoV(val file: String, val date: String, val caption: String, val src: String, val ref: String,
+                  val title: String, val sub: String, val by: String)
+
 /** Ποιος γράφει τώρα στο ημερολόγιο (ένας-ένας). */
 data class LockV(val by: String, val name: String, val since: Int, val mine: Boolean)
 
@@ -91,6 +127,8 @@ data class ProjectV(
     val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null, val lg: LgV = LgV(),
     val modules: Map<String, Boolean> = emptyMap(), val punch: List<PunchV> = emptyList(),
     val drawings: List<DrawingV> = emptyList(),
+    val wxToday: WxV? = null, val wxRecent: List<WxV> = emptyList(), val photos: List<PhotoV> = emptyList(),
+    val lat: String = "", val lon: String = "",
 ) {
     /** 🧩 Module ενεργό στο έργο; (παλιός server χωρίς modules: ό,τι υπήρχε ήδη μένει ανοιχτό) */
     fun mod(k: String): Boolean = modules[k] ?: (k in setOf("plan", "hs", "logistics"))
@@ -137,10 +175,8 @@ fun parseProject(p: JSONObject): ProjectV {
     val c = p.optJSONObject("counts") ?: JSONObject()
     val s = p.optJSONObject("schedule")
     val units = p.optJSONArray("units") ?: JSONArray()
-    val wx = p.optJSONObject("weather_today")
-    val wxs = wx?.let {
-        "${"%.0f".format(it.optDouble("tmin"))}/${"%.0f".format(it.optDouble("tmax"))}°C · ${"%.1f".format(it.optDouble("precip"))}mm"
-    }
+    val wxT = parseWx(p.optJSONObject("weather_today"))
+    val wxs = wxT?.short
     val tl = p.optJSONArray("today_log") ?: JSONArray()
     return ProjectV(
         id = p.optString("id"), name = p.optString("name"), location = p.optString("location"),
@@ -162,7 +198,8 @@ fun parseProject(p: JSONObject): ProjectV {
         lastCrew = p.optJSONArray("last_crew").objs().map { CrewLine(it.optString("sub"), it.optString("trade"), it.optInt("n")) },
         days = p.optJSONArray("days").objs().map { d ->
             DayLogV(d.optString("date"), d.optBoolean("stop"), d.optString("stop_reason"),
-                if (d.isNull("weather")) null else d.optString("weather").takeIf { it.isNotBlank() }, d.optInt("people"),
+                d.optJSONObject("weather")?.let { parseWx(it)?.short } ?: (if (d.isNull("weather")) null
+                    else d.optString("weather").takeIf { it.isNotBlank() && !it.startsWith("{") }), d.optInt("people"),
                 d.optJSONArray("entries").objs().map { o ->
                     LogLine(o.optString("id"), o.optString("task"), o.optString("unit"), o.optString("notes"),
                         o.optDouble("qty", 0.0), o.optBoolean("auto"), o.optString("task_id"), o.optString("part"),
@@ -217,6 +254,13 @@ fun parseProject(p: JSONObject): ProjectV {
                 subs = o.optJSONArray("subs").strings(),
             )
         } ?: LgV(),
+        wxToday = wxT,
+        wxRecent = p.optJSONArray("wx_recent").objs().mapNotNull { parseWx(it) },
+        photos = p.optJSONArray("photos_feed").objs().map { x ->
+            PhotoV(x.optString("file"), x.optString("date"), x.optString("caption"), x.optString("src"), x.optString("ref"),
+                x.optString("title"), x.optString("sub"), x.optString("by"))
+        },
+        lat = p.optString("lat"), lon = p.optString("lon"),
         lock = p.optJSONObject("lock")?.let { LockV(it.optString("by"), it.optString("name"), it.optInt("since"), it.optBoolean("mine")) },
     )
 }

@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.65.0";
+const APP_VER = "1.66.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -340,17 +340,20 @@ async function fetchWeather(p, quiet) {
     const j = await (await fetch(u)).json(); const dd = j.daily || {}; p.weather = p.weather || {}; let n = 0;
     (dd.time || []).forEach((day, i) => {
       const cur = p.weather[day]; if (cur && cur.manual) return;
-      const v = { tmax: dd.temperature_2m_max[i], tmin: dd.temperature_2m_min[i], precip: dd.precipitation_sum[i] || 0, code: dd.weather_code[i] };
+      // 🌦 «ποιος τον πέρασε πρώτος» μένει· τη σημερινή ημέρα την «παίρνει» όποιος προλάβει (PC, web, κινητό)
+      const keep = cur && cur.by ? { by: cur.by, via: cur.via || "", at: cur.at || 0 } : (day === today() ? { by: wxMe(), via: "🌐 web", at: Date.now() } : {});
+      const v = Object.assign({ tmax: dd.temperature_2m_max[i], tmin: dd.temperature_2m_min[i], precip: dd.precipitation_sum[i] || 0, code: dd.weather_code[i] }, keep);
       if (!cur || canon(cur) !== canon(v)) { p.weather[day] = v; n++; }
     });
     S.wxDone = S.wxDone || {}; S.wxDone[p.id] = Date.now();
     if (n) commit(quiet ? "" : "🌤 Ο καιρός ενημερώθηκε"); else if (!quiet) toast("🌤 Ο καιρός είναι ήδη ενημερωμένος");
   } catch (e) { if (!quiet) toast("⚠ Δεν ήρθε ο καιρός (χωρίς internet;)"); }
 }
+function wxMe() { return (S.me && (S.me.full_name || S.me.name)) || S.cfg.device || "web"; }
 function wxLine(p, ds) {
   const w = (p.weather || {})[ds]; if (!w) return "";
   const [ic, tx] = wmo(w.code);
-  return `${ic} ${tx}${w.tmax != null ? ` · ${Math.round(w.tmin)}…${Math.round(w.tmax)}°C` : ""}${num(w.precip) ? ` · ${fmtN(num(w.precip))} mm` : ""}`;
+  return `${ic} ${tx}${w.tmax != null ? ` · ${Math.round(w.tmin)}…${Math.round(w.tmax)}°C` : ""}${num(w.precip) ? ` · ${fmtN(num(w.precip))} mm` : ""}${w.by ? ` · ✍ ${w.by}` : ""}`;
 }
 
 /* ───────────────────────── server */
@@ -931,11 +934,13 @@ async function toggleStop(p, d) {
 }
 function editWeather(p, d) {
   const w = (p.weather || {})[d] || {};
+  // 🌦 μία καταχώριση την ημέρα – όποιος προλάβει· μετά διορθώνει μόνο ο Site Manager
+  if (w.manual && w.by && !can("diary_all")) return toast(`🌦 Ο καιρός της ${fmtD(d)} γράφτηκε ήδη από ${w.by}${w.via ? " (" + w.via + ")" : ""} – διόρθωση μόνο από Site Manager`);
   const codes = [[0, "☀️ Αίθριος"], [2, "🌤 Λίγα σύννεφα"], [3, "☁️ Συννεφιά"], [45, "🌫 Ομίχλη"], [61, "🌧 Βροχή"], [71, "❄️ Χιόνι"], [95, "⛈ Καταιγίδα"]];
-  modal(`<h2>✍ Καιρός ${fmtD(d)}</h2><div class="form">${fld("Καιρός", `<select name="code">${codes.map(([c, l]) => opt(c, l, wmo(w.code)[0] === wmo(c)[0])).join("")}</select>`)}
+  modal(`<h2>✍ Καιρός ${fmtD(d)}</h2>${w.by ? `<p class="muted">✍ Τον πέρασε: ${esc(w.by)}${w.via ? " · " + esc(w.via) : ""}</p>` : ""}<div class="form">${fld("Καιρός", `<select name="code">${codes.map(([c, l]) => opt(c, l, wmo(w.code)[0] === wmo(c)[0])).join("")}</select>`)}
     ${fld("Ελάχ. °C", inp("tmin", w.tmin ?? "", "number", 'step="any"'))}${fld("Μέγ. °C", inp("tmax", w.tmax ?? "", "number", 'step="any"'))}${fld("Βροχή mm", inp("precip", w.precip ?? "", "number", 'step="any"'))}</div>
    <div class="acts"><button class="btn" id="auto">🌐 Αυτόματα (internet)</button><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">💾 Αποθήκευση</button></div>`, b => {
-    $("#ok", b).onclick = () => { p.weather = p.weather || {}; p.weather[d] = { code: +fv(b, "code"), tmin: fv(b, "tmin") === "" ? null : num(fv(b, "tmin")), tmax: fv(b, "tmax") === "" ? null : num(fv(b, "tmax")), precip: num(fv(b, "precip")), manual: true, mt: Date.now() }; closeModal(); commit("🌤 Ο καιρός αποθηκεύτηκε"); };
+    $("#ok", b).onclick = () => { p.weather = p.weather || {}; p.weather[d] = { code: +fv(b, "code"), tmin: fv(b, "tmin") === "" ? null : num(fv(b, "tmin")), tmax: fv(b, "tmax") === "" ? null : num(fv(b, "tmax")), precip: num(fv(b, "precip")), manual: true, mt: Date.now(), by: (w.manual && w.by) || wxMe(), via: (w.manual && w.via) || "🌐 web", at: w.at || Date.now() }; closeModal(); commit("🌤 Ο καιρός αποθηκεύτηκε"); };
     $("#auto", b).onclick = () => { if (p.weather && p.weather[d]) delete p.weather[d].manual; closeModal(); fetchWeather(p); };
   });
 }
