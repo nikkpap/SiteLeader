@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.63.0"
+APP_VERSION = "1.64.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2721,6 +2721,100 @@ def make_report(store, p, kind, j):
     mime = {"pdf": "application/pdf", "json": "application/json",
             "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "sqlite": "application/vnd.sqlite3"}[ext]
     return data, name, mime
+
+
+_I18N_WEB = {}
+
+
+def i18n_map(lang):
+    """🌍 Λεξικό του PC (7 γλώσσες) για το web: {ελληνικό: μετάφραση}. Διαβάζεται από τον ίδιο τον κώδικα (μία φορά)."""
+    import ast
+    langs = ["el", "en", "ro", "de", "fr", "es", "it"]
+    if lang not in langs or lang == "el":
+        return {}
+    if lang in _I18N_WEB:
+        return _I18N_WEB[lang]
+    rows = globals().get("_I18N_ROWS")
+    if rows is None:
+        try:
+            src = open(os.path.abspath(sys.argv[0] if sys.argv and sys.argv[0].endswith((".py", ".pyw")) else __file__),
+                       encoding="utf-8").read()
+            a = src.index("\n_I18N_ROWS = [") + len("\n_I18N_ROWS = ")
+            b = src.index("\n]\n", a) + 2
+            rows = ast.literal_eval(src[a:b])
+        except Exception:
+            log_quiet()
+            rows = []
+    col = langs.index(lang)
+    out = {}
+    for r in rows:
+        if len(r) < 3 or "{" in r[0] or "%s" in r[0]:
+            continue
+        t = r[1 + col] if len(r) > 1 + col and r[1 + col] else r[2]
+        if t and t != r[0]:
+            out[r[0].strip()] = t.strip()
+    _I18N_WEB[lang] = out
+    return out
+
+
+_I18N_LOCK = threading.Lock()
+
+
+def i18n_auto(data_dir, lang, strings):
+    """🌍 Κείμενα του web που λείπουν από το λεξικό → μετάφραση online (ίδια με το PC: Google, εναλλακτικά MyMemory)
+    μία φορά, και φυλάγονται στο <δεδομένα>/i18n_web_<γλώσσα>.json. → {ελληνικό: μετάφραση}"""
+    import re as _r
+    if lang not in ("en", "ro", "de", "fr", "es", "it"):
+        return {}
+    fn = os.path.join(data_dir, f"i18n_web_{lang}.json")
+    with _I18N_LOCK:
+        try:
+            with open(fn, encoding="utf-8") as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+    want = [x.strip() for x in strings if isinstance(x, str) and 0 < len(x.strip()) <= 300 and _r.search("[\u0370-\u03ff]", x)]
+    want = list(dict.fromkeys(want))[:300]
+    need = [x for x in want if x not in cache]
+
+    def google(text):
+        url = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&" + urllib.parse.urlencode({"sl": "el", "tl": lang})
+        rq = urllib.request.Request(url, data=urllib.parse.urlencode({"q": text}).encode(), headers={"User-Agent": "Mozilla/5.0 SiteLeader"})
+        with urllib.request.urlopen(rq, timeout=25) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return "".join(seg[0] for seg in (d[0] or []) if seg and seg[0])
+
+    def mymemory(text):
+        q = urllib.parse.urlencode({"q": text[:480], "langpair": f"el|{lang}"})
+        with urllib.request.urlopen("https://api.mymemory.translated.net/get?" + q, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return (d.get("responseData") or {}).get("translatedText") or ""
+    i = 0
+    while i < len(need):
+        b = need[i:i + 40]
+        i += 40
+        try:
+            out = google("\n".join(b)).split("\n")
+            if len(out) != len(b):
+                out = [google(x) for x in b]
+        except Exception:
+            try:
+                out = [mymemory(x) for x in b]
+            except Exception:
+                break
+        for s_, t_ in zip(b, out):
+            t_ = (t_ or "").strip()
+            if t_:
+                cache[s_] = t_
+    if need:
+        with _I18N_LOCK:
+            try:
+                with open(fn + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(cache, f, ensure_ascii=False)
+                os.replace(fn + ".tmp", fn)
+            except OSError:
+                log_quiet()
+    return {x: cache[x] for x in want if x in cache}
 
 
 def secret_ok(p):
@@ -7597,6 +7691,14 @@ class SiteServer:
                                       "text/html; charset=utf-8")
                 if path == "/api/status":
                     return self._send(200, srv.status())
+                if path == "/api/i18n":                   # 🌍 λεξικό για το web (δημόσιο, χωρίς δεδομένα)
+                    m_ = dict(i18n_map(q.get("lang", "")))
+                    try:
+                        with open(os.path.join(srv.store.dir, f"i18n_web_{os.path.basename(q.get('lang', ''))}.json"), encoding="utf-8") as f_:
+                            m_.update(json.load(f_))
+                    except Exception:
+                        pass
+                    return self._send(200, {"ok": True, "lang": q.get("lang", ""), "map": m_})
                 if path == "/api/users/list":            # 🔑 ονόματα για την οθόνη εισόδου (χωρίς PIN/ρόλους)
                     us = srv.run(lambda: [{"id": u.get("id", ""), "name": u.get("name", "")}
                                           for u in users_active(srv.store.data)])
@@ -7914,6 +8016,9 @@ class SiteServer:
                                                   else bool(v_) if isinstance(MAIL_DEFAULT[k_], bool) else str(v_ or "").strip())
                                 if j.get("password"):
                                     m_["password"] = str(j["password"])
+                                if "activity_on" in j:            # 📧 ημερήσια σύνοψη «ποιος έκανε τι σήμερα»
+                                    m_.update(activity_on=bool(j["activity_on"]), activity_to=str(j.get("activity_to") or "").strip(),
+                                              activity_hour=max(6, min(23, int(j.get("activity_hour") or 20))))
                                 srv.store.data["mail"] = m_
                                 srv.changed(actor=self.user, ip=self._ip(), act="mail", m="📧 ρυθμίσεις email")
                                 return {"ok": True, "msg": "✔ Αποθηκεύτηκε"}
@@ -7929,6 +8034,12 @@ class SiteServer:
                             return self._send(200, {"ok": True, "msg": f"✅ Στάλθηκε ({n_})"})
                         except Exception as ex:
                             return self._send(200, {"ok": False, "msg": f"✖ {ex}"})
+                    if path == "/api/i18n/auto":             # 🌍 μετάφραση κειμένων του web που λείπουν από το λεξικό
+                        j = self._json() or {}
+                        try:
+                            return self._send(200, {"ok": True, "map": i18n_auto(srv.store.dir, j.get("lang", ""), j.get("strings") or [])})
+                        except Exception as ex:
+                            return self._send(200, {"ok": False, "msg": str(ex), "map": {}})
                     if path == "/api/me/password":           # 🔑 ο καθένας αλλάζει τον δικό του κωδικό
                         j = self._json() or {}
                         uid = (self.user or {}).get("id")

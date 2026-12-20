@@ -241,11 +241,13 @@ async function mailBox(box) {
     <div class="form">${fld("Προς (κόμμα)", inp("weekly_to", m.weekly_to), true)}${fld("Ημέρα", sel("weekly_day", j.days.map((d, i) => [i, d]), m.weekly_day))}${fld("Ώρα", sel("weekly_hour", hours.map(h => [h, pad(h) + ":00"]), m.weekly_hour))}</div>
     <h3>🦺 H&S εκκρεμότητες</h3><label class="row small"><input type="checkbox" name="hs_on"${m.hs_on ? " checked" : ""} style="width:auto"> Ενεργό</label>
     <div class="form">${fld("Προς (κόμμα)", inp("hs_to", m.hs_to), true)}${fld("Ημέρα", sel("hs_day", j.days.map((d, i) => [i, d]), m.hs_day))}${fld("Ώρα", sel("hs_hour", hours.map(h => [h, pad(h) + ":00"]), m.hs_hour))}</div>
+    <h3>📧 Ημερήσια σύνοψη «ποιος έκανε τι σήμερα»</h3><label class="row small"><input type="checkbox" name="activity_on"${m.activity_on ? " checked" : ""} style="width:auto"> Κάθε μέρα</label>
+    <div class="form">${fld("Προς (κενό = όπως η εβδομαδιαία)", inp("activity_to", m.activity_to || ""), true)}${fld("Ώρα", sel("activity_hour", hours.filter(h => h >= 6).map(h => [h, pad(h) + ":00"]), m.activity_hour || 20))}</div>
     <div class="row" style="margin-top:8px"><button class="btn primary" id="mlSave">✔ Αποθήκευση</button><button class="btn" id="mlTest">✉ Δοκιμή</button>
     <button class="btn" id="mlW">📊 Στείλε εβδομαδιαία τώρα</button><button class="btn" id="mlH">🦺 Στείλε H&S τώρα</button></div>`;
   const val = n => { const e = $(`[name="${n}"]`, box); return e.type === "checkbox" ? e.checked : e.value; };
   $('[name="preset"]', box).onchange = e => { const pr = j.presets[e.target.value]; if (!pr) return; $('[name="host"]', box).value = pr[0]; $('[name="port"]', box).value = pr[1]; $('[name="security"]', box).value = pr[2]; };
-  const body = () => Object.fromEntries(["host", "port", "security", "user", "password", "sender", "weekly_on", "weekly_to", "weekly_day", "weekly_hour", "hs_on", "hs_to", "hs_day", "hs_hour"].map(k => [k, val(k)]));
+  const body = () => Object.fromEntries(["host", "port", "security", "user", "password", "sender", "weekly_on", "weekly_to", "weekly_day", "weekly_hour", "hs_on", "hs_to", "hs_day", "hs_hour", "activity_on", "activity_to", "activity_hour"].map(k => [k, val(k)]));
   const run = async (path, b, btn) => { const o = btn.textContent; btn.disabled = true; btn.textContent = "⏳ …";
     try { toast((await api(path, b, 90000)).msg); } catch (e) { toast(e.message); } btn.disabled = false; btn.textContent = o; };
   $("#mlSave", box).onclick = e => run("/api/mail/save", body(), e.target);

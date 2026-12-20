@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.63.0";
+const APP_VER = "1.64.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -724,7 +724,7 @@ VIEWS.today = {
     const stop = (p.stop_days || []).find(s => s.date === t0);
     const hs = hsRoot(p); const hsBad = hs.items.filter(it => !it.inactive && ["miss", "exp", "warn"].includes(hsItemStatus(hs, it)[0])).length;
     const next = todo.filter(t => t.plan_start && t.plan_start <= iso(addDays(new Date(), 7))).slice(0, 6);
-    return `<div class="row between"><div><h1>${esc(p.name)}</h1><div class="muted">${WD[new Date().getDay()]} ${fmtD(t0)} · ${wxLine(p, t0) || "🌤 —"}</div></div>
+    return `<div class="row between"><div><h1 data-notr>${esc(p.name)}</h1><div class="muted">${WD[new Date().getDay()]} ${fmtD(t0)} · ${wxLine(p, t0) || "🌤 —"}</div></div>
       ${can("diary") ? `<div class="row"><button class="btn primary big" id="qLog">📓 Καταγραφή ημέρας</button></div>` : ""}</div>
     ${stop ? `<div class="hint" style="margin-top:12px">⛔ Σήμερα είναι ημέρα διακοπής: ${esc(stop.reason || "")}</div>` : ""}
     <div class="grid cols-4" style="margin-top:14px">
