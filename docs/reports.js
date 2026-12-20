@@ -54,11 +54,20 @@ VIEWS.reports = {
        <button class="btn" data-x="excel">📗 Έργο σε Excel</button>
        ${modOn("logistics", p) ? `<button class="btn" data-x="lg_xlsx">📦 Logistics σε Excel</button>` : ""}
        ${modOn("punch", p) ? `<button class="btn" data-x="punch">📌 Εκκρεμότητες PDF</button>` : ""}
-       <button class="btn" data-x="json">🧾 Έργο σε JSON</button><button class="btn" id="rCsv">📄 CSV ημερολογίου</button></div></div>
+       <button class="btn" data-x="json">🧾 Έργο σε JSON</button><button class="btn" data-x="sqlite">🗄 Βάση έργου (SQLite)</button><button class="btn" id="rCsv">📄 CSV ημερολογίου</button></div></div>
      ${can("plan") ? `<div class="card"><h2>📥 Εισαγωγή εργασιών από Excel</h2>
        <p class="muted small">Θέσεις, εργασίες, ποσότητες, ημερομηνίες προγράμματος – με το ίδιο πρότυπο του PC.</p>
        <label class="row small"><input type="checkbox" id="rChain" checked style="width:auto"> Αλυσίδα εξαρτήσεων (κάθε εργασία μετά την προηγούμενη της θέσης)</label>
-       <div class="row"><button class="btn" data-x="template">📋 Κατέβασε το πρότυπο</button><button class="btn primary" id="rImp">📥 Εισαγωγή αρχείου .xlsx</button></div></div>` : ""}
+       <div class="row"><button class="btn" data-x="template">📋 Κατέβασε το πρότυπο</button><button class="btn primary" id="rImp">📥 Εισαγωγή αρχείου .xlsx</button></div></div>
+     <div class="card"><h2>📅 Χρονοδιάγραμμα MS Project / Primavera</h2>
+       <p class="muted small">.mpp · .xml · .mpx · .xer – θέσεις, εργασίες, ημερομηνίες, βάρη από διάρκεια (ίδιο με το PC).
+       ${p.schedule ? `Τελευταίο: <b>${esc(p.schedule.file || p.schedule.title || "")}</b>.` : ""} Το .mpp την 1η φορά θέλει 1–3΄ (ο server κατεβάζει Java).</p>
+       <label class="row small"><input type="checkbox" id="rUpd"${p.schedule ? " checked" : ""} style="width:auto"> Ενημέρωση υπάρχοντος (κρατά πρόοδο & ημερολόγιο)</label>
+       <label class="row small"><input type="checkbox" id="rEq" style="width:auto"> Ίσα βάρη (αντί για βάρη από τη διάρκεια)</label>
+       <button class="btn primary" id="rSch">📅 Εισαγωγή χρονοδιαγράμματος</button></div>` : ""}
+     ${can("diary_all") || can("plan") ? `<div class="card"><h2>📥 Ημερολόγιο από SiteDiary</h2>
+       <p class="muted small">Βάση SiteDiary (.db / .sqlite) ή PDF ημερήσιου φύλλου SiteDiary / SiteLeader με ενσωματωμένα δεδομένα.</p>
+       <button class="btn primary" id="rSd">📥 Επιλογή αρχείου</button></div>` : ""}
     </div>`;
   },
   bind(p, v) {
@@ -72,6 +81,40 @@ VIEWS.reports = {
       serverExport(body, b);
     });
     const csv = $("#rCsv", v); if (csv) csv.onclick = () => exportCsv(p);
+    const sch = $("#rSch", v); if (sch) sch.onclick = async () => {
+      const f = await new Promise(res => { const i = document.createElement("input"); i.type = "file"; i.accept = ".mpp,.xml,.mpx,.xer,.mpt"; i.onchange = () => res(i.files[0]); i.click(); });
+      if (!f) return;
+      if (!await ask("📅 Χρονοδιάγραμμα", `Εισαγωγή του <b>${esc(f.name)}</b> στο έργο «${esc(p.name)}»;`, "📅 Εισαγωγή")) return;
+      sch.disabled = true; sch.textContent = "⏳ Επεξεργασία…";
+      try {
+        if (S.cfg.dirty) await syncNow();
+        const ctl = new AbortController(); setTimeout(() => ctl.abort(), 600000);
+        const r = await fetch(serverUrl() + "/api/import/schedule?" + new URLSearchParams({ project: p.id, name: f.name, update: $("#rUpd", v).checked ? "1" : "0", weights: $("#rEq", v).checked ? "equal" : "dur" }),
+          { method: "POST", signal: ctl.signal, headers: { "X-PIN": S.cfg.pin || "", ...devHeaders(), "Content-Type": "application/octet-stream" }, body: f });
+        const j = await r.json(); toast(j.msg); if (j.ok) { S.sentSig = null; await syncNow(true); }
+      } catch (e) { toast(e.name === "AbortError" ? "⏱ Πήρε πολύ – ξαναδοκίμασε" : e.message); }
+      sch.disabled = false; sch.textContent = "📅 Εισαγωγή χρονοδιαγράμματος";
+    };
+    const sd = $("#rSd", v); if (sd) sd.onclick = async () => {
+      const f = await new Promise(res => { const i = document.createElement("input"); i.type = "file"; i.accept = ".db,.sqlite,.sqlite3,.pdf"; i.onchange = () => res(i.files[0]); i.click(); });
+      if (!f) return;
+      const send = async extra => { const r = await fetch(serverUrl() + "/api/import/sitediary?" + new URLSearchParams({ project: p.id, name: f.name, ...extra }),
+        { method: "POST", headers: { "X-PIN": S.cfg.pin || "", ...devHeaders(), "Content-Type": "application/octet-stream" }, body: f }); return r.json(); };
+      sd.disabled = true; sd.textContent = "⏳ …";
+      try {
+        if (S.cfg.dirty) await syncNow();
+        let j = await send({});
+        if (j.ok && j.projects) {
+          if (!j.projects.length) { toast("Η βάση δεν έχει έργα"); return; }
+          const pick = await new Promise(res => modal(`<h2>📥 Ποιο έργο του SiteDiary;</h2><div class="stack">${j.projects.map(x => `<button class="btn" data-sd="${esc(x.id)}">${esc(x.name)} <span class="muted small">(${x.n} φύλλα)</span></button>`).join("")}</div>
+            <div class="acts"><button class="btn" id="sdNo">Άκυρο</button></div>`, b => { $$("[data-sd]", b).forEach(x => x.onclick = () => { closeModal(); res(x.dataset.sd); }); $("#sdNo", b).onclick = () => { closeModal(); res(null); }; }));
+          if (!pick) return;
+          j = await send({ sd: pick });
+        }
+        toast(j.msg); if (j.ok) { S.sentSig = null; await syncNow(true); }
+      } catch (e) { toast(e.message); }
+      finally { sd.disabled = false; sd.textContent = "📥 Επιλογή αρχείου"; }
+    };
     const imp = $("#rImp", v); if (imp) imp.onclick = () => {
       const i = document.createElement("input"); i.type = "file"; i.accept = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
       i.onchange = async () => {

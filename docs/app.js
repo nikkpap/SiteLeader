@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.62.0";
+const APP_VER = "1.63.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -117,7 +117,9 @@ function stamp(old, nw) {
 }
 /** Κάθε αλλαγή περνά από εδώ: σφραγίδα → αποθήκευση → (server) συγχρονισμός → ξανασχεδιασμός. */
 function commit(msg) {
-  stamp(S.snap, S.data); S.snap = clone(S.data); persist();
+  // ↶ ιστορικό για αναίρεση (ίδιο με το PC: έως 30 βήματα, μόνο αυτής της συσκευής)
+  if (!S.noUndo && S.snap) { (S.undo = S.undo || []).push(S.snap); if (S.undo.length > 30) S.undo.shift(); S.redo = []; }
+  stamp(S.snap, S.data); S.snap = clone(S.data); persist(); undoBtns();
   if (msg) toast(msg);
   if (isServer()) { S.cfg.dirty = true; saveLS(LS.cfg, S.cfg); queueSync(800); }
   render();
@@ -559,6 +561,7 @@ function applyServer(j) {
   S.data = j.data || S.data; S.data.projects = S.data.projects || []; S.data.projects.forEach(migrateProject);
   S.snap = clone(S.data); S.me = j.me || S.me; S.rev = j.rev || 0; S.lastSync = Date.now(); persist();
   if (!P() && S.data.projects.length) S.pid = S.data.projects[0].id;
+  if (canon(S.data) !== before) { S.undo = []; S.redo = []; undoBtns(); }   // ήρθαν αλλαγές άλλων → η αναίρεση δεν πρέπει να τις «πατήσει»
   if (canon(S.data) !== before && $("#modal").hidden) render();   // δεν χαλάμε φόρμα που είναι ανοιχτή
   renderTop();
 }
@@ -582,6 +585,19 @@ async function connect(url, pin) {
   } catch (e) { S.cfg = old; persist(); throw e; }
 }
 function disconnect() { S.cfg.connected = false; S.me = null; clearTimeout(S.syncTimer); persist(); setDot("", "Χωρίς server – τα δεδομένα μένουν σε αυτή τη συσκευή"); render(); }
+
+/** ↶ / ↷ αναίρεση – επανάληψη (Ctrl+Z / Ctrl+Y). Οι αλλαγές συγχρονίζονται κανονικά (και οι διαγραφές). */
+function undoRedo(redo) {
+  const from = redo ? S.redo : S.undo; if (!from || !from.length) return toast(redo ? "Τίποτα για επανάληψη" : "Τίποτα για αναίρεση");
+  (redo ? (S.undo = S.undo || []) : (S.redo = S.redo || [])).push(clone(S.data));
+  S.data = clone(from.pop()); S.data.projects = S.data.projects || []; S.data.projects.forEach(migrateProject);
+  if (!P() && S.data.projects.length) S.pid = S.data.projects[0].id;
+  S.noUndo = true; try { commit(redo ? "↷ Επανάληψη" : "↶ Αναίρεση"); } finally { S.noUndo = false; }
+}
+function undoBtns() {
+  const u = $("#btnUndo"), r = $("#btnRedo"); if (!u) return;
+  u.disabled = !(S.undo && S.undo.length); r.disabled = !(S.redo && S.redo.length);
+}
 
 /* ───────────────────────── UI: modal / toast / ερωτήσεις */
 let toastT;
@@ -1671,7 +1687,15 @@ function init() {
   $("#btnMenu").onclick = () => $("#side").classList.toggle("open");
   $("#syncDot").onclick = () => isServer() ? syncNow(true) : go("settings");
   $("#modal").addEventListener("mousedown", e => { if (e.target.id === "modal") closeModal(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !$("#modal").hidden) closeModal();
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target || {}).tagName || "");
+    if ((e.ctrlKey || e.metaKey) && !typing && $("#modal").hidden) {
+      if (e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undoRedo(false); }
+      else if (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey)) { e.preventDefault(); undoRedo(true); }
+    }
+  });
+  $("#btnUndo").onclick = () => undoRedo(false); $("#btnRedo").onclick = () => undoRedo(true); undoBtns();
   addEventListener("hashchange", render);
   addEventListener("resize", () => { clearTimeout(S.rz); S.rz = setTimeout(() => { if (["dash", "gantt"].includes(S.view) && $("#modal").hidden) render(); }, 200); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && isServer()) syncNow(); });

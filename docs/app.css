@@ -173,3 +173,5 @@ canvas{max-width:100%}
 .ph-strip img{width:100%;height:100%;object-fit:cover}
 .off-bar{position:fixed;left:0;right:0;top:var(--top);z-index:28;background:#7c2d12;color:#fff;padding:8px 14px;font-size:.88rem;text-align:center;cursor:pointer}
 label.btn input[hidden]{display:none}
+
+.icon-btn{color:inherit}.icon-btn:disabled{opacity:.3;cursor:default}

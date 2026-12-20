@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.62.0"
+APP_VERSION = "1.63.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2630,6 +2630,7 @@ REPORT_KINDS = {
     "weekly": ("📅 Εβδομαδιαία αναφορά", "pdf"), "gantt": ("📊 Gantt", "pdf"), "excel": ("📗 Έργο σε Excel", "xlsx"),
     "template": ("📋 Πρότυπο Excel εισαγωγής", "xlsx"), "lg_xlsx": ("📦 Logistics σε Excel", "xlsx"),
     "punch": ("📌 Εκκρεμότητες", "pdf"), "pay": ("💶 Πιστοποίηση", "pdf"), "json": ("🧾 Έργο σε JSON", "json"),
+    "sqlite": ("🗄 Βάση έργου (SQLite)", "sqlite"),
 }
 
 
@@ -2695,6 +2696,17 @@ def make_report(store, p, kind, j):
                 raise ValueError("Δεν βρέθηκε η πιστοποίηση")
             build_pay_pdf(fn, p, c)
             name = f"Pistopoiisi_{c.get('no')}_{safe}.pdf"
+        elif kind == "sqlite":
+            import sqlite3
+            src = store.db_path(p["id"])
+            if not os.path.isfile(src):
+                raise ValueError("Δεν βρέθηκε η βάση του έργου")
+            a_, b_ = sqlite3.connect(src), sqlite3.connect(fn)
+            try:
+                a_.backup(b_)                      # συνεπές αντίγραφο ακόμα κι αν γράφει ο server
+            finally:
+                b_.close(); a_.close()
+            name = f"{safe}_{today:%Y%m%d}.sqlite"
         else:
             with open(fn, "w", encoding="utf-8") as f:
                 json.dump({"projects": [p]}, f, ensure_ascii=False, indent=1)
@@ -2707,7 +2719,7 @@ def make_report(store, p, kind, j):
         except OSError:
             pass
     mime = {"pdf": "application/pdf", "json": "application/json",
-            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}[ext]
+            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "sqlite": "application/vnd.sqlite3"}[ext]
     return data, name, mime
 
 
@@ -7766,6 +7778,84 @@ class SiteServer:
                         return self._send(200, data_, mime_, {
                             "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(name_),
                             "X-Filename": urllib.parse.quote(name_)})
+                    if path == "/api/import/schedule":        # 📅 MS Project / Primavera (.xml .mpp .mpx .xer) → εργασίες έργου
+                        if not (user_can(self.user, "plan") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο όποιος αλλάζει τη δομή"})
+                        import tempfile
+                        name_ = os.path.basename(q.get("name", "schedule.xml"))
+                        ext_ = os.path.splitext(name_)[1].lower()
+                        if ext_ not in (".xml", ".mpp", ".mpx", ".xer", ".mpt", ".pmxml"):
+                            return self._send(200, {"ok": False, "msg": "Υποστηρίζονται .mpp .xml .mpx .xer"})
+                        raw_ = self._body()
+                        tmpd_ = tempfile.mkdtemp()
+                        fn_ = os.path.join(tmpd_, name_)
+                        with open(fn_, "wb") as f_:
+                            f_.write(raw_)
+                        try:
+                            sched_ = msp_read(fn_)            # .mpp: Java + mpxj κατεβαίνουν μόνα τους την 1η φορά
+
+                            def fsc():
+                                p_ = next((x for x in srv.store.data.get("projects", []) if x.get("id") == q.get("project")), None)
+                                if not p_:
+                                    return {"ok": False, "msg": "Δεν βρέθηκε το έργο"}
+                                upd_ = q.get("update", "1" if p_.get("schedule") else "0") == "1"
+                                n0 = len(p_.get("tasks", []))
+                                msp_apply(p_, sched_, {"update": upd_, "weights": q.get("weights", "dur"), "units": q.get("units", "groups"),
+                                                       "progress": q.get("progress", "1") == "1", "day_mode": True,
+                                                       "file": name_, "mtime": int(time.time())}, srv.store.data.get("library", []))
+                                n1 = len(p_.get("tasks", []))
+                                srv.changed(actor=self.user, ip=self._ip(), act="import", m=f"📅 χρονοδιάγραμμα {name_}")
+                                return {"ok": True, "msg": f"📅 {'Ενημερώθηκε' if upd_ else 'Εισήχθη'} το χρονοδιάγραμμα · εργασίες {n0} → {n1}"}
+                            return self._send(200, srv.run(fsc, True))
+                        except Exception as ex:
+                            log_quiet()
+                            m_ = str(ex)
+                            if "NOT_MSPDI" in m_:
+                                m_ = "Το XML δεν είναι MS Project (MSPDI)"
+                            return self._send(200, {"ok": False, "msg": f"Σφάλμα: {m_}"})
+                        finally:
+                            shutil.rmtree(tmpd_, ignore_errors=True)
+                    if path == "/api/import/sitediary":       # 📥 SiteDiary: βάση (.db) ή PDF ημερολογίου
+                        if not (user_can(self.user, "diary_all") or user_can(self.user, "plan") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Δεν επιτρέπεται"})
+                        import tempfile
+                        name_ = os.path.basename(q.get("name", "x.pdf"))
+                        ext_ = os.path.splitext(name_)[1].lower()
+                        raw_ = self._body()
+                        tmpd_ = tempfile.mkdtemp()
+                        fn_ = os.path.join(tmpd_, "in" + ext_)
+                        with open(fn_, "wb") as f_:
+                            f_.write(raw_)
+                        try:
+                            if ext_ == ".pdf":
+                                kind_, data_ = ds_read_pdf(fn_)
+                                if not kind_:
+                                    return self._send(200, {"ok": False, "msg": "Το PDF δεν έχει ενσωματωμένα δεδομένα SiteDiary / SiteLeader"})
+
+                                def fpd():
+                                    p_ = next((x for x in srv.store.data.get("projects", []) if x.get("id") == q.get("project")), None)
+                                    if not p_:
+                                        return {"ok": False, "msg": "Δεν βρέθηκε το έργο"}
+                                    n_ = ds_import_payload(p_, data_, kind_)
+                                    srv.changed(actor=self.user, ip=self._ip(), act="import", m=f"📥 SiteDiary PDF ({n_})")
+                                    return {"ok": True, "msg": f"✔ Εισήχθησαν {n_} φύλλα"}
+                                return self._send(200, srv.run(fpd, True))
+                            if not q.get("sd"):                # 1ο βήμα: ποια έργα έχει η βάση
+                                return self._send(200, {"ok": True, "projects": [{"id": a, "name": b, "n": c} for a, b, c in sitediary_projects(fn_)]})
+
+                            def fdb():
+                                p_ = next((x for x in srv.store.data.get("projects", []) if x.get("id") == q.get("project")), None)
+                                if not p_:
+                                    return {"ok": False, "msg": "Δεν βρέθηκε το έργο"}
+                                n_ = sitediary_import(srv.store, p_, fn_, q["sd"])
+                                srv.changed(actor=self.user, ip=self._ip(), act="import", m=f"📥 SiteDiary ({n_})")
+                                return {"ok": True, "msg": f"✔ Εισήχθησαν {n_} φύλλα από το SiteDiary"}
+                            return self._send(200, srv.run(fdb, True))
+                        except Exception as ex:
+                            log_quiet()
+                            return self._send(200, {"ok": False, "msg": f"Σφάλμα: {ex}"})
+                        finally:
+                            shutil.rmtree(tmpd_, ignore_errors=True)
                     if path == "/api/import/pay":             # 💶 τιμολόγιο από Excel / CSV → άρθρα (δεν αποθηκεύει)
                         if not (user_can(self.user, "plan") or (self.user or {}).get("legacy")):
                             return self._send(403, {"ok": False, "msg": "⛔ Δεν επιτρέπεται"})
@@ -10411,6 +10501,1029 @@ def build_pay_pdf(path, p, cert):
     doc.build(story)
 
 
+# ════════════════════════════════════════════════════════════════════
+# 📅 Χρονοδιαγράμματα MS Project / Primavera – χωρίς Qt: PC ΚΑΙ server (web # 📄 Αναφορές & εξαγωγές (PDF / Excel) – χωρίς Qt: τις χρησιμοποιούν το PC ΚΑΙ ο server (web & κινητό) κινητό)
+# ════════════════════════════════════════════════════════════════════
+
+_MSP_HELPER = r'''
+import sys
+import mpxj, jpype
+jpype.startJVM(convertStrings=True)
+try:
+    from org.mpxj.reader import UniversalProjectReader
+    from org.mpxj.mspdi import MSPDIWriter
+except Exception:
+    from net.sf.mpxj.reader import UniversalProjectReader
+    from net.sf.mpxj.mspdi import MSPDIWriter
+p = None
+cs = sys.argv[3] if len(sys.argv) > 3 else ""
+if cs and sys.argv[1].lower().endswith(".xer"):
+    # Primavera XER: η κωδικοποίηση βρέθηκε αυτόματα (UTF-8 / Windows-1253 ελληνικά / …)
+    try:
+        try:
+            from org.mpxj.primavera import PrimaveraXERFileReader
+        except Exception:
+            from net.sf.mpxj.primavera import PrimaveraXERFileReader
+        from java.nio.charset import Charset
+        r = PrimaveraXERFileReader()
+        try:
+            r.setCharset(Charset.forName(cs))
+        except Exception:
+            r.setEncoding(cs)
+        p = r.read(sys.argv[1])
+    except Exception as ex:
+        sys.stderr.write("XER charset fallback: %s\n" % ex)
+        p = None
+elif cs and sys.argv[1].lower().endswith(".mpx"):
+    try:
+        try:
+            from org.mpxj.mpx import MPXReader
+        except Exception:
+            from net.sf.mpxj.mpx import MPXReader
+        from java.nio.charset import Charset
+        r = MPXReader()
+        r.setCharset(Charset.forName(cs))
+        p = r.read(sys.argv[1])
+    except Exception as ex:
+        sys.stderr.write("MPX charset fallback: %s\n" % ex)
+        p = None
+if p is None:
+    p = UniversalProjectReader().read(sys.argv[1])
+if p is None:
+    sys.stderr.write("UNSUPPORTED")
+    sys.exit(3)
+MSPDIWriter().write(p, sys.argv[2])
+'''
+
+
+def detect_text_encoding(path):
+    """Αυτόματη αναγνώριση κωδικοποίησης αρχείου κειμένου (XER/MPX/CSV): BOM → UTF-8 → ελληνικά Windows-1253 →
+    ISO-8859-7 → Windows-1252. Επιστρέφει όνομα charset για Java/Python."""
+    try:
+        with open(path, "rb") as fh:
+            b = fh.read(4 * 1024 * 1024)
+    except Exception:
+        return "UTF-8"
+    if b.startswith(b"\xef\xbb\xbf"):
+        return "UTF-8"
+    if b.startswith(b"\xff\xfe") or b.startswith(b"\xfe\xff"):
+        return "UTF-16"
+    try:
+        b.decode("utf-8")
+        return "UTF-8"
+    except UnicodeDecodeError:
+        pass
+    hi = sum(1 for c in b if c >= 0x80)
+    if not hi:
+        return "UTF-8"
+
+    def greek_share(enc):
+        try:
+            t = b.decode(enc, errors="strict")
+        except UnicodeDecodeError:
+            t = b.decode(enc, errors="replace")
+            bad = t.count("\ufffd")
+        else:
+            bad = 0
+        g = sum(1 for ch in t if "\u0370" <= ch <= "\u03ff")
+        return g - 5 * bad
+    best = max((("windows-1253", greek_share("cp1253")), ("ISO-8859-7", greek_share("iso-8859-7"))),
+               key=lambda x: x[1])
+    if best[1] > hi * 0.5:
+        return best[0]
+    return "windows-1252"
+
+
+def _msp_dt(s):
+    try:
+        return dt.datetime.fromisoformat(str(s)[:19]).date() if s else None
+    except Exception:
+        return parse_date(s)
+
+
+def _xml_dur_min(s):
+    import re
+    m = re.match(r"-?PT(\d+(?:\.\d+)?)H(\d+(?:\.\d+)?)M(\d+(?:\.\d+)?)S", s or "")
+    return float(m.group(1)) * 60 + float(m.group(2)) + float(m.group(3)) / 60 if m else 0.0
+
+
+def msp_parse_xml(path):
+    """MS Project XML (MSPDI) → dict με εργασίες, ημερομηνίες, ημερολόγιο."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != "Project":
+        raise ValueError("NOT_MSPDI")
+    ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+
+    def g(el, name):
+        x = el.find(ns + name)
+        return (x.text or "").strip() if x is not None and x.text else ""
+
+    mpd = float(g(root, "MinutesPerDay") or 480) or 480
+    out = {"title": g(root, "Title") or g(root, "Name") or os.path.splitext(os.path.basename(path))[0],
+           "start": _msp_dt(g(root, "StartDate")), "finish": _msp_dt(g(root, "FinishDate")),
+           "status": _msp_dt(g(root, "StatusDate")), "sat": None, "sun": None, "holidays": [], "tasks": []}
+    cals = {g(c, "UID"): c for c in root.iter(ns + "Calendar")}
+
+    def week(cal, depth=0):
+        sat = sun = None
+        for wd in cal.iter(ns + "WeekDay"):
+            if wd.find(ns + "TimePeriod") is not None:
+                continue
+            t, w = g(wd, "DayType"), g(wd, "DayWorking")
+            if t == "1":
+                sun = w == "1"
+            elif t == "7":
+                sat = w == "1"
+        base = cals.get(g(cal, "BaseCalendarUID"))
+        if (sat is None or sun is None) and base is not None and depth < 5:
+            bs, bu = week(base, depth + 1)
+            sat = bs if sat is None else sat
+            sun = bu if sun is None else sun
+        return sat, sun
+
+    cal = cals.get(g(root, "CalendarUID"))
+
+    def work_time(c_, depth=0):
+        """Ωράριο εργάσιμης ημέρας (π.χ. 08:00–17:00 με 1 ώρα διάλειμμα) από το ημερολόγιο."""
+        for wd in c_.iter(ns + "WeekDay"):
+            if g(wd, "DayWorking") != "1" or g(wd, "DayType") in ("0", "1", "7"):
+                continue
+            spans = []
+            for wt in wd.iter(ns + "WorkingTime"):
+                a_, b_ = g(wt, "FromTime")[:5], g(wt, "ToTime")[:5]
+                if a_ and b_:
+                    spans.append((a_, b_))
+            if spans:
+                mins = sum(_hm(b_, "17:00") - _hm(a_, "08:00") for a_, b_ in spans)
+                st_, en_ = min(a_ for a_, _ in spans), max(b_ for _, b_ in spans)
+                return {"start": st_, "end": en_ if en_ != "00:00" else "24:00",
+                        "break": max(0, _hm(en_, "17:00") - _hm(st_, "08:00") - mins)}
+        base = cals.get(g(c_, "BaseCalendarUID"))
+        return work_time(base, depth + 1) if base is not None and depth < 5 else None
+    if cal is not None:
+        out["sat"], out["sun"] = week(cal)
+        try:
+            out["work_time"] = work_time(cal)
+        except Exception:
+            out["work_time"] = None
+        for ex in cal.iter(ns + "Exception"):
+            if g(ex, "DayWorking") == "0":
+                tp = ex.find(ns + "TimePeriod")
+                if tp is not None:
+                    d1, d2 = _msp_dt(g(tp, "FromDate")), _msp_dt(g(tp, "ToDate"))
+                    if d1 and d2 and (d2 - d1).days < 40:
+                        while d1 <= d2:
+                            out["holidays"].append((d1, g(ex, "Name")))
+                            d1 += dt.timedelta(days=1)
+    res = {g(r, "UID"): g(r, "Name") for r in root.iter(ns + "Resource") if g(r, "Name")}
+    t_res = {}
+    for a in root.iter(ns + "Assignment"):
+        rn = res.get(g(a, "ResourceUID"))
+        if rn:
+            t_res.setdefault(g(a, "TaskUID"), [])
+            if rn not in t_res[g(a, "TaskUID")]:
+                t_res[g(a, "TaskUID")].append(rn)
+    stack = []
+    rows = []
+    for t in root.iter(ns + "Task"):
+        uid = g(t, "UID")
+        if not uid or g(t, "IsNull") == "1":
+            continue
+        rows.append((int(g(t, "ID") or 0), t))
+    rows.sort(key=lambda x: x[0])
+    for _, t in rows:
+        lvl = int(g(t, "OutlineLevel") or 0)
+        while stack and stack[-1][0] >= lvl:
+            stack.pop()
+        uid = g(t, "UID")
+        d = {"uid": uid, "id": g(t, "ID"), "wbs": g(t, "WBS") or g(t, "OutlineNumber"),
+             "name": " ".join(g(t, "Name").split()), "level": lvl,
+             "summary": g(t, "Summary") == "1", "milestone": g(t, "Milestone") == "1",
+             "start": _msp_dt(g(t, "Start")), "finish": _msp_dt(g(t, "Finish")),
+             "days": round(_xml_dur_min(g(t, "Duration")) / mpd, 2),
+             "pct": int(float(g(t, "PercentComplete") or 0)),
+             "act_start": _msp_dt(g(t, "ActualStart")), "act_finish": _msp_dt(g(t, "ActualFinish")),
+             "preds": [g(pl, "PredecessorUID") for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
+             "links": [[g(pl, "PredecessorUID"), {"0": "FF", "1": "FS", "2": "SF", "3": "SS"}.get(g(pl, "Type") or "1", "FS"),
+                        round(float(g(pl, "LinkLag") or 0) / 10.0 / mpd, 1)]
+                       for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
+             "parents": [s[1] for s in stack], "notes": g(t, "Notes"),
+             "critical": g(t, "Critical") == "1", "res": t_res.get(uid, []), "bl_start": None, "bl_finish": None}
+        for bl in t.findall(ns + "Baseline"):
+            if (g(bl, "Number") or "0") == "0":
+                d["bl_start"], d["bl_finish"] = _msp_dt(g(bl, "Start")), _msp_dt(g(bl, "Finish"))
+        out["tasks"].append(d)
+        stack.append((lvl, uid))
+    return out
+
+
+def _java_major(java):
+    try:
+        r = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=30,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        import re
+        m = re.search(r'version "(\d+)(?:\.(\d+))?', r.stderr + r.stdout)
+        if not m:
+            return 0
+        a = int(m.group(1))
+        return int(m.group(2) or 0) if a == 1 else a
+    except Exception:
+        return 0
+
+
+def _java_home_of(java):
+    try:
+        r = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True, timeout=30,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        for ln in (r.stderr + r.stdout).splitlines():
+            if "java.home =" in ln:
+                return ln.split("=", 1)[1].strip()
+    except Exception:
+        log_quiet()
+    return os.path.dirname(os.path.dirname(os.path.realpath(java)))
+
+
+def msp_java_home():
+    """Java ≥ 11 που υπάρχει ήδη (δικό μας ή του συστήματος) – αλλιώς None."""
+    exe = "java.exe" if os.name == "nt" else "java"
+    own = os.path.join(local_dir(), "java")
+    if os.path.isdir(own):
+        for r, _d, files in os.walk(own):
+            if exe in files and os.path.basename(r) == "bin":
+                return os.path.dirname(r)
+    cands = []
+    if os.environ.get("JAVA_HOME"):
+        cands.append(os.path.join(os.environ["JAVA_HOME"], "bin", exe))
+    w = shutil.which("java")
+    if w:
+        cands.append(w)
+    for j in cands:
+        if os.path.isfile(j) and _java_major(j) >= 11:
+            return _java_home_of(j)
+    return None
+
+
+def msp_download_java(cb=None):
+    """Κατεβάζει φορητό Java (Eclipse Temurin JRE 21, ~45 MB) στον φάκελο της εφαρμογής – μία φορά."""
+    import platform
+    import tarfile
+    import zipfile
+    osn = {"nt": "windows"}.get(os.name) or ("mac" if sys.platform == "darwin" else "linux")
+    mach = platform.machine().lower()
+    arch = "aarch64" if mach in ("arm64", "aarch64") else ("arm" if mach.startswith("arm") else "x64")
+    urls = [f"https://api.adoptium.net/v3/binary/latest/21/ga/{osn}/{arch}/jre/hotspot/normal/eclipse?project=jdk"]
+    try:
+        rel = http_json("https://api.github.com/repos/adoptium/temurin21-binaries/releases/latest")
+        key = f"jre_{arch}_{osn}_hotspot"
+        for a in rel.get("assets", []):
+            n = a.get("name", "")
+            if key in n and (n.endswith(".zip") or n.endswith(".tar.gz")):
+                urls.append(a["browser_download_url"])
+    except Exception:
+        log_quiet()
+    dest = os.path.join(local_dir(), "java")
+    tmp = os.path.join(local_dir(), "java_download.tmp")
+    last = None
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    b = r.read(1 << 16)
+                    if not b:
+                        break
+                    fh.write(b)
+                    got += len(b)
+                    if cb:
+                        cb(f"Κατέβασμα Java… {got / 1e6:.0f}" + (f" / {total / 1e6:.0f} MB" if total else " MB"),
+                           int(got * 100 / total) if total else None)
+            if cb:
+                cb("Αποσυμπίεση Java…", None)
+            shutil.rmtree(dest, ignore_errors=True)
+            os.makedirs(dest, exist_ok=True)
+            if zipfile.is_zipfile(tmp):
+                with zipfile.ZipFile(tmp) as z:
+                    z.extractall(dest)
+            else:
+                with tarfile.open(tmp) as z:
+                    z.extractall(dest)
+            os.remove(tmp)
+            if os.name != "nt":
+                for r_, _d, files in os.walk(dest):
+                    if os.path.basename(r_) == "bin":
+                        for f in files:
+                            os.chmod(os.path.join(r_, f), 0o755)
+            h = msp_java_home()
+            if h:
+                return h
+        except Exception as ex:
+            last = ex
+    raise RuntimeError(f"Δεν κατέβηκε το Java ({last}). Ελέγξτε τη σύνδεση internet.")
+
+
+def _py_console():
+    py = sys.executable
+    if os.name == "nt" and os.path.basename(py).lower() == "pythonw.exe":
+        c = os.path.join(os.path.dirname(py), "python.exe")
+        if os.path.isfile(c):
+            py = c
+    return py
+
+
+def msp_convert(path, cb=None):
+    """Οποιοδήποτε χρονοδιάγραμμα → MS Project XML (μέσω MPXJ). Επιστρέφει τη διαδρομή του XML."""
+    importlib.invalidate_caches()
+    if importlib.util.find_spec("mpxj") is None or importlib.util.find_spec("jpype") is None:
+        if cb:
+            cb("Εγκατάσταση αναγνώστη MS Project (μία φορά, 1–2 λεπτά)…", None)
+        if not _pip_install(["mpxj", "JPype1"]):
+            raise RuntimeError("Δεν εγκαταστάθηκε το πακέτο «mpxj». Χρειάζεται internet.")
+        try:
+            site.addsitedir(site.getusersitepackages())
+        except Exception:
+            log_quiet()
+    home = msp_java_home()
+    if not home:
+        if cb:
+            cb("Κατέβασμα Java (μία φορά, ~45 MB)…", 0)
+        home = msp_download_java(cb)
+    if cb:
+        cb("Ανάγνωση χρονοδιαγράμματος…", None)
+    import tempfile
+    tdir = tempfile.mkdtemp(prefix="siteleader_msp_")
+    out = os.path.join(tdir, "schedule.xml")
+    env = dict(os.environ, JAVA_HOME=home)
+    env["PATH"] = os.path.join(home, "bin") + os.pathsep + env.get("PATH", "")
+    cs = detect_text_encoding(path) if path.lower().endswith((".xer", ".mpx")) else ""
+    r = subprocess.run([_py_console(), "-c", _MSP_HELPER, os.path.abspath(path), out] + ([cs] if cs else []),
+                       capture_output=True, text=True,
+                       cwd=tdir, env=env, timeout=300, creationflags=0x08000000 if os.name == "nt" else 0)
+    if r.returncode == 3:
+        raise RuntimeError("Η μορφή του αρχείου δεν αναγνωρίστηκε.")
+    if r.returncode != 0 or not os.path.isfile(out):
+        err = [ln for ln in (r.stderr or "").splitlines() if ln.strip() and "Log4j" not in ln]
+        if any("password" in ln.lower() for ln in err):
+            raise RuntimeError("Το αρχείο έχει κωδικό. Ανοίξτε το στο MS Project και αποθηκεύστε το χωρίς κωδικό.")
+        raise RuntimeError("Σφάλμα ανάγνωσης:\n" + "\n".join(err[-6:]))
+    return out
+
+
+def msp_read(path, cb=None):
+    """Διαβάζει .mpp/.xml/.mpx/.xer… → dict χρονοδιαγράμματος."""
+    if path.lower().endswith(".xml"):
+        try:
+            return msp_parse_xml(path)
+        except ValueError:
+            pass
+    xmlp = msp_convert(path, cb)
+    try:
+        return msp_parse_xml(xmlp)
+    finally:
+        shutil.rmtree(os.path.dirname(xmlp), ignore_errors=True)
+
+
+_MSP_DATES = ("start", "finish", "status")
+
+
+_MSP_TDATES = ("start", "finish", "act_start", "act_finish", "bl_start", "bl_finish")
+
+
+def _msp_dump(s):
+    def iso(v):
+        return v.isoformat() if isinstance(v, dt.date) else v
+    out = {k: iso(v) for k, v in s.items() if k not in ("tasks", "holidays")}
+    out["holidays"] = [[iso(d), n] for d, n in s.get("holidays", [])]
+    out["tasks"] = [{k: iso(v) for k, v in t.items()} for t in s["tasks"]]
+    return out
+
+
+def _msp_load(d):
+    s = dict(d)
+    for k in _MSP_DATES:
+        s[k] = parse_date(s.get(k))
+    s["holidays"] = [(parse_date(a), b) for a, b in d.get("holidays", [])]
+    s["tasks"] = []
+    for t in d["tasks"]:
+        t = dict(t)
+        for k in _MSP_TDATES:
+            t[k] = parse_date(t.get(k))
+        t.setdefault("critical", False)
+        t.setdefault("res", [])
+        s["tasks"].append(t)
+    return s
+
+
+def msp_read_cached(path, cb=None):
+    """Όπως msp_read, αλλά κρατά αντίγραφο: το ίδιο αρχείο ανοίγει αμέσως τη 2η φορά."""
+    import hashlib
+    ap = os.path.abspath(path)
+    st = os.stat(ap)
+    key = hashlib.sha1(ap.encode("utf-8")).hexdigest()[:16]
+    cdir = os.path.join(local_dir(), "msp_cache")
+    cf = os.path.join(cdir, key + ".json")
+    sig = [int(st.st_mtime), st.st_size, 5]
+    try:
+        with open(cf, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("sig") == sig:
+            return _msp_load(d["s"])
+    except Exception:
+        log_quiet()
+    s = msp_read(ap, cb)
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        with open(cf, "w", encoding="utf-8") as fh:
+            json.dump({"sig": sig, "path": ap, "s": _msp_dump(s)}, fh, ensure_ascii=False)
+    except Exception:
+        log_quiet()
+    return s
+
+
+def msp_gantt_pdf(path, s, rows, title="", linked=None):
+    """Gantt σε PDF A3 οριζόντιο (πολλές σελίδες). rows = λίστα εργασιών με τη σειρά που φαίνονται."""
+    import matplotlib
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_pdf import PdfPages
+    import matplotlib.dates as md
+    rows = [t for t in rows if t.get("start") and t.get("finish")]
+    if not rows:
+        raise ValueError("Δεν υπάρχουν εργασίες για εκτύπωση")
+    d0 = min(t["start"] for t in rows) - dt.timedelta(days=2)
+    d1 = max(t["finish"] for t in rows) + dt.timedelta(days=3)
+    per = 42
+    n_pages = (len(rows) + per - 1) // per
+    sat_off, sun_off = s.get("sat") is False, s.get("sun") is not True
+    with PdfPages(path) as pdf:
+        for pg in range(n_pages):
+            chunk = rows[pg * per:(pg + 1) * per]
+            fig = Figure(figsize=(16.54, 11.69))
+            fig.subplots_adjust(left=0.36, right=0.985, top=0.9, bottom=0.06)
+            ax = fig.add_subplot(111)
+            fig.text(0.015, 0.965, " ".join((title or s.get("title") or "").split())[:150], fontsize=13, weight="bold")
+            fig.text(0.015, 0.94, f"{s['start']:%d/%m/%Y} → {s['finish']:%d/%m/%Y}   ·   {len(rows)} γραμμές   ·   "
+                     f"σελίδα {pg + 1}/{n_pages}   ·   {dt.datetime.now():%d/%m/%Y %H:%M}" if s.get("start") and s.get("finish")
+                     else f"σελίδα {pg + 1}/{n_pages}", fontsize=9, color="#555")
+            n = len(chunk)
+            d = d0
+            while d <= d1:
+                if (d.weekday() == 5 and sat_off) or (d.weekday() == 6 and sun_off):
+                    ax.axvspan(md.date2num(d), md.date2num(d + dt.timedelta(days=1)), color="#eef1f5", lw=0)
+                d += dt.timedelta(days=1)
+            from matplotlib.transforms import blended_transform_factory
+            tf = blended_transform_factory(fig.transFigure, ax.transData)
+            for x_, lab, ha in ((0.015, "Εργασία", "left"), (0.262, "Έναρξη – Λήξη", "left"), (0.352, "Διάρκ.", "right")):
+                ax.text(x_, per - 0.2, lab, transform=tf, ha=ha, va="bottom", fontsize=7.5, weight="bold", color="#1e3a5f",
+                        clip_on=False)
+            for i, t in enumerate(chunk):
+                y = per - 1 - i
+                x1, x2 = md.date2num(t["start"]), md.date2num(t["finish"] + dt.timedelta(days=1))
+                ind = "   " * max(0, t["level"] - 1)
+                fw = "bold" if t["summary"] else "normal"
+                txt = f"{ind}{t.get('wbs', '')}  {t['name']}".rstrip()
+                if i % 2 == 0:
+                    ax.axhspan(y - 0.5, y + 0.5, color="#f6f8fb", lw=0, zorder=0)
+                ax.text(0.015, y, (txt[:70] + "…") if len(txt) > 71 else txt, transform=tf,
+                        ha="left", va="center", fontsize=7, weight=fw, color="#222", clip_on=False)
+                ax.text(0.262, y, f"{t['start']:%d/%m/%y} – {t['finish']:%d/%m/%y}", transform=tf,
+                        ha="left", va="center", fontsize=6.6, color="#555", clip_on=False)
+                ax.text(0.352, y, f"{t['days']:g} ημ.", transform=tf, ha="right", va="center", fontsize=6.6,
+                        color="#555", clip_on=False)
+                if t["milestone"] or (not t["summary"] and t["days"] == 0):
+                    ax.scatter([x1], [y], marker="D", s=40, color="#1e3a5f", zorder=3)
+                elif t["summary"]:
+                    ax.barh(y, x2 - x1, left=x1, height=0.22, color="#34495e", zorder=2)
+                    ax.scatter([x1, x2], [y - 0.12, y - 0.12], marker="v", s=18, color="#34495e", zorder=3)
+                else:
+                    col = "#e74c3c" if t.get("critical") else "#2e86de"
+                    ax.barh(y, x2 - x1, left=x1, height=0.55, color=col, alpha=0.85, zorder=2)
+                    pct = (linked or {}).get(t["uid"], t.get("pct", 0)) or 0
+                    if pct:
+                        ax.barh(y, (x2 - x1) * min(100, pct) / 100, left=x1, height=0.22, color="#1e8449", zorder=3)
+                    if t.get("bl_start") and t.get("bl_finish") and (t["bl_start"], t["bl_finish"]) != (t["start"], t["finish"]):
+                        ax.barh(y - 0.38, md.date2num(t["bl_finish"] + dt.timedelta(days=1)) - md.date2num(t["bl_start"]),
+                                left=md.date2num(t["bl_start"]), height=0.12, color="#95a5a6", zorder=2)
+            td = dt.date.today()
+            if d0 <= td <= d1:
+                ax.axvline(md.date2num(td), color="#e74c3c", lw=1.2, ls="--", zorder=4)
+            ax.set_ylim(-0.6, per - 0.4)
+            ax.set_xlim(md.date2num(d0), md.date2num(d1))
+            ax.set_yticks([])
+            span = (d1 - d0).days
+            ax.xaxis.set_major_locator(md.MonthLocator() if span > 120 else md.WeekdayLocator(byweekday=0))
+            ax.xaxis.set_major_formatter(md.DateFormatter("%m/%Y" if span > 120 else "%d/%m"))
+            if span <= 60:
+                ax.xaxis.set_minor_locator(md.DayLocator())
+            ax.xaxis.tick_top()
+            ax.tick_params(axis="x", labelsize=7.5)
+            ax.grid(axis="x", color="#d5dbe3", lw=0.6)
+            for sp in ("right", "left", "bottom"):
+                ax.spines[sp].set_visible(False)
+            fig.text(0.985, 0.02, f"{APP_NAME} v{APP_VERSION} · {CREDIT}", ha="right", fontsize=7, color="#888")
+            pdf.savefig(fig)
+
+
+def msp_day_mode(s):
+    if s.get("sat") is None and s.get("sun") is None:
+        return None
+    if s.get("sun"):
+        return 0
+    return 1 if s.get("sat") else 2
+
+
+def msp_leaves(s, milestones=False):
+    """Εργασίες-φύλλα. Ομάδα (summary) που έχει από κάτω ΜΟΝΟ γραμμές χωρίς όνομα μετρά ως εργασία
+    (π.χ. «Τοποθέτηση ξυλοτύπου λαιμού βάσεων» με 2 ανώνυμες υπο-γραμμές)."""
+    kids = {}
+    for t in s["tasks"]:
+        if t.get("parents"):
+            kids.setdefault(t["parents"][-1], []).append(t)
+
+    def leaf(t):
+        if not t["summary"]:
+            return True
+        ks = kids.get(t["uid"], [])
+        return bool(ks) and all(not (k.get("name") or "").strip() for k in ks)
+    return [t for t in s["tasks"] if t["level"] >= 1 and leaf(t) and t["start"] and t["finish"]
+            and (t["name"] or "").strip() and (milestones or not (t["milestone"] or t["days"] == 0))]
+
+
+def _anc_short(name):
+    import re
+    m = re.search(r"\(([^()]{3,})\)\s*$", name or "")
+    return m.group(1).strip() if m else name
+
+
+def msp_unit_names(s, leaves):
+    """Ομάδα (γονικό summary) κάθε εργασίας → όνομα θεμελίου/ζώνης, μοναδικό."""
+    by = {t["uid"]: t for t in s["tasks"]}
+    chains = {}
+    for t in leaves:
+        ch = tuple(u for u in t["parents"] if u in by and by[u]["level"] >= 1)
+        chains[ch] = [by[u]["name"] for u in ch]
+    depth = {k: 1 for k in chains}
+
+    def label(k):
+        names = chains[k]
+        if not names:
+            return "Γενικά"
+        n = depth[k]
+        parts = names[-n:]
+        return " › ".join([_anc_short(x) for x in parts[:-1]] + [parts[-1]])
+
+    for _ in range(8):
+        seen = {}
+        for k in chains:
+            seen.setdefault(label(k), []).append(k)
+        clash = [ks for ks in seen.values() if len(ks) > 1]
+        if not clash:
+            break
+        grew = False
+        for ks in clash:
+            for k in ks:
+                if depth[k] < len(chains[k]):
+                    depth[k] += 1
+                    grew = True
+        if not grew:
+            break
+    return {k: label(k) for k in chains}, {t["uid"]: tuple(u for u in t["parents"] if u in by and by[u]["level"] >= 1)
+                                           for t in leaves}
+
+
+def _lib_tokens(s):
+    return {w[:5] for w in _norm(s).replace("/", " ").replace("&", " ").split() if len(w) >= 4}
+
+
+def msp_lib_match(name, library):
+    tk = _lib_tokens(name)
+    best, score = None, 0.0
+    for x in library:
+        lt = _lib_tokens(x["name"])
+        if not lt:
+            continue
+        sc = len(tk & lt) / len(lt)
+        if sc > score + 1e-9:
+            best, score = x, sc
+    if not best:
+        return None
+    first = _lib_tokens(best["name"].split()[0])
+    return best if score >= 0.66 or (score >= 0.5 and first and first <= tk) else None
+
+
+def msp_weights(leaves, mode="dur"):
+    if mode != "dur":
+        return {t["uid"]: 5 for t in leaves}
+    ds = {t["uid"]: max(t["days"] or 0, 0.5) for t in leaves}
+    mx = max(ds.values() or [1])
+    return {u: max(1, min(10, int(round(10 * d / mx)))) for u, d in ds.items()}
+
+
+def _task_touched(p, t, logged=None):
+    logged = logged if logged is not None else {x.get("task") for x in p.get("log", [])}
+    return bool(t["id"] in logged or t.get("start") or t.get("end") or (t.get("progress") or 0) > 0 or t.get("w_manual")
+                or any(c.get("done") for c in t.get("checklist") or []))
+
+
+def align_units(p):
+    """🟰 Οι θέσεις του ίδιου χρονοδιαγράμματος έχουν τις ίδιες εργασίες: το MS Project της εβδομάδας δείχνει μόνο
+    ένα «παράθυρο» (ό,τι τελείωσε ή δεν άρχισε ακόμα λείπει), οπότε κάθε θέση παίρνει όσες εργασίες κάθε είδους
+    έχει η «πληρέστερη» θέση (π.χ. 2 σκυροδετήσεις), και σβήνονται μόνο ανέγγιχτα διπλά αντίγραφα χωρίς σύνδεση.
+    → (προστέθηκαν, αφαιρέθηκαν)"""
+    if p.get("align_units") is False:
+        return 0, 0
+    tasks = [t for t in p["tasks"] if not t.get("general") and task_kind(t)]
+    units = [u["id"] for u in p["units"] if any(t.get("unit") == u["id"] and t.get("msp_uid") for t in tasks)]
+    if len(units) < 2:
+        return 0, 0
+    logged = {x.get("task") for x in p.get("log", [])}
+
+    def real(t):
+        return bool(t.get("msp_uid")) or _task_touched(p, t, logged)
+    by, kinds = {}, []
+    for t in tasks:
+        if t.get("unit") in units:
+            k = task_kind(t)
+            by.setdefault((t["unit"], k), []).append(t)
+            if k not in kinds:
+                kinds.append(k)
+    added = removed = 0
+    for k in kinds:
+        cnt = {u: sum(1 for t in by.get((u, k), []) if real(t)) for u in units}
+        target = max(cnt.values())
+        if not target:
+            continue                    # δικές σου εργασίες χωρίς χρονοδιάγραμμα: δεν πειράζονται
+        src_u = next(u for u in units if cnt[u] == target)
+        src = [t for t in by[(src_u, k)] if real(t)]
+        for u in units:
+            have = by.get((u, k), [])
+            if len(have) > target:      # ανέγγιχτο διπλό αντίγραφο (π.χ. από αντιγραφή θέσης)
+                for t in [x for x in reversed(have) if not real(x)][:len(have) - target]:
+                    p["tasks"].remove(t)
+                    have.remove(t)
+                    for x in p["tasks"]:
+                        if t["id"] in (x.get("deps") or []):
+                            x["deps"] = [i for i in x["deps"] if i != t["id"]]
+                    removed += 1
+            while len(have) < target:   # λείπει (δεν είναι ακόμα στο «παράθυρο» του χρονοδιαγράμματος αυτής της θέσης)
+                st = src[len(have)]
+                n = {"id": new_id(), "name": st["name"], "unit": u, "weight": st.get("weight", 1), "aligned": True,
+                     "category": st.get("category", ""), "uom": st.get("uom", ""),
+                     "checklist": [{"text": c.get("text", ""), "done": False} for c in st.get("checklist") or []]}
+                if st.get("w_manual"):
+                    n["w_manual"] = True
+                migrate_task(n, p)
+                # θέση: μετά την τελευταία του ίδιου είδους, αλλιώς μετά την εργασία που προηγείται στην «πηγή»
+                order = [x for x in p["tasks"] if x.get("unit") == src_u]
+                anchor = have[-1] if have else None
+                if anchor is None:
+                    for x in reversed(order[:order.index(st)]):
+                        m = [y for y in p["tasks"] if y.get("unit") == u and task_kind(y) == task_kind(x)]
+                        if m:
+                            anchor = m[-1]
+                            break
+                same = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == u]
+                i = p["tasks"].index(anchor) + 1 if anchor in p["tasks"] else ((same[-1] + 1) if same else len(p["tasks"]))
+                p["tasks"].insert(i, n)
+                have.append(n)
+                added += 1
+    return added, removed
+
+
+def msp_apply(p, s, opts, library=()):
+    """Περνά το χρονοδιάγραμμα s στο έργο p.
+    opts: update(bool), weights('dur'|'equal'), units('groups'|'one'), skip(set uid), unit_names{key:name},
+          progress(bool), day_mode(bool), file, mtime"""
+    upd = bool(opts.get("update"))
+    leaves = [t for t in msp_leaves(s) if t["uid"] not in opts.get("skip", set())]
+    if not leaves:
+        raise ValueError("Δεν βρέθηκαν εργασίες με ημερομηνίες στο χρονοδιάγραμμα.")
+    if not upd:
+        if p.get("_placeholder") or not p.get("name") or p["name"] == "Νέο έργο":
+            p["name"] = " ".join((s.get("title") or "Έργο").split())
+        p.pop("_placeholder", None)
+    dm = msp_day_mode(s)
+    if dm is not None and opts.get("day_mode", True):
+        p["day_mode"] = dm
+    mode = int(p.get("day_mode", 0))
+    names, keyof = msp_unit_names(s, leaves)
+    names.update(opts.get("unit_names") or {})
+    names = {k: PATH_SEP.join(nice_name(" ".join(y.split())) for y in v.split("›") if y.strip()) or v
+             for k, v in names.items()}
+    one = opts.get("units") == "one"
+    unit_by_name = {u["name"]: u["id"] for u in p["units"]}
+    if not upd:
+        empty = [u for u in p["units"] if not any(t.get("unit") == u["id"] for t in p["tasks"])]
+        p["units"] = [u for u in p["units"] if u not in empty]
+        unit_by_name = {u["name"]: u["id"] for u in p["units"]}
+
+    def unit_id(name):
+        if name not in unit_by_name:
+            u = {"id": new_id(), "name": name}
+            p["units"].append(u)
+            unit_by_name[name] = u["id"]
+        return unit_by_name[name]
+
+    one_name = " ".join((s.get("title") or "Χρονοδιάγραμμα").split())[:60] if one else ""
+    weights = msp_weights(leaves, opts.get("weights", "dur"))
+    existing = {}
+    if upd:
+        # 🔗 ίδιο ID χρονοδιαγράμματος σε >1 εργασίες (π.χ. αντιγραφή θέσης): κρατά τη σύνδεση μόνο αυτή που βρίσκεται
+        #    στη σωστή θέση του χρονοδιαγράμματος – οι υπόλοιπες αποσυνδέονται (μένουν ως δικές σου εργασίες)
+        cands = {}
+        for t in p["tasks"]:
+            if t.get("msp_uid"):
+                cands.setdefault(t["msp_uid"], []).append(t)
+        uname_of = {u["id"]: u["name"] for u in p["units"]}
+        want = {L["uid"]: _sfold(one_name or names.get(keyof[L["uid"]], "")) for L in leaves}
+
+        def _un(t):
+            return _sfold(uname_of.get(t.get("unit"), ""))
+        for uid, ts in cands.items():
+            wn = want.get(uid, "")
+            best = (next((t for t in ts if wn and _un(t) == wn), None)
+                    or next((t for t in ts if wn and (wn in _un(t) or _un(t) in wn)), None) or ts[0])
+            existing[uid] = best
+            for t in ts:
+                if t is not best:
+                    for k in ("msp_uid", "msp_name", "msp_deps", "snet", "wbs"):
+                        t.pop(k, None)
+    by_uid, added, updated, moved = {}, 0, 0, 0
+    grp_unit = {}                       # ομάδα χρονοδιαγράμματος → θέση (ακόμα κι αν το μετονόμασες)
+    for L in msp_leaves(s, True):
+        if L["uid"] in existing and L["uid"] in keyof:
+            grp_unit.setdefault(keyof[L["uid"]], existing[L["uid"]].get("unit"))
+    for L in leaves:
+        ps, pe = L["start"], L["finish"]
+        t = existing.get(L["uid"])
+        uname = one_name or names.get(keyof[L["uid"]], "Γενικά")
+        if t is None:
+            uid_ = grp_unit.get(keyof[L["uid"]]) if upd and not one_name else None
+            if uid_ not in {u["id"] for u in p["units"]}:
+                uid_ = unit_id(uname)
+            # 🟰 υπάρχει ήδη στη θέση η ίδια εργασία χωρίς σύνδεση (π.χ. ευθυγράμμιση ή χειροκίνητη) → συνδέεται αυτή
+            kd = task_kind({"name": nice_name(L["name"])})
+            pool = [x for x in p["tasks"] if upd and x.get("unit") == uid_ and not x.get("msp_uid") and not x.get("general")
+                    and task_kind(x) == kd and not x.get("end") and (x.get("progress") or 0) < 100]
+            pool.sort(key=lambda x: (not x.get("aligned"), _task_touched(p, x)))
+            if pool:
+                t = pool[0]
+                t["msp_uid"] = L["uid"]
+                t.pop("aligned", None)
+                existing[L["uid"]] = t
+                updated += 1
+                t["msp_name"] = L["name"]
+                t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
+                t["snet"] = ps.isoformat()
+                t["wbs"] = L.get("wbs", "")
+                by_uid[L["uid"]] = t
+                continue
+            t = {"id": new_id(), "msp_uid": L["uid"], "name": nice_name(L["name"]), "weight": weights[L["uid"]],
+                 "unit": uid_}
+            lib = msp_lib_match(L["name"], library)
+            if lib:
+                t["category"] = lib.get("category", "")
+                t["uom"] = lib.get("uom", "")
+                t["checklist"] = [{"text": c, "done": False} for c in lib.get("checklist", [])]
+            migrate_task(t, p)
+            if upd:                     # ενημέρωση: η νέα εργασία μπαίνει δίπλα στην προηγούμενή της, η σειρά σου μένει
+                prev = None
+                for L2 in leaves:
+                    if L2["uid"] == L["uid"]:
+                        break
+                    if L2["uid"] in by_uid and by_uid[L2["uid"]].get("unit") == t["unit"]:
+                        prev = by_uid[L2["uid"]]
+                    elif L2["uid"] in existing and existing[L2["uid"]].get("unit") == t["unit"]:
+                        prev = existing[L2["uid"]]
+                same = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == t["unit"]]
+                k = (p["tasks"].index(prev) + 1) if prev in p["tasks"] else ((same[-1] + 1) if same else len(p["tasks"]))
+                p["tasks"].insert(k, t)
+            else:
+                p["tasks"].append(t)
+            added += 1
+        else:
+            if t.get("plan_start") != ps.isoformat() or t.get("plan_end") != pe.isoformat():
+                moved += 1
+            if nice_name(L["name"]) != nice_name(t.get("msp_name", L["name"])):   # άλλαξε στο MS Project
+                t["name"] = nice_name(L["name"])
+            updated += 1
+        t["msp_name"] = L["name"]
+        t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
+        t["snet"] = ps.isoformat()          # οι ημερομηνίες του χρονοδιαγράμματος μένουν (οι συνδέσεις μόνο σπρώχνουν αργότερα)
+        t["wbs"] = L.get("wbs", "")
+        if opts.get("progress", True) and L["pct"] > 0 and not t.get("start"):
+            t["start"] = (L["act_start"] or ps).isoformat()
+            if L["pct"] >= 100:
+                t["end"] = (L["act_finish"] or pe).isoformat()
+                t["progress"] = 100
+            else:
+                t["progress"] = min(99, L["pct"])
+        by_uid[L["uid"]] = t
+    leaf_of = {}
+    by = {x["uid"]: x for x in s["tasks"]}
+    for L in leaves:
+        for a in L["parents"]:
+            leaf_of.setdefault(a, []).append(L["uid"])
+    ref = dict(existing)                # για συνδέσεις και με εργασίες που δεν ενημερώθηκαν (ξετσεκαρισμένες)
+    ref.update(by_uid)
+    for L in leaves:
+        deps, links = [], {}
+        lk = {u: (ty, lag) for u, ty, lag in L.get("links") or []}
+        for u in L["preds"]:
+            for v in ([u] if u in ref else leaf_of.get(u, []) if by.get(u, {}).get("summary") else []):
+                if v in ref and ref[v]["id"] not in deps and v != L["uid"]:
+                    deps.append(ref[v]["id"])
+                    ty, lag = lk.get(u, ("FS", 0))
+                    if ty != "FS" or lag:
+                        links[ref[v]["id"]] = {"t": ty, "lag": int(round(lag))}
+        t = by_uid[L["uid"]]
+        # οι δικές σου συνδέσεις μένουν· αντικαθίστανται μόνο όσες είχαν έρθει από το χρονοδιάγραμμα
+        if "msp_deps" in t:
+            old_msp = set(t["msp_deps"])
+        else:                           # παλιά εισαγωγή: όσες δείχνουν σε εργασίες του χρονοδιαγράμματος
+            msp_ids = {x["id"] for x in p["tasks"] if x.get("msp_uid")}
+            old_msp = {d for d in t.get("deps", []) if d in msp_ids}
+        mine = [d for d in t.get("deps", []) if d not in old_msp and d not in deps]
+        my_links = {d: v for d, v in (t.get("links") or {}).items() if d in mine}
+        t["deps"] = deps + mine
+        links.update(my_links)
+        t["links"] = links
+        t["msp_deps"] = deps
+    if not upd:
+        order = {L["uid"]: i for i, L in enumerate(leaves)}
+        p["tasks"].sort(key=lambda t: (0, order[t["msp_uid"]]) if t.get("msp_uid") in order else (1, 0))
+    known = {L["uid"] for L in msp_leaves(s, True)}
+    gone = sum(1 for t in p["tasks"] if t.get("msp_uid") and t["msp_uid"] not in known)
+    used = {t.get("unit") for t in p["tasks"]}
+    if len(p["units"]) > 1 and not upd:
+        p["units"] = [u for u in p["units"] if u["id"] in used] or p["units"][:1]
+    if not p["units"]:
+        p["units"] = [{"id": new_id(), "name": "Γενικά"}]
+    al_add, al_del = align_units(p)
+    hol = [d for d, _n in s.get("holidays", [])]
+    p["auto_sched"] = True
+    if s.get("work_time") and (not upd or not p.get("work_hours")):
+        wh = dict(DEFAULT_HOURS)
+        wh.update(s["work_time"])
+        p["work_hours"] = wh
+    if not upd:
+        p["auto_weight"] = opts.get("weights", "dur") == "dur"
+    p["schedule"] = {"title": s.get("title", ""), "start": (s.get("start") or min(L["start"] for L in leaves)).isoformat(),
+                     "finish": (s.get("finish") or max(L["finish"] for L in leaves)).isoformat(),
+                     "status": s["status"].isoformat() if s.get("status") else "",
+                     "file": opts.get("file", ""), "mtime": opts.get("mtime", 0),
+                     "imported": dt.datetime.now().isoformat(timespec="seconds"), "tasks": len(leaves),
+                     "holidays": [d.isoformat() for d in hol][:400]}
+    return {"added": added, "updated": updated, "moved": moved, "gone": gone, "units": len(p["units"]),
+            "tasks": len(leaves), "day_mode": mode, "aligned": al_add, "dedup": al_del}
+
+
+# ════════════════════════════════════════════════════════════════════
+# 📥 Εισαγωγή από SiteDiary – χωρίς Qt: PC ΚΑΙ server (web & κινητό)
+# ════════════════════════════════════════════════════════════════════
+
+SD_EMBED = "SITEDIARY1:"
+
+
+def ds_unembed(subj):
+    import zlib, base64
+    subj = str(subj or "")
+    for pre in (DS_EMBED, SD_EMBED):
+        if subj.startswith(pre):
+            try:
+                return pre, json.loads(zlib.decompress(base64.b64decode(subj[len(pre):])).decode("utf-8"))
+            except Exception:
+                return None, None
+    return None, None
+
+
+def ds_import_payload(p, payload, kind):
+    """Δεδομένα SiteDiary / SiteLeader (από PDF ή βάση) → διορθώσεις ημερών του έργου. Επιστρέφει πλήθος ημερών."""
+    daily = p.setdefault("daily", {})
+    n = 0
+    if kind == SD_EMBED:                 # ένα φύλλο SiteDiary
+        days = {payload.get("day"): dict(payload.get("diary") or {}, sheet_no=payload.get("sheet_no"))}
+        proj = payload.get("project") or {}
+        proj = {"name": proj.get("project_name"), "location": proj.get("location"), "client": proj.get("client"),
+                "contractor": proj.get("contractor"), "contract_no": proj.get("contract_no"),
+                "supervisor": proj.get("supervisor"), "site_manager": proj.get("site_manager")}
+    else:
+        days = payload.get("days") or {}
+        proj = payload.get("project") or {}
+    for k, v in proj.items():
+        if v and not p.get(k) and k != "name":
+            p[k] = v
+    for iso, dd in days.items():
+        if not parse_date(iso):
+            continue
+        o = daily.setdefault(iso, {})
+        for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
+            if dd.get(k) not in (None, ""):
+                o[k] = dd[k]
+        for k in ("staff", "equipment"):
+            if dd.get(k):
+                o[k] = dd[k]
+        tx = dict(o.get("texts") or {})
+        for k, v in (dd.get("texts") or {}).items():
+            if (v or "").strip():
+                tx[k] = v
+        if tx:
+            o["texts"] = tx
+        o["src"] = kind.rstrip(":")
+        n += 1
+    return n
+
+
+def sitediary_projects(db_path):
+    import sqlite3
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return [(r[0], r[1], r[2]) for r in con.execute(
+            "SELECT p.id, p.name, (SELECT COUNT(*) FROM diaries d WHERE d.project_id=p.id) FROM projects p "
+            "ORDER BY p.id DESC")]
+    finally:
+        con.close()
+
+
+def sitediary_import(store, p, db_path, sd_pid):
+    """📥 Όλο ένα έργο του SiteDiary: στοιχεία, λογότυπα, υπογραφές, φύλλα, φωτογραφίες, γλωσσάρι."""
+    import sqlite3
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        r = con.execute("SELECT name, data FROM projects WHERE id=?", (sd_pid,)).fetchone()
+        pd_ = json.loads(r["data"] or "{}") if r else {}
+        for k_sd, k_sl in (("location", "location"), ("client", "client"), ("contractor", "contractor"),
+                           ("contract_no", "contract_no"), ("supervisor", "supervisor"),
+                           ("site_manager", "site_manager")):
+            if pd_.get(k_sd) and not p.get(k_sl):
+                p[k_sl] = pd_[k_sd]
+        if pd_.get("hours") and not p.get("sheet_hours"):
+            p["sheet_hours"] = pd_["hours"]
+        sig = p.setdefault("sig", {})
+        for side in ("left", "right"):
+            s = sig.setdefault(side, {})
+            for k in ("title", "company", "name", "role"):
+                v = pd_.get(f"sig_{side}_{k}")
+                if v and not s.get(k):
+                    s[k] = v
+        pdir = store.photo_dir(p["id"])
+        for row in con.execute("SELECT slot, filename, data FROM images WHERE project_id=?", (sd_pid,)):
+            if not row["data"]:
+                continue
+            ext = os.path.splitext(row["filename"] or "")[1].lower() or ".png"
+            name = f"sd_{row['slot']}_{new_id()}{ext}"
+            with open(os.path.join(pdir, name), "wb") as f:
+                f.write(bytes(row["data"]))
+            rel = f"photos/{p['id']}/{name}"
+            if row["slot"] == "contractor_logo" and not p.get("logo"):
+                p["logo"] = rel
+            elif row["slot"] == "client_logo" and not p.get("client_logo"):
+                p["client_logo"] = rel
+            elif row["slot"] in ("sig_left_img", "sig_right_img"):
+                side = row["slot"].split("_")[1]
+                if not sig[side].get("img"):
+                    sig[side]["img"] = rel
+        n = 0
+        for row in con.execute("SELECT day, sheet_no, data FROM diaries WHERE project_id=? ORDER BY day", (sd_pid,)):
+            dd = json.loads(row["data"] or "{}")
+            dd["sheet_no"] = row["sheet_no"]
+            n += ds_import_payload(p, {"days": {row["day"]: dd}}, "SITEDIARY:")
+        daily = p.setdefault("daily", {})
+        for row in con.execute("SELECT day, filename, caption, data FROM photos WHERE project_id=? ORDER BY day, idx, id",
+                               (sd_pid,)):
+            o = daily.setdefault(row["day"], {})
+            name = f"sd_{new_id()}.jpg"
+            with open(os.path.join(pdir, name), "wb") as f:
+                f.write(bytes(row["data"]))
+            o.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "caption": row["caption"] or ""})
+        g = store.data.setdefault("glossary", {})
+        try:
+            for row in con.execute("SELECT src_norm, lang, src, dst, kind FROM glossary"):
+                gl = g.setdefault(row["lang"], {})
+                k = ds_fold(row["src"] or row["src_norm"])
+                if k not in gl or row["kind"] == "user":
+                    gl[k] = {"s": row["src"] or row["src_norm"], "t": row["dst"], "k": row["kind"]}
+        except Exception:
+            log_quiet()
+        return n
+    finally:
+        con.close()
+
+
+def ds_read_pdf(path):
+    """Ενσωματωμένα δεδομένα από PDF του SiteDiary ή του SiteLeader → (είδος, δεδομένα)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        _pip_install(["pypdf"])
+        from pypdf import PdfReader
+    meta = PdfReader(path).metadata or {}
+    return ds_unembed(meta.get("/Subject") or "")
+
+
 def cli_main(argv):
     def opt(name, default=None):
         if name in argv:
@@ -11140,7 +12253,6 @@ def draw_units_bar(fig, c, tasks):
 # ════════════════════════════════════════════════════════════════════
 import re
 _re_greek = re.compile("[Ͱ-Ͽἀ-῿]")
-SD_EMBED = "SITEDIARY1:"
 
 
 # Γλωσσάρι εργοταξίου (από το SiteDiary) – αγγλικά ↔ ελληνικά
@@ -11357,55 +12469,10 @@ class DataTranslator:
 
 
 
-def ds_unembed(subj):
-    import zlib, base64
-    subj = str(subj or "")
-    for pre in (DS_EMBED, SD_EMBED):
-        if subj.startswith(pre):
-            try:
-                return pre, json.loads(zlib.decompress(base64.b64decode(subj[len(pre):])).decode("utf-8"))
-            except Exception:
-                return None, None
-    return None, None
 
 
 
 
-def ds_import_payload(p, payload, kind):
-    """Δεδομένα SiteDiary / SiteLeader (από PDF ή βάση) → διορθώσεις ημερών του έργου. Επιστρέφει πλήθος ημερών."""
-    daily = p.setdefault("daily", {})
-    n = 0
-    if kind == SD_EMBED:                 # ένα φύλλο SiteDiary
-        days = {payload.get("day"): dict(payload.get("diary") or {}, sheet_no=payload.get("sheet_no"))}
-        proj = payload.get("project") or {}
-        proj = {"name": proj.get("project_name"), "location": proj.get("location"), "client": proj.get("client"),
-                "contractor": proj.get("contractor"), "contract_no": proj.get("contract_no"),
-                "supervisor": proj.get("supervisor"), "site_manager": proj.get("site_manager")}
-    else:
-        days = payload.get("days") or {}
-        proj = payload.get("project") or {}
-    for k, v in proj.items():
-        if v and not p.get(k) and k != "name":
-            p[k] = v
-    for iso, dd in days.items():
-        if not parse_date(iso):
-            continue
-        o = daily.setdefault(iso, {})
-        for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
-            if dd.get(k) not in (None, ""):
-                o[k] = dd[k]
-        for k in ("staff", "equipment"):
-            if dd.get(k):
-                o[k] = dd[k]
-        tx = dict(o.get("texts") or {})
-        for k, v in (dd.get("texts") or {}).items():
-            if (v or "").strip():
-                tx[k] = v
-        if tx:
-            o["texts"] = tx
-        o["src"] = kind.rstrip(":")
-        n += 1
-    return n
 
 
 def sitediary_db_paths():
@@ -11419,92 +12486,10 @@ def sitediary_db_paths():
     return cands
 
 
-def sitediary_projects(db_path):
-    import sqlite3
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
-        return [(r[0], r[1], r[2]) for r in con.execute(
-            "SELECT p.id, p.name, (SELECT COUNT(*) FROM diaries d WHERE d.project_id=p.id) FROM projects p "
-            "ORDER BY p.id DESC")]
-    finally:
-        con.close()
 
 
-def sitediary_import(store, p, db_path, sd_pid):
-    """📥 Όλο ένα έργο του SiteDiary: στοιχεία, λογότυπα, υπογραφές, φύλλα, φωτογραφίες, γλωσσάρι."""
-    import sqlite3
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    try:
-        r = con.execute("SELECT name, data FROM projects WHERE id=?", (sd_pid,)).fetchone()
-        pd_ = json.loads(r["data"] or "{}") if r else {}
-        for k_sd, k_sl in (("location", "location"), ("client", "client"), ("contractor", "contractor"),
-                           ("contract_no", "contract_no"), ("supervisor", "supervisor"),
-                           ("site_manager", "site_manager")):
-            if pd_.get(k_sd) and not p.get(k_sl):
-                p[k_sl] = pd_[k_sd]
-        if pd_.get("hours") and not p.get("sheet_hours"):
-            p["sheet_hours"] = pd_["hours"]
-        sig = p.setdefault("sig", {})
-        for side in ("left", "right"):
-            s = sig.setdefault(side, {})
-            for k in ("title", "company", "name", "role"):
-                v = pd_.get(f"sig_{side}_{k}")
-                if v and not s.get(k):
-                    s[k] = v
-        pdir = store.photo_dir(p["id"])
-        for row in con.execute("SELECT slot, filename, data FROM images WHERE project_id=?", (sd_pid,)):
-            if not row["data"]:
-                continue
-            ext = os.path.splitext(row["filename"] or "")[1].lower() or ".png"
-            name = f"sd_{row['slot']}_{new_id()}{ext}"
-            with open(os.path.join(pdir, name), "wb") as f:
-                f.write(bytes(row["data"]))
-            rel = f"photos/{p['id']}/{name}"
-            if row["slot"] == "contractor_logo" and not p.get("logo"):
-                p["logo"] = rel
-            elif row["slot"] == "client_logo" and not p.get("client_logo"):
-                p["client_logo"] = rel
-            elif row["slot"] in ("sig_left_img", "sig_right_img"):
-                side = row["slot"].split("_")[1]
-                if not sig[side].get("img"):
-                    sig[side]["img"] = rel
-        n = 0
-        for row in con.execute("SELECT day, sheet_no, data FROM diaries WHERE project_id=? ORDER BY day", (sd_pid,)):
-            dd = json.loads(row["data"] or "{}")
-            dd["sheet_no"] = row["sheet_no"]
-            n += ds_import_payload(p, {"days": {row["day"]: dd}}, "SITEDIARY:")
-        daily = p.setdefault("daily", {})
-        for row in con.execute("SELECT day, filename, caption, data FROM photos WHERE project_id=? ORDER BY day, idx, id",
-                               (sd_pid,)):
-            o = daily.setdefault(row["day"], {})
-            name = f"sd_{new_id()}.jpg"
-            with open(os.path.join(pdir, name), "wb") as f:
-                f.write(bytes(row["data"]))
-            o.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "caption": row["caption"] or ""})
-        g = store.data.setdefault("glossary", {})
-        try:
-            for row in con.execute("SELECT src_norm, lang, src, dst, kind FROM glossary"):
-                gl = g.setdefault(row["lang"], {})
-                k = ds_fold(row["src"] or row["src_norm"])
-                if k not in gl or row["kind"] == "user":
-                    gl[k] = {"s": row["src"] or row["src_norm"], "t": row["dst"], "k": row["kind"]}
-        except Exception:
-            log_quiet()
-        return n
-    finally:
-        con.close()
 
 
-def ds_read_pdf(path):
-    """Ενσωματωμένα δεδομένα από PDF του SiteDiary ή του SiteLeader → (είδος, δεδομένα)."""
-    try:
-        from pypdf import PdfReader
-    except ImportError:
-        _pip_install(["pypdf"])
-        from pypdf import PdfReader
-    meta = PdfReader(path).metadata or {}
-    return ds_unembed(meta.get("/Subject") or "")
 
 
 
@@ -11534,879 +12519,60 @@ MSP_EXT = ("mpp", "mpt", "mpx", "xml", "xer", "pmxml", "pp", "pod", "gan", "plan
 MSP_FILTER = ("Χρονοδιάγραμμα (" + " ".join(f"*.{e} *.{e.upper()}" for e in MSP_EXT) +
               ");;MS Project (*.mpp *.xml *.mpx);;Όλα τα αρχεία (*.*)")
 
-_MSP_HELPER = r'''
-import sys
-import mpxj, jpype
-jpype.startJVM(convertStrings=True)
-try:
-    from org.mpxj.reader import UniversalProjectReader
-    from org.mpxj.mspdi import MSPDIWriter
-except Exception:
-    from net.sf.mpxj.reader import UniversalProjectReader
-    from net.sf.mpxj.mspdi import MSPDIWriter
-p = None
-cs = sys.argv[3] if len(sys.argv) > 3 else ""
-if cs and sys.argv[1].lower().endswith(".xer"):
-    # Primavera XER: η κωδικοποίηση βρέθηκε αυτόματα (UTF-8 / Windows-1253 ελληνικά / …)
-    try:
-        try:
-            from org.mpxj.primavera import PrimaveraXERFileReader
-        except Exception:
-            from net.sf.mpxj.primavera import PrimaveraXERFileReader
-        from java.nio.charset import Charset
-        r = PrimaveraXERFileReader()
-        try:
-            r.setCharset(Charset.forName(cs))
-        except Exception:
-            r.setEncoding(cs)
-        p = r.read(sys.argv[1])
-    except Exception as ex:
-        sys.stderr.write("XER charset fallback: %s\n" % ex)
-        p = None
-elif cs and sys.argv[1].lower().endswith(".mpx"):
-    try:
-        try:
-            from org.mpxj.mpx import MPXReader
-        except Exception:
-            from net.sf.mpxj.mpx import MPXReader
-        from java.nio.charset import Charset
-        r = MPXReader()
-        r.setCharset(Charset.forName(cs))
-        p = r.read(sys.argv[1])
-    except Exception as ex:
-        sys.stderr.write("MPX charset fallback: %s\n" % ex)
-        p = None
-if p is None:
-    p = UniversalProjectReader().read(sys.argv[1])
-if p is None:
-    sys.stderr.write("UNSUPPORTED")
-    sys.exit(3)
-MSPDIWriter().write(p, sys.argv[2])
-'''
-
-
-def detect_text_encoding(path):
-    """Αυτόματη αναγνώριση κωδικοποίησης αρχείου κειμένου (XER/MPX/CSV): BOM → UTF-8 → ελληνικά Windows-1253 →
-    ISO-8859-7 → Windows-1252. Επιστρέφει όνομα charset για Java/Python."""
-    try:
-        with open(path, "rb") as fh:
-            b = fh.read(4 * 1024 * 1024)
-    except Exception:
-        return "UTF-8"
-    if b.startswith(b"\xef\xbb\xbf"):
-        return "UTF-8"
-    if b.startswith(b"\xff\xfe") or b.startswith(b"\xfe\xff"):
-        return "UTF-16"
-    try:
-        b.decode("utf-8")
-        return "UTF-8"
-    except UnicodeDecodeError:
-        pass
-    hi = sum(1 for c in b if c >= 0x80)
-    if not hi:
-        return "UTF-8"
-
-    def greek_share(enc):
-        try:
-            t = b.decode(enc, errors="strict")
-        except UnicodeDecodeError:
-            t = b.decode(enc, errors="replace")
-            bad = t.count("\ufffd")
-        else:
-            bad = 0
-        g = sum(1 for ch in t if "\u0370" <= ch <= "\u03ff")
-        return g - 5 * bad
-    best = max((("windows-1253", greek_share("cp1253")), ("ISO-8859-7", greek_share("iso-8859-7"))),
-               key=lambda x: x[1])
-    if best[1] > hi * 0.5:
-        return best[0]
-    return "windows-1252"
-
-
-def _msp_dt(s):
-    try:
-        return dt.datetime.fromisoformat(str(s)[:19]).date() if s else None
-    except Exception:
-        return parse_date(s)
-
-
-def _xml_dur_min(s):
-    import re
-    m = re.match(r"-?PT(\d+(?:\.\d+)?)H(\d+(?:\.\d+)?)M(\d+(?:\.\d+)?)S", s or "")
-    return float(m.group(1)) * 60 + float(m.group(2)) + float(m.group(3)) / 60 if m else 0.0
-
 
-def msp_parse_xml(path):
-    """MS Project XML (MSPDI) → dict με εργασίες, ημερομηνίες, ημερολόγιο."""
-    import xml.etree.ElementTree as ET
-    root = ET.parse(path).getroot()
-    tag = root.tag.rsplit("}", 1)[-1]
-    if tag != "Project":
-        raise ValueError("NOT_MSPDI")
-    ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
-
-    def g(el, name):
-        x = el.find(ns + name)
-        return (x.text or "").strip() if x is not None and x.text else ""
-
-    mpd = float(g(root, "MinutesPerDay") or 480) or 480
-    out = {"title": g(root, "Title") or g(root, "Name") or os.path.splitext(os.path.basename(path))[0],
-           "start": _msp_dt(g(root, "StartDate")), "finish": _msp_dt(g(root, "FinishDate")),
-           "status": _msp_dt(g(root, "StatusDate")), "sat": None, "sun": None, "holidays": [], "tasks": []}
-    cals = {g(c, "UID"): c for c in root.iter(ns + "Calendar")}
-
-    def week(cal, depth=0):
-        sat = sun = None
-        for wd in cal.iter(ns + "WeekDay"):
-            if wd.find(ns + "TimePeriod") is not None:
-                continue
-            t, w = g(wd, "DayType"), g(wd, "DayWorking")
-            if t == "1":
-                sun = w == "1"
-            elif t == "7":
-                sat = w == "1"
-        base = cals.get(g(cal, "BaseCalendarUID"))
-        if (sat is None or sun is None) and base is not None and depth < 5:
-            bs, bu = week(base, depth + 1)
-            sat = bs if sat is None else sat
-            sun = bu if sun is None else sun
-        return sat, sun
-
-    cal = cals.get(g(root, "CalendarUID"))
-
-    def work_time(c_, depth=0):
-        """Ωράριο εργάσιμης ημέρας (π.χ. 08:00–17:00 με 1 ώρα διάλειμμα) από το ημερολόγιο."""
-        for wd in c_.iter(ns + "WeekDay"):
-            if g(wd, "DayWorking") != "1" or g(wd, "DayType") in ("0", "1", "7"):
-                continue
-            spans = []
-            for wt in wd.iter(ns + "WorkingTime"):
-                a_, b_ = g(wt, "FromTime")[:5], g(wt, "ToTime")[:5]
-                if a_ and b_:
-                    spans.append((a_, b_))
-            if spans:
-                mins = sum(_hm(b_, "17:00") - _hm(a_, "08:00") for a_, b_ in spans)
-                st_, en_ = min(a_ for a_, _ in spans), max(b_ for _, b_ in spans)
-                return {"start": st_, "end": en_ if en_ != "00:00" else "24:00",
-                        "break": max(0, _hm(en_, "17:00") - _hm(st_, "08:00") - mins)}
-        base = cals.get(g(c_, "BaseCalendarUID"))
-        return work_time(base, depth + 1) if base is not None and depth < 5 else None
-    if cal is not None:
-        out["sat"], out["sun"] = week(cal)
-        try:
-            out["work_time"] = work_time(cal)
-        except Exception:
-            out["work_time"] = None
-        for ex in cal.iter(ns + "Exception"):
-            if g(ex, "DayWorking") == "0":
-                tp = ex.find(ns + "TimePeriod")
-                if tp is not None:
-                    d1, d2 = _msp_dt(g(tp, "FromDate")), _msp_dt(g(tp, "ToDate"))
-                    if d1 and d2 and (d2 - d1).days < 40:
-                        while d1 <= d2:
-                            out["holidays"].append((d1, g(ex, "Name")))
-                            d1 += dt.timedelta(days=1)
-    res = {g(r, "UID"): g(r, "Name") for r in root.iter(ns + "Resource") if g(r, "Name")}
-    t_res = {}
-    for a in root.iter(ns + "Assignment"):
-        rn = res.get(g(a, "ResourceUID"))
-        if rn:
-            t_res.setdefault(g(a, "TaskUID"), [])
-            if rn not in t_res[g(a, "TaskUID")]:
-                t_res[g(a, "TaskUID")].append(rn)
-    stack = []
-    rows = []
-    for t in root.iter(ns + "Task"):
-        uid = g(t, "UID")
-        if not uid or g(t, "IsNull") == "1":
-            continue
-        rows.append((int(g(t, "ID") or 0), t))
-    rows.sort(key=lambda x: x[0])
-    for _, t in rows:
-        lvl = int(g(t, "OutlineLevel") or 0)
-        while stack and stack[-1][0] >= lvl:
-            stack.pop()
-        uid = g(t, "UID")
-        d = {"uid": uid, "id": g(t, "ID"), "wbs": g(t, "WBS") or g(t, "OutlineNumber"),
-             "name": " ".join(g(t, "Name").split()), "level": lvl,
-             "summary": g(t, "Summary") == "1", "milestone": g(t, "Milestone") == "1",
-             "start": _msp_dt(g(t, "Start")), "finish": _msp_dt(g(t, "Finish")),
-             "days": round(_xml_dur_min(g(t, "Duration")) / mpd, 2),
-             "pct": int(float(g(t, "PercentComplete") or 0)),
-             "act_start": _msp_dt(g(t, "ActualStart")), "act_finish": _msp_dt(g(t, "ActualFinish")),
-             "preds": [g(pl, "PredecessorUID") for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
-             "links": [[g(pl, "PredecessorUID"), {"0": "FF", "1": "FS", "2": "SF", "3": "SS"}.get(g(pl, "Type") or "1", "FS"),
-                        round(float(g(pl, "LinkLag") or 0) / 10.0 / mpd, 1)]
-                       for pl in t.findall(ns + "PredecessorLink") if g(pl, "PredecessorUID")],
-             "parents": [s[1] for s in stack], "notes": g(t, "Notes"),
-             "critical": g(t, "Critical") == "1", "res": t_res.get(uid, []), "bl_start": None, "bl_finish": None}
-        for bl in t.findall(ns + "Baseline"):
-            if (g(bl, "Number") or "0") == "0":
-                d["bl_start"], d["bl_finish"] = _msp_dt(g(bl, "Start")), _msp_dt(g(bl, "Finish"))
-        out["tasks"].append(d)
-        stack.append((lvl, uid))
-    return out
-
-
-def _java_major(java):
-    try:
-        r = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=30,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
-        import re
-        m = re.search(r'version "(\d+)(?:\.(\d+))?', r.stderr + r.stdout)
-        if not m:
-            return 0
-        a = int(m.group(1))
-        return int(m.group(2) or 0) if a == 1 else a
-    except Exception:
-        return 0
-
-
-def _java_home_of(java):
-    try:
-        r = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True, timeout=30,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
-        for ln in (r.stderr + r.stdout).splitlines():
-            if "java.home =" in ln:
-                return ln.split("=", 1)[1].strip()
-    except Exception:
-        log_quiet()
-    return os.path.dirname(os.path.dirname(os.path.realpath(java)))
-
-
-def msp_java_home():
-    """Java ≥ 11 που υπάρχει ήδη (δικό μας ή του συστήματος) – αλλιώς None."""
-    exe = "java.exe" if os.name == "nt" else "java"
-    own = os.path.join(local_dir(), "java")
-    if os.path.isdir(own):
-        for r, _d, files in os.walk(own):
-            if exe in files and os.path.basename(r) == "bin":
-                return os.path.dirname(r)
-    cands = []
-    if os.environ.get("JAVA_HOME"):
-        cands.append(os.path.join(os.environ["JAVA_HOME"], "bin", exe))
-    w = shutil.which("java")
-    if w:
-        cands.append(w)
-    for j in cands:
-        if os.path.isfile(j) and _java_major(j) >= 11:
-            return _java_home_of(j)
-    return None
-
-
-def msp_download_java(cb=None):
-    """Κατεβάζει φορητό Java (Eclipse Temurin JRE 21, ~45 MB) στον φάκελο της εφαρμογής – μία φορά."""
-    import platform
-    import tarfile
-    import zipfile
-    osn = {"nt": "windows"}.get(os.name) or ("mac" if sys.platform == "darwin" else "linux")
-    mach = platform.machine().lower()
-    arch = "aarch64" if mach in ("arm64", "aarch64") else ("arm" if mach.startswith("arm") else "x64")
-    urls = [f"https://api.adoptium.net/v3/binary/latest/21/ga/{osn}/{arch}/jre/hotspot/normal/eclipse?project=jdk"]
-    try:
-        rel = http_json("https://api.github.com/repos/adoptium/temurin21-binaries/releases/latest")
-        key = f"jre_{arch}_{osn}_hotspot"
-        for a in rel.get("assets", []):
-            n = a.get("name", "")
-            if key in n and (n.endswith(".zip") or n.endswith(".tar.gz")):
-                urls.append(a["browser_download_url"])
-    except Exception:
-        log_quiet()
-    dest = os.path.join(local_dir(), "java")
-    tmp = os.path.join(local_dir(), "java_download.tmp")
-    last = None
-    for url in urls:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
-                total = int(r.headers.get("Content-Length") or 0)
-                got = 0
-                while True:
-                    b = r.read(1 << 16)
-                    if not b:
-                        break
-                    fh.write(b)
-                    got += len(b)
-                    if cb:
-                        cb(f"Κατέβασμα Java… {got / 1e6:.0f}" + (f" / {total / 1e6:.0f} MB" if total else " MB"),
-                           int(got * 100 / total) if total else None)
-            if cb:
-                cb("Αποσυμπίεση Java…", None)
-            shutil.rmtree(dest, ignore_errors=True)
-            os.makedirs(dest, exist_ok=True)
-            if zipfile.is_zipfile(tmp):
-                with zipfile.ZipFile(tmp) as z:
-                    z.extractall(dest)
-            else:
-                with tarfile.open(tmp) as z:
-                    z.extractall(dest)
-            os.remove(tmp)
-            if os.name != "nt":
-                for r_, _d, files in os.walk(dest):
-                    if os.path.basename(r_) == "bin":
-                        for f in files:
-                            os.chmod(os.path.join(r_, f), 0o755)
-            h = msp_java_home()
-            if h:
-                return h
-        except Exception as ex:
-            last = ex
-    raise RuntimeError(f"Δεν κατέβηκε το Java ({last}). Ελέγξτε τη σύνδεση internet.")
-
-
-def _py_console():
-    py = sys.executable
-    if os.name == "nt" and os.path.basename(py).lower() == "pythonw.exe":
-        c = os.path.join(os.path.dirname(py), "python.exe")
-        if os.path.isfile(c):
-            py = c
-    return py
-
-
-def msp_convert(path, cb=None):
-    """Οποιοδήποτε χρονοδιάγραμμα → MS Project XML (μέσω MPXJ). Επιστρέφει τη διαδρομή του XML."""
-    importlib.invalidate_caches()
-    if importlib.util.find_spec("mpxj") is None or importlib.util.find_spec("jpype") is None:
-        if cb:
-            cb("Εγκατάσταση αναγνώστη MS Project (μία φορά, 1–2 λεπτά)…", None)
-        if not _pip_install(["mpxj", "JPype1"]):
-            raise RuntimeError("Δεν εγκαταστάθηκε το πακέτο «mpxj». Χρειάζεται internet.")
-        try:
-            site.addsitedir(site.getusersitepackages())
-        except Exception:
-            log_quiet()
-    home = msp_java_home()
-    if not home:
-        if cb:
-            cb("Κατέβασμα Java (μία φορά, ~45 MB)…", 0)
-        home = msp_download_java(cb)
-    if cb:
-        cb("Ανάγνωση χρονοδιαγράμματος…", None)
-    import tempfile
-    tdir = tempfile.mkdtemp(prefix="siteleader_msp_")
-    out = os.path.join(tdir, "schedule.xml")
-    env = dict(os.environ, JAVA_HOME=home)
-    env["PATH"] = os.path.join(home, "bin") + os.pathsep + env.get("PATH", "")
-    cs = detect_text_encoding(path) if path.lower().endswith((".xer", ".mpx")) else ""
-    r = subprocess.run([_py_console(), "-c", _MSP_HELPER, os.path.abspath(path), out] + ([cs] if cs else []),
-                       capture_output=True, text=True,
-                       cwd=tdir, env=env, timeout=300, creationflags=0x08000000 if os.name == "nt" else 0)
-    if r.returncode == 3:
-        raise RuntimeError("Η μορφή του αρχείου δεν αναγνωρίστηκε.")
-    if r.returncode != 0 or not os.path.isfile(out):
-        err = [ln for ln in (r.stderr or "").splitlines() if ln.strip() and "Log4j" not in ln]
-        if any("password" in ln.lower() for ln in err):
-            raise RuntimeError("Το αρχείο έχει κωδικό. Ανοίξτε το στο MS Project και αποθηκεύστε το χωρίς κωδικό.")
-        raise RuntimeError("Σφάλμα ανάγνωσης:\n" + "\n".join(err[-6:]))
-    return out
-
-
-def msp_read(path, cb=None):
-    """Διαβάζει .mpp/.xml/.mpx/.xer… → dict χρονοδιαγράμματος."""
-    if path.lower().endswith(".xml"):
-        try:
-            return msp_parse_xml(path)
-        except ValueError:
-            pass
-    xmlp = msp_convert(path, cb)
-    try:
-        return msp_parse_xml(xmlp)
-    finally:
-        shutil.rmtree(os.path.dirname(xmlp), ignore_errors=True)
-
-
-_MSP_DATES = ("start", "finish", "status")
-_MSP_TDATES = ("start", "finish", "act_start", "act_finish", "bl_start", "bl_finish")
-
-
-def _msp_dump(s):
-    def iso(v):
-        return v.isoformat() if isinstance(v, dt.date) else v
-    out = {k: iso(v) for k, v in s.items() if k not in ("tasks", "holidays")}
-    out["holidays"] = [[iso(d), n] for d, n in s.get("holidays", [])]
-    out["tasks"] = [{k: iso(v) for k, v in t.items()} for t in s["tasks"]]
-    return out
-
-
-def _msp_load(d):
-    s = dict(d)
-    for k in _MSP_DATES:
-        s[k] = parse_date(s.get(k))
-    s["holidays"] = [(parse_date(a), b) for a, b in d.get("holidays", [])]
-    s["tasks"] = []
-    for t in d["tasks"]:
-        t = dict(t)
-        for k in _MSP_TDATES:
-            t[k] = parse_date(t.get(k))
-        t.setdefault("critical", False)
-        t.setdefault("res", [])
-        s["tasks"].append(t)
-    return s
-
-
-def msp_read_cached(path, cb=None):
-    """Όπως msp_read, αλλά κρατά αντίγραφο: το ίδιο αρχείο ανοίγει αμέσως τη 2η φορά."""
-    import hashlib
-    ap = os.path.abspath(path)
-    st = os.stat(ap)
-    key = hashlib.sha1(ap.encode("utf-8")).hexdigest()[:16]
-    cdir = os.path.join(local_dir(), "msp_cache")
-    cf = os.path.join(cdir, key + ".json")
-    sig = [int(st.st_mtime), st.st_size, 5]
-    try:
-        with open(cf, "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-        if d.get("sig") == sig:
-            return _msp_load(d["s"])
-    except Exception:
-        log_quiet()
-    s = msp_read(ap, cb)
-    try:
-        os.makedirs(cdir, exist_ok=True)
-        with open(cf, "w", encoding="utf-8") as fh:
-            json.dump({"sig": sig, "path": ap, "s": _msp_dump(s)}, fh, ensure_ascii=False)
-    except Exception:
-        log_quiet()
-    return s
-
-
-def msp_gantt_pdf(path, s, rows, title="", linked=None):
-    """Gantt σε PDF A3 οριζόντιο (πολλές σελίδες). rows = λίστα εργασιών με τη σειρά που φαίνονται."""
-    import matplotlib
-    from matplotlib.figure import Figure
-    from matplotlib.backends.backend_pdf import PdfPages
-    import matplotlib.dates as md
-    rows = [t for t in rows if t.get("start") and t.get("finish")]
-    if not rows:
-        raise ValueError("Δεν υπάρχουν εργασίες για εκτύπωση")
-    d0 = min(t["start"] for t in rows) - dt.timedelta(days=2)
-    d1 = max(t["finish"] for t in rows) + dt.timedelta(days=3)
-    per = 42
-    n_pages = (len(rows) + per - 1) // per
-    sat_off, sun_off = s.get("sat") is False, s.get("sun") is not True
-    with PdfPages(path) as pdf:
-        for pg in range(n_pages):
-            chunk = rows[pg * per:(pg + 1) * per]
-            fig = Figure(figsize=(16.54, 11.69))
-            fig.subplots_adjust(left=0.36, right=0.985, top=0.9, bottom=0.06)
-            ax = fig.add_subplot(111)
-            fig.text(0.015, 0.965, " ".join((title or s.get("title") or "").split())[:150], fontsize=13, weight="bold")
-            fig.text(0.015, 0.94, f"{s['start']:%d/%m/%Y} → {s['finish']:%d/%m/%Y}   ·   {len(rows)} γραμμές   ·   "
-                     f"σελίδα {pg + 1}/{n_pages}   ·   {dt.datetime.now():%d/%m/%Y %H:%M}" if s.get("start") and s.get("finish")
-                     else f"σελίδα {pg + 1}/{n_pages}", fontsize=9, color="#555")
-            n = len(chunk)
-            d = d0
-            while d <= d1:
-                if (d.weekday() == 5 and sat_off) or (d.weekday() == 6 and sun_off):
-                    ax.axvspan(md.date2num(d), md.date2num(d + dt.timedelta(days=1)), color="#eef1f5", lw=0)
-                d += dt.timedelta(days=1)
-            from matplotlib.transforms import blended_transform_factory
-            tf = blended_transform_factory(fig.transFigure, ax.transData)
-            for x_, lab, ha in ((0.015, "Εργασία", "left"), (0.262, "Έναρξη – Λήξη", "left"), (0.352, "Διάρκ.", "right")):
-                ax.text(x_, per - 0.2, lab, transform=tf, ha=ha, va="bottom", fontsize=7.5, weight="bold", color="#1e3a5f",
-                        clip_on=False)
-            for i, t in enumerate(chunk):
-                y = per - 1 - i
-                x1, x2 = md.date2num(t["start"]), md.date2num(t["finish"] + dt.timedelta(days=1))
-                ind = "   " * max(0, t["level"] - 1)
-                fw = "bold" if t["summary"] else "normal"
-                txt = f"{ind}{t.get('wbs', '')}  {t['name']}".rstrip()
-                if i % 2 == 0:
-                    ax.axhspan(y - 0.5, y + 0.5, color="#f6f8fb", lw=0, zorder=0)
-                ax.text(0.015, y, (txt[:70] + "…") if len(txt) > 71 else txt, transform=tf,
-                        ha="left", va="center", fontsize=7, weight=fw, color="#222", clip_on=False)
-                ax.text(0.262, y, f"{t['start']:%d/%m/%y} – {t['finish']:%d/%m/%y}", transform=tf,
-                        ha="left", va="center", fontsize=6.6, color="#555", clip_on=False)
-                ax.text(0.352, y, f"{t['days']:g} ημ.", transform=tf, ha="right", va="center", fontsize=6.6,
-                        color="#555", clip_on=False)
-                if t["milestone"] or (not t["summary"] and t["days"] == 0):
-                    ax.scatter([x1], [y], marker="D", s=40, color="#1e3a5f", zorder=3)
-                elif t["summary"]:
-                    ax.barh(y, x2 - x1, left=x1, height=0.22, color="#34495e", zorder=2)
-                    ax.scatter([x1, x2], [y - 0.12, y - 0.12], marker="v", s=18, color="#34495e", zorder=3)
-                else:
-                    col = "#e74c3c" if t.get("critical") else "#2e86de"
-                    ax.barh(y, x2 - x1, left=x1, height=0.55, color=col, alpha=0.85, zorder=2)
-                    pct = (linked or {}).get(t["uid"], t.get("pct", 0)) or 0
-                    if pct:
-                        ax.barh(y, (x2 - x1) * min(100, pct) / 100, left=x1, height=0.22, color="#1e8449", zorder=3)
-                    if t.get("bl_start") and t.get("bl_finish") and (t["bl_start"], t["bl_finish"]) != (t["start"], t["finish"]):
-                        ax.barh(y - 0.38, md.date2num(t["bl_finish"] + dt.timedelta(days=1)) - md.date2num(t["bl_start"]),
-                                left=md.date2num(t["bl_start"]), height=0.12, color="#95a5a6", zorder=2)
-            td = dt.date.today()
-            if d0 <= td <= d1:
-                ax.axvline(md.date2num(td), color="#e74c3c", lw=1.2, ls="--", zorder=4)
-            ax.set_ylim(-0.6, per - 0.4)
-            ax.set_xlim(md.date2num(d0), md.date2num(d1))
-            ax.set_yticks([])
-            span = (d1 - d0).days
-            ax.xaxis.set_major_locator(md.MonthLocator() if span > 120 else md.WeekdayLocator(byweekday=0))
-            ax.xaxis.set_major_formatter(md.DateFormatter("%m/%Y" if span > 120 else "%d/%m"))
-            if span <= 60:
-                ax.xaxis.set_minor_locator(md.DayLocator())
-            ax.xaxis.tick_top()
-            ax.tick_params(axis="x", labelsize=7.5)
-            ax.grid(axis="x", color="#d5dbe3", lw=0.6)
-            for sp in ("right", "left", "bottom"):
-                ax.spines[sp].set_visible(False)
-            fig.text(0.985, 0.02, f"{APP_NAME} v{APP_VERSION} · {CREDIT}", ha="right", fontsize=7, color="#888")
-            pdf.savefig(fig)
-
-
-def msp_day_mode(s):
-    if s.get("sat") is None and s.get("sun") is None:
-        return None
-    if s.get("sun"):
-        return 0
-    return 1 if s.get("sat") else 2
-
-
-def msp_leaves(s, milestones=False):
-    """Εργασίες-φύλλα. Ομάδα (summary) που έχει από κάτω ΜΟΝΟ γραμμές χωρίς όνομα μετρά ως εργασία
-    (π.χ. «Τοποθέτηση ξυλοτύπου λαιμού βάσεων» με 2 ανώνυμες υπο-γραμμές)."""
-    kids = {}
-    for t in s["tasks"]:
-        if t.get("parents"):
-            kids.setdefault(t["parents"][-1], []).append(t)
-
-    def leaf(t):
-        if not t["summary"]:
-            return True
-        ks = kids.get(t["uid"], [])
-        return bool(ks) and all(not (k.get("name") or "").strip() for k in ks)
-    return [t for t in s["tasks"] if t["level"] >= 1 and leaf(t) and t["start"] and t["finish"]
-            and (t["name"] or "").strip() and (milestones or not (t["milestone"] or t["days"] == 0))]
-
-
-def _anc_short(name):
-    import re
-    m = re.search(r"\(([^()]{3,})\)\s*$", name or "")
-    return m.group(1).strip() if m else name
-
-
-def msp_unit_names(s, leaves):
-    """Ομάδα (γονικό summary) κάθε εργασίας → όνομα θεμελίου/ζώνης, μοναδικό."""
-    by = {t["uid"]: t for t in s["tasks"]}
-    chains = {}
-    for t in leaves:
-        ch = tuple(u for u in t["parents"] if u in by and by[u]["level"] >= 1)
-        chains[ch] = [by[u]["name"] for u in ch]
-    depth = {k: 1 for k in chains}
-
-    def label(k):
-        names = chains[k]
-        if not names:
-            return "Γενικά"
-        n = depth[k]
-        parts = names[-n:]
-        return " › ".join([_anc_short(x) for x in parts[:-1]] + [parts[-1]])
-
-    for _ in range(8):
-        seen = {}
-        for k in chains:
-            seen.setdefault(label(k), []).append(k)
-        clash = [ks for ks in seen.values() if len(ks) > 1]
-        if not clash:
-            break
-        grew = False
-        for ks in clash:
-            for k in ks:
-                if depth[k] < len(chains[k]):
-                    depth[k] += 1
-                    grew = True
-        if not grew:
-            break
-    return {k: label(k) for k in chains}, {t["uid"]: tuple(u for u in t["parents"] if u in by and by[u]["level"] >= 1)
-                                           for t in leaves}
-
-
-def _lib_tokens(s):
-    return {w[:5] for w in _norm(s).replace("/", " ").replace("&", " ").split() if len(w) >= 4}
-
-
-def msp_lib_match(name, library):
-    tk = _lib_tokens(name)
-    best, score = None, 0.0
-    for x in library:
-        lt = _lib_tokens(x["name"])
-        if not lt:
-            continue
-        sc = len(tk & lt) / len(lt)
-        if sc > score + 1e-9:
-            best, score = x, sc
-    if not best:
-        return None
-    first = _lib_tokens(best["name"].split()[0])
-    return best if score >= 0.66 or (score >= 0.5 and first and first <= tk) else None
-
-
-def msp_weights(leaves, mode="dur"):
-    if mode != "dur":
-        return {t["uid"]: 5 for t in leaves}
-    ds = {t["uid"]: max(t["days"] or 0, 0.5) for t in leaves}
-    mx = max(ds.values() or [1])
-    return {u: max(1, min(10, int(round(10 * d / mx)))) for u, d in ds.items()}
-
-
-
-
-def _task_touched(p, t, logged=None):
-    logged = logged if logged is not None else {x.get("task") for x in p.get("log", [])}
-    return bool(t["id"] in logged or t.get("start") or t.get("end") or (t.get("progress") or 0) > 0 or t.get("w_manual")
-                or any(c.get("done") for c in t.get("checklist") or []))
-
-
-def align_units(p):
-    """🟰 Οι θέσεις του ίδιου χρονοδιαγράμματος έχουν τις ίδιες εργασίες: το MS Project της εβδομάδας δείχνει μόνο
-    ένα «παράθυρο» (ό,τι τελείωσε ή δεν άρχισε ακόμα λείπει), οπότε κάθε θέση παίρνει όσες εργασίες κάθε είδους
-    έχει η «πληρέστερη» θέση (π.χ. 2 σκυροδετήσεις), και σβήνονται μόνο ανέγγιχτα διπλά αντίγραφα χωρίς σύνδεση.
-    → (προστέθηκαν, αφαιρέθηκαν)"""
-    if p.get("align_units") is False:
-        return 0, 0
-    tasks = [t for t in p["tasks"] if not t.get("general") and task_kind(t)]
-    units = [u["id"] for u in p["units"] if any(t.get("unit") == u["id"] and t.get("msp_uid") for t in tasks)]
-    if len(units) < 2:
-        return 0, 0
-    logged = {x.get("task") for x in p.get("log", [])}
-
-    def real(t):
-        return bool(t.get("msp_uid")) or _task_touched(p, t, logged)
-    by, kinds = {}, []
-    for t in tasks:
-        if t.get("unit") in units:
-            k = task_kind(t)
-            by.setdefault((t["unit"], k), []).append(t)
-            if k not in kinds:
-                kinds.append(k)
-    added = removed = 0
-    for k in kinds:
-        cnt = {u: sum(1 for t in by.get((u, k), []) if real(t)) for u in units}
-        target = max(cnt.values())
-        if not target:
-            continue                    # δικές σου εργασίες χωρίς χρονοδιάγραμμα: δεν πειράζονται
-        src_u = next(u for u in units if cnt[u] == target)
-        src = [t for t in by[(src_u, k)] if real(t)]
-        for u in units:
-            have = by.get((u, k), [])
-            if len(have) > target:      # ανέγγιχτο διπλό αντίγραφο (π.χ. από αντιγραφή θέσης)
-                for t in [x for x in reversed(have) if not real(x)][:len(have) - target]:
-                    p["tasks"].remove(t)
-                    have.remove(t)
-                    for x in p["tasks"]:
-                        if t["id"] in (x.get("deps") or []):
-                            x["deps"] = [i for i in x["deps"] if i != t["id"]]
-                    removed += 1
-            while len(have) < target:   # λείπει (δεν είναι ακόμα στο «παράθυρο» του χρονοδιαγράμματος αυτής της θέσης)
-                st = src[len(have)]
-                n = {"id": new_id(), "name": st["name"], "unit": u, "weight": st.get("weight", 1), "aligned": True,
-                     "category": st.get("category", ""), "uom": st.get("uom", ""),
-                     "checklist": [{"text": c.get("text", ""), "done": False} for c in st.get("checklist") or []]}
-                if st.get("w_manual"):
-                    n["w_manual"] = True
-                migrate_task(n, p)
-                # θέση: μετά την τελευταία του ίδιου είδους, αλλιώς μετά την εργασία που προηγείται στην «πηγή»
-                order = [x for x in p["tasks"] if x.get("unit") == src_u]
-                anchor = have[-1] if have else None
-                if anchor is None:
-                    for x in reversed(order[:order.index(st)]):
-                        m = [y for y in p["tasks"] if y.get("unit") == u and task_kind(y) == task_kind(x)]
-                        if m:
-                            anchor = m[-1]
-                            break
-                same = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == u]
-                i = p["tasks"].index(anchor) + 1 if anchor in p["tasks"] else ((same[-1] + 1) if same else len(p["tasks"]))
-                p["tasks"].insert(i, n)
-                have.append(n)
-                added += 1
-    return added, removed
-
-
-def msp_apply(p, s, opts, library=()):
-    """Περνά το χρονοδιάγραμμα s στο έργο p.
-    opts: update(bool), weights('dur'|'equal'), units('groups'|'one'), skip(set uid), unit_names{key:name},
-          progress(bool), day_mode(bool), file, mtime"""
-    upd = bool(opts.get("update"))
-    leaves = [t for t in msp_leaves(s) if t["uid"] not in opts.get("skip", set())]
-    if not leaves:
-        raise ValueError("Δεν βρέθηκαν εργασίες με ημερομηνίες στο χρονοδιάγραμμα.")
-    if not upd:
-        if p.get("_placeholder") or not p.get("name") or p["name"] == "Νέο έργο":
-            p["name"] = " ".join((s.get("title") or "Έργο").split())
-        p.pop("_placeholder", None)
-    dm = msp_day_mode(s)
-    if dm is not None and opts.get("day_mode", True):
-        p["day_mode"] = dm
-    mode = int(p.get("day_mode", 0))
-    names, keyof = msp_unit_names(s, leaves)
-    names.update(opts.get("unit_names") or {})
-    names = {k: PATH_SEP.join(nice_name(" ".join(y.split())) for y in v.split("›") if y.strip()) or v
-             for k, v in names.items()}
-    one = opts.get("units") == "one"
-    unit_by_name = {u["name"]: u["id"] for u in p["units"]}
-    if not upd:
-        empty = [u for u in p["units"] if not any(t.get("unit") == u["id"] for t in p["tasks"])]
-        p["units"] = [u for u in p["units"] if u not in empty]
-        unit_by_name = {u["name"]: u["id"] for u in p["units"]}
-
-    def unit_id(name):
-        if name not in unit_by_name:
-            u = {"id": new_id(), "name": name}
-            p["units"].append(u)
-            unit_by_name[name] = u["id"]
-        return unit_by_name[name]
-
-    one_name = " ".join((s.get("title") or "Χρονοδιάγραμμα").split())[:60] if one else ""
-    weights = msp_weights(leaves, opts.get("weights", "dur"))
-    existing = {}
-    if upd:
-        # 🔗 ίδιο ID χρονοδιαγράμματος σε >1 εργασίες (π.χ. αντιγραφή θέσης): κρατά τη σύνδεση μόνο αυτή που βρίσκεται
-        #    στη σωστή θέση του χρονοδιαγράμματος – οι υπόλοιπες αποσυνδέονται (μένουν ως δικές σου εργασίες)
-        cands = {}
-        for t in p["tasks"]:
-            if t.get("msp_uid"):
-                cands.setdefault(t["msp_uid"], []).append(t)
-        uname_of = {u["id"]: u["name"] for u in p["units"]}
-        want = {L["uid"]: _sfold(one_name or names.get(keyof[L["uid"]], "")) for L in leaves}
-
-        def _un(t):
-            return _sfold(uname_of.get(t.get("unit"), ""))
-        for uid, ts in cands.items():
-            wn = want.get(uid, "")
-            best = (next((t for t in ts if wn and _un(t) == wn), None)
-                    or next((t for t in ts if wn and (wn in _un(t) or _un(t) in wn)), None) or ts[0])
-            existing[uid] = best
-            for t in ts:
-                if t is not best:
-                    for k in ("msp_uid", "msp_name", "msp_deps", "snet", "wbs"):
-                        t.pop(k, None)
-    by_uid, added, updated, moved = {}, 0, 0, 0
-    grp_unit = {}                       # ομάδα χρονοδιαγράμματος → θέση (ακόμα κι αν το μετονόμασες)
-    for L in msp_leaves(s, True):
-        if L["uid"] in existing and L["uid"] in keyof:
-            grp_unit.setdefault(keyof[L["uid"]], existing[L["uid"]].get("unit"))
-    for L in leaves:
-        ps, pe = L["start"], L["finish"]
-        t = existing.get(L["uid"])
-        uname = one_name or names.get(keyof[L["uid"]], "Γενικά")
-        if t is None:
-            uid_ = grp_unit.get(keyof[L["uid"]]) if upd and not one_name else None
-            if uid_ not in {u["id"] for u in p["units"]}:
-                uid_ = unit_id(uname)
-            # 🟰 υπάρχει ήδη στη θέση η ίδια εργασία χωρίς σύνδεση (π.χ. ευθυγράμμιση ή χειροκίνητη) → συνδέεται αυτή
-            kd = task_kind({"name": nice_name(L["name"])})
-            pool = [x for x in p["tasks"] if upd and x.get("unit") == uid_ and not x.get("msp_uid") and not x.get("general")
-                    and task_kind(x) == kd and not x.get("end") and (x.get("progress") or 0) < 100]
-            pool.sort(key=lambda x: (not x.get("aligned"), _task_touched(p, x)))
-            if pool:
-                t = pool[0]
-                t["msp_uid"] = L["uid"]
-                t.pop("aligned", None)
-                existing[L["uid"]] = t
-                updated += 1
-                t["msp_name"] = L["name"]
-                t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
-                t["snet"] = ps.isoformat()
-                t["wbs"] = L.get("wbs", "")
-                by_uid[L["uid"]] = t
-                continue
-            t = {"id": new_id(), "msp_uid": L["uid"], "name": nice_name(L["name"]), "weight": weights[L["uid"]],
-                 "unit": uid_}
-            lib = msp_lib_match(L["name"], library)
-            if lib:
-                t["category"] = lib.get("category", "")
-                t["uom"] = lib.get("uom", "")
-                t["checklist"] = [{"text": c, "done": False} for c in lib.get("checklist", [])]
-            migrate_task(t, p)
-            if upd:                     # ενημέρωση: η νέα εργασία μπαίνει δίπλα στην προηγούμενή της, η σειρά σου μένει
-                prev = None
-                for L2 in leaves:
-                    if L2["uid"] == L["uid"]:
-                        break
-                    if L2["uid"] in by_uid and by_uid[L2["uid"]].get("unit") == t["unit"]:
-                        prev = by_uid[L2["uid"]]
-                    elif L2["uid"] in existing and existing[L2["uid"]].get("unit") == t["unit"]:
-                        prev = existing[L2["uid"]]
-                same = [i for i, x in enumerate(p["tasks"]) if x.get("unit") == t["unit"]]
-                k = (p["tasks"].index(prev) + 1) if prev in p["tasks"] else ((same[-1] + 1) if same else len(p["tasks"]))
-                p["tasks"].insert(k, t)
-            else:
-                p["tasks"].append(t)
-            added += 1
-        else:
-            if t.get("plan_start") != ps.isoformat() or t.get("plan_end") != pe.isoformat():
-                moved += 1
-            if nice_name(L["name"]) != nice_name(t.get("msp_name", L["name"])):   # άλλαξε στο MS Project
-                t["name"] = nice_name(L["name"])
-            updated += 1
-        t["msp_name"] = L["name"]
-        t["plan_start"], t["plan_end"] = ps.isoformat(), pe.isoformat()
-        t["snet"] = ps.isoformat()          # οι ημερομηνίες του χρονοδιαγράμματος μένουν (οι συνδέσεις μόνο σπρώχνουν αργότερα)
-        t["wbs"] = L.get("wbs", "")
-        if opts.get("progress", True) and L["pct"] > 0 and not t.get("start"):
-            t["start"] = (L["act_start"] or ps).isoformat()
-            if L["pct"] >= 100:
-                t["end"] = (L["act_finish"] or pe).isoformat()
-                t["progress"] = 100
-            else:
-                t["progress"] = min(99, L["pct"])
-        by_uid[L["uid"]] = t
-    leaf_of = {}
-    by = {x["uid"]: x for x in s["tasks"]}
-    for L in leaves:
-        for a in L["parents"]:
-            leaf_of.setdefault(a, []).append(L["uid"])
-    ref = dict(existing)                # για συνδέσεις και με εργασίες που δεν ενημερώθηκαν (ξετσεκαρισμένες)
-    ref.update(by_uid)
-    for L in leaves:
-        deps, links = [], {}
-        lk = {u: (ty, lag) for u, ty, lag in L.get("links") or []}
-        for u in L["preds"]:
-            for v in ([u] if u in ref else leaf_of.get(u, []) if by.get(u, {}).get("summary") else []):
-                if v in ref and ref[v]["id"] not in deps and v != L["uid"]:
-                    deps.append(ref[v]["id"])
-                    ty, lag = lk.get(u, ("FS", 0))
-                    if ty != "FS" or lag:
-                        links[ref[v]["id"]] = {"t": ty, "lag": int(round(lag))}
-        t = by_uid[L["uid"]]
-        # οι δικές σου συνδέσεις μένουν· αντικαθίστανται μόνο όσες είχαν έρθει από το χρονοδιάγραμμα
-        if "msp_deps" in t:
-            old_msp = set(t["msp_deps"])
-        else:                           # παλιά εισαγωγή: όσες δείχνουν σε εργασίες του χρονοδιαγράμματος
-            msp_ids = {x["id"] for x in p["tasks"] if x.get("msp_uid")}
-            old_msp = {d for d in t.get("deps", []) if d in msp_ids}
-        mine = [d for d in t.get("deps", []) if d not in old_msp and d not in deps]
-        my_links = {d: v for d, v in (t.get("links") or {}).items() if d in mine}
-        t["deps"] = deps + mine
-        links.update(my_links)
-        t["links"] = links
-        t["msp_deps"] = deps
-    if not upd:
-        order = {L["uid"]: i for i, L in enumerate(leaves)}
-        p["tasks"].sort(key=lambda t: (0, order[t["msp_uid"]]) if t.get("msp_uid") in order else (1, 0))
-    known = {L["uid"] for L in msp_leaves(s, True)}
-    gone = sum(1 for t in p["tasks"] if t.get("msp_uid") and t["msp_uid"] not in known)
-    used = {t.get("unit") for t in p["tasks"]}
-    if len(p["units"]) > 1 and not upd:
-        p["units"] = [u for u in p["units"] if u["id"] in used] or p["units"][:1]
-    if not p["units"]:
-        p["units"] = [{"id": new_id(), "name": "Γενικά"}]
-    al_add, al_del = align_units(p)
-    hol = [d for d, _n in s.get("holidays", [])]
-    p["auto_sched"] = True
-    if s.get("work_time") and (not upd or not p.get("work_hours")):
-        wh = dict(DEFAULT_HOURS)
-        wh.update(s["work_time"])
-        p["work_hours"] = wh
-    if not upd:
-        p["auto_weight"] = opts.get("weights", "dur") == "dur"
-    p["schedule"] = {"title": s.get("title", ""), "start": (s.get("start") or min(L["start"] for L in leaves)).isoformat(),
-                     "finish": (s.get("finish") or max(L["finish"] for L in leaves)).isoformat(),
-                     "status": s["status"].isoformat() if s.get("status") else "",
-                     "file": opts.get("file", ""), "mtime": opts.get("mtime", 0),
-                     "imported": dt.datetime.now().isoformat(timespec="seconds"), "tasks": len(leaves),
-                     "holidays": [d.isoformat() for d in hol][:400]}
-    return {"added": added, "updated": updated, "moved": moved, "gone": gone, "units": len(p["units"]),
-            "tasks": len(leaves), "day_mode": mode, "aligned": al_add, "dedup": al_del}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
