@@ -1,0 +1,221 @@
+/* SiteLeader web · 🛠 Διαχείριση (ό,τι επιτρέπει ο ρόλος)
+   χρήστες & κωδικοί · ο κωδικός μου · modules έργων · ☁ cloud (σύνδεση χωρίς PC) · server (εντολές, NAS Manager) · backup
+   Ίδια endpoints με το Android (/api/manage, /api/users/*, /api/cloud/*, /api/server/*).
+   Nikolaos K. Paridis (aka nikkpap) · ALU DEV TEAM */
+"use strict";
+const CAP_TXT = [["diary", "Ημερολόγιο"], ["diary_all", "Διόρθωση εγγραφών άλλων"], ["plan", "Δομή · εργασίες · modules"], ["hs", "H&S"],
+  ["reports", "Αναφορές"], ["users", "Χρήστες · συσκευές · cloud"], ["server", "Server · ενημερώσεις"]];
+const stripAnsi = s => String(s || "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+
+async function apiBlob(path) {
+  const r = await fetch(serverUrl() + path, { headers: { "X-PIN": S.cfg.pin || "", ...devHeaders() }, cache: "no-store" });
+  if (!r.ok) { let m = ""; try { m = (await r.json()).msg; } catch (e) { } throw new Error(m || `Σφάλμα server (${r.status})`); }
+  return r.blob();
+}
+
+VIEWS.admin = {
+  html() {
+    return `<div class="row between"><h1>🛠 Διαχείριση</h1><button class="btn" id="adRe">🔄 Ανανέωση</button></div>
+      <div id="adBox"><div class="card empty">⏳ Φόρτωση…</div></div>`;
+  },
+  async bind(p, v) {
+    $("#adRe", v).onclick = () => render();
+    const box = $("#adBox", v);
+    let m;
+    try { m = await api("/api/manage"); } catch (e) { box.innerHTML = `<div class="card empty">✖ ${esc(e.message)}</div>`; return; }
+    if (!box.isConnected) return;                       // ο χρήστης πήγε αλλού στο μεταξύ
+    S.mg = m;
+    const me = m.me || {}, adm = !!m.admin, cs = me.caps || [];
+    const hasU = !!m.users, hasP = !!m.projects, hasS = !!m.server, mgr = hasU || adm;
+    box.innerHTML = `<div class="grid cols-2">
+      <div class="card"><h2>👤 ${esc(me.name || "Εγώ")} · ${esc(me.label || "")}</h2>
+        <p class="muted small">${adm ? "👑 Admin: όλες οι λειτουργίες, από οποιαδήποτε συσκευή." : "Βλέπεις ό,τι επιτρέπει ο ρόλος σου:"}</p>
+        ${CAP_TXT.map(([c, t]) => `<div class="small">${adm || cs.includes(c) ? "✔" : "—"} ${t}</div>`).join("")}
+        ${me.name ? `<div class="row" style="margin-top:12px"><button class="btn" id="adPw">🔑 Αλλαγή του κωδικού μου</button></div>` : ""}</div>
+      ${hasS ? serverCard(m) : ""}
+      ${hasU ? `<div class="card" style="grid-column:1/-1"><div class="row between"><h2>👥 Χρήστες & κωδικοί</h2>
+        <button class="btn primary" id="adNew">➕ Νέος χρήστης</button></div><div class="tbl-wrap"><table class="tbl">
+        <tr><th>Όνομα</th><th>Ρόλος</th><th>Κωδικός</th><th>Modules</th><th>Επικοινωνία</th><th></th></tr>
+        ${m.users.map(u => `<tr${u.active === false ? ' style="opacity:.55"' : ""}><td><b>${esc(u.name)}</b>${u.owner ? ' <span class="chip">👑</span>' : ""}${u.active === false ? ' <span class="chip">⏸ ανενεργός</span>' : ""}</td>
+          <td>${esc(u.label)}</td><td>${u.has_pw ? "✔" : '<span style="color:var(--bad)">⚠ χωρίς</span>'}</td>
+          <td class="small">${u.mods == null ? "όλα" : u.mods.length ? u.mods.map(k => esc((m.modules.find(x => x.key === k) || {}).title || k)).join(", ") : "κανένα"}</td>
+          <td class="small">${esc([u.phone, u.email].filter(Boolean).join(" · "))}</td>
+          <td><button class="btn small" data-ue="${esc(u.id)}">✏</button></td></tr>`).join("")}</table></div></div>` : ""}
+      ${hasP ? `<div class="card" style="grid-column:1/-1"><h2>🧩 Modules έργων</h2><p class="muted small">Τι χρησιμοποιεί κάθε έργο (ισχύει για όλους).</p>
+        <div class="tbl-wrap"><table class="tbl"><tr><th style="min-width:240px">Module</th>${m.projects.map(pp => `<th style="text-align:center"><div title="${esc(pp.name)}" style="max-width:220px;margin:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pp.name)}</div></th>`).join("")}</tr>
+        ${m.modules.map(md => `<tr><td><b>${esc(md.title)}</b><div class="small muted">${esc(md.desc)}</div></td>${m.projects.map(pp =>
+          `<td style="text-align:center"><input type="checkbox" data-mp="${esc(pp.id)}" data-mk="${esc(md.key)}"${(pp.modules || {})[md.key] ? " checked" : ""} style="width:22px;height:22px"></td>`).join("")}</tr>`).join("")}
+        </table></div></div>` : ""}
+      ${mgr ? `<div class="card"><h2>☁ Cloud αρχείων</h2><div id="adCloud">⏳</div></div>
+        <div class="card"><h2>💾 Backup & 📱 συσκευές</h2><p class="muted small">Το πιο πρόσφατο πλήρες backup του server (zip).</p>
+          <div class="row"><button class="btn" id="adBk">💾 Λήψη backup</button><button class="btn" onclick="go('audit')">🕵 Ιστορικό & συσκευές</button></div></div>` : ""}
+    </div>`;
+    const pw = $("#adPw", v); if (pw) pw.onclick = myPasswordDlg;
+    const nw = $("#adNew", v); if (nw) nw.onclick = () => userDlg({ id: "", role: "site_engineer", active: true }, m);
+    $$("[data-ue]", v).forEach(b => b.onclick = () => userDlg(m.users.find(u => u.id === b.dataset.ue), m));
+    $$("[data-mp]", v).forEach(cb => cb.onchange = async () => {
+      try {
+        const r = await api("/api/project/modules", { project: cb.dataset.mp, key: cb.dataset.mk, on: cb.checked });
+        if (!r.ok) { cb.checked = !cb.checked; toast("✖ " + r.msg); } else { toast("✔ " + (cb.checked ? "ON" : "OFF")); syncNow(); }
+      } catch (e) { cb.checked = !cb.checked; toast(e.message); }
+    });
+    const bk = $("#adBk", v); if (bk) bk.onclick = async () => {
+      bk.disabled = true; bk.textContent = "⏳ Λήψη…";
+      try { const b = await apiBlob("/api/backup"); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `SiteLeader-backup-${today()}.zip`; a.click(); }
+      catch (e) { toast(e.message); }
+      bk.disabled = false; bk.textContent = "💾 Λήψη backup";
+    };
+    if (mgr) cloudBox($("#adCloud", v));
+    bindServer(v, m);
+  }
+};
+
+function serverCard(m) {
+  const st = m.server, up = st.uptime || 0, cl = st.cloud || {};
+  const groups = {}; (m.cmds || []).forEach(c => (groups[c.group] = groups[c.group] || []).push(c));
+  return `<div class="card" style="grid-column:1/-1"><h2>🖥 Server</h2>
+    <div class="small">Έκδοση <b>v${esc(st.version)}</b> · ${esc(st.host)} · ${esc(st.kind || "")}</div>
+    <div class="small">Σε λειτουργία ${up > 86400 ? Math.floor(up / 86400) + " ημ. " : ""}${Math.floor(up % 86400 / 3600)} ώρ. · ${st.projects} έργα</div>
+    <div class="small">☁ ${cl.on ? "✔ " + esc(cl.state || "") + (cl.pending ? ` · ${cl.pending} σε αναμονή` : "") : "— κλειστό"}</div>
+    ${st.manager ? `<div class="row" style="margin:10px 0"><a class="btn primary" href="${esc(st.manager)}" target="_blank" rel="noopener">🗄 NAS Manager</a></div>` : ""}
+    ${Object.entries(groups).map(([g, cs]) => `<div class="small muted" style="margin-top:10px">${esc(g)}</div><div class="row">${cs.map(c =>
+      `<button class="btn small" data-cmd="${esc(c.id)}" title="${esc(c.tip || "")}">${esc(c.title)}</button>`).join("")}</div>`).join("")}</div>`;
+}
+function bindServer(v, m) {
+  $$("[data-cmd]", v).forEach(b => b.onclick = async () => {
+    const c = (m.cmds || []).find(x => x.id === b.dataset.cmd);
+    if (c.confirm && !await ask(c.title, esc(c.confirm), "✔ Ναι")) return;
+    try {
+      const r = await api("/api/server/run", { id: c.id });
+      if (!r.ok) return toast("✖ " + r.msg);
+      jobDlg(c.title, r.job.id);
+    } catch (e) { toast(e.message); }
+  });
+}
+function jobDlg(title, id) {
+  modal(`<h2>${esc(title)}</h2><pre id="jobOut" style="max-height:60vh;overflow:auto;white-space:pre-wrap;font-size:12px;background:#0b1220;color:#cfe3ff;padding:10px;border-radius:8px">⏳ …</pre>
+    <div class="acts"><button class="btn primary" onclick="closeModal()">Κλείσιμο</button></div>`, async b => {
+    const out = $("#jobOut", b); let off = 0, txt = "";
+    for (let i = 0; i < 900 && !$("#modal").hidden; i++) {
+      try {
+        const r = await api(`/api/server/job?id=${encodeURIComponent(id)}&off=${off}`);
+        txt += stripAnsi(r.text); off = r.off ?? off; out.textContent = txt || "⏳ …"; out.scrollTop = 1e9;
+        if (!r.ok) { out.textContent += "\n" + (r.msg || ""); break; }
+        if (r.job && r.job.done) { out.textContent += "\n✔ Τέλος"; break; }
+      } catch (e) { out.textContent += "\n" + e.message; break; }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  });
+}
+
+function myPasswordDlg() {
+  modal(`<h2>🔑 Ο κωδικός μου</h2><div class="form">
+    ${fld("Τρέχων κωδικός", inp("old", "", "password", 'autocomplete="current-password"'), true)}
+    ${fld("Νέος κωδικός", inp("n1", "", "password", 'autocomplete="new-password"'), true)}
+    ${fld("Ξανά ο νέος", inp("n2", "", "password", 'autocomplete="new-password"'), true)}</div>
+    <p class="muted small">PIN 4–8 ψηφία ή κωδικός 6+ χαρακτήρων (γράμματα, αριθμοί, σύμβολα).</p>
+    <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="pwGo">✔ Αλλαγή</button></div>`, b => {
+    $("#pwGo", b).onclick = async () => {
+      if (fv(b, "n1") !== fv(b, "n2")) return toast("Οι δύο νέοι κωδικοί διαφέρουν");
+      try { const r = await api("/api/me/password", { old: fv(b, "old"), new: fv(b, "n1") }); toast(r.msg); if (r.ok) closeModal(); }
+      catch (e) { toast(e.message); }
+    };
+  });
+}
+
+function genPw() {
+  const a = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", r = crypto.getRandomValues(new Uint32Array(10));
+  return Array.from(r, x => a[x % a.length]).join("");
+}
+function userDlg(u, m) {
+  const isNew = !u.id, adm = !!m.admin;
+  const all = u.mods == null;
+  modal(`<h2>${isNew ? "➕ Νέος χρήστης" : "✏ " + esc(u.name)}</h2><div class="form">
+    ${fld("👤 Όνομα χρήστη", inp("name", u.name || ""), true)}
+    ${fld("Ρόλος", `<select name="role">${m.roles.map(r => opt(r.key, r.label, r.key === u.role)).join("")}</select>`)}
+    ${fld("Κατάσταση", `<select name="active">${opt("1", "✔ Ενεργός", u.active !== false)}${opt("0", "⏸ Ανενεργός (δεν μπαίνει)", u.active === false)}</select>`)}
+    ${fld(isNew ? "🔑 Κωδικός" : "🔑 Νέος κωδικός (κενό = μένει ο ίδιος)", `<div class="row" style="flex-wrap:nowrap"><input type="text" name="pw" autocomplete="new-password" style="flex:1"><button type="button" class="btn small" id="uGen" title="Τυχαίος">🎲</button></div>`, true)}
+    ${fld("📞 Τηλέφωνο", inp("phone", u.phone || "", "tel"))}${fld("✉ Email", inp("email", u.email || "", "email"))}
+    ${adm ? `<div class="field full" id="uMods"><span>🧩 Modules που χρησιμοποιεί</span>
+      <label class="row small"><input type="checkbox" name="allm"${all ? " checked" : ""} style="width:auto"> Όλα (και όσα έρθουν)</label>
+      <div id="uModList" class="row"${all ? ' style="display:none"' : ""}>${m.modules.map(md => `<label class="row small" style="width:auto"><input type="checkbox" data-mod="${esc(md.key)}"${(u.mods || []).includes(md.key) ? " checked" : ""} style="width:auto"> ${esc(md.title)}</label>`).join("")}</div></div>` : ""}
+    </div><p class="muted small">${esc(m.secret_hint || "")} · Τον κωδικό τον στέλνεις εσύ στον χρήστη.</p>
+    <div class="acts">${isNew ? "" : `<button class="btn danger" id="uDel">🗑 Διαγραφή</button>`}<button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="uSave">✔ Αποθήκευση</button></div>`, b => {
+    $("#uGen", b).onclick = () => { $('[name="pw"]', b).value = genPw(); };
+    const am = $('[name="allm"]', b); if (am) am.onchange = () => { $("#uModList", b).style.display = am.checked ? "none" : ""; };
+    const rs = $('[name="role"]', b), um = $("#uMods", b);
+    const syncRole = () => { if (um) um.style.display = rs.value === "admin" ? "none" : ""; }; rs.onchange = syncRole; syncRole();
+    $("#uSave", b).onclick = async () => {
+      const body = { id: u.id || "", name: fv(b, "name"), role: fv(b, "role"), active: fv(b, "active") === "1", phone: fv(b, "phone"), email: fv(b, "email") };
+      const pw = $('[name="pw"]', b).value; if (pw) body.password = pw;
+      if (adm) body.mods = am.checked || body.role === "admin" ? null : $$("[data-mod]", b).filter(x => x.checked).map(x => x.dataset.mod);
+      try {
+        const r = await api("/api/users/save", body);
+        if (!r.ok) return toast("✖ " + r.msg);
+        closeModal(); toast(r.msg + (pw ? " · στείλε του/της τον κωδικό" : "")); syncNow(); render();
+      } catch (e) { toast(e.message); }
+    };
+    const d = $("#uDel", b); if (d) d.onclick = async () => {
+      if (!await ask("🗑 Διαγραφή χρήστη", `«${esc(u.name)}» – οι εγγραφές του/της μένουν· οι συσκευές του/της βγαίνουν.`, "🗑 Διαγραφή", "Άκυρο", true)) return;
+      try { const r = await api("/api/users/delete", { id: u.id }); toast(r.msg); if (r.ok) { syncNow(); render(); } } catch (e) { toast(e.message); }
+    };
+  });
+}
+
+async function cloudBox(box) {
+  let s;
+  try { s = await api("/api/cloud"); } catch (e) { box.innerHTML = `<span class="muted">${esc(e.message)}</span>`; return; }
+  if (!box.isConnected) return;
+  box.innerHTML = `<div class="small">${s.on ? "✔ <b>" + esc(s.state || "συνδεδεμένο") + "</b>" : "— δεν είναι συνδεδεμένο"}${s.account ? " · " + esc(s.account) : ""}${s.root ? " · 📁 " + esc(s.root) : ""}${s.pending ? ` · ${s.pending} σε αναμονή` : ""}</div>
+    ${s.state === "err" && s.msg ? `<div class="small" style="color:var(--warn)">⚠ ${esc(s.msg)}</div>` : ""}
+    <div class="row" style="margin-top:10px"><button class="btn primary" data-ck="onedrive">🔗 OneDrive</button><button class="btn" data-ck="drive">🔗 Google Drive</button>
+    ${s.on ? `<button class="btn" id="cNow">⬆ Ανέβασμα τώρα</button><button class="btn" id="cBk">♻ Backups στο cloud</button><button class="btn danger" id="cOff">■ Διακοπή</button>` : ""}</div>
+    <div id="cMore"></div>`;
+  $$("[data-ck]", box).forEach(b => b.onclick = () => cloudConnect(b.dataset.ck, box));
+  const nowB = $("#cNow", box); if (nowB) nowB.onclick = async () => { try { toast((await api("/api/cloud/now", {})).msg); } catch (e) { toast(e.message); } };
+  const off = $("#cOff", box); if (off) off.onclick = async () => {
+    if (!await ask("■ Διακοπή cloud", "Τα αρχεία μένουν στο cloud· απλώς δεν ανεβαίνουν νέα.", "■ Διακοπή", "Άκυρο", true)) return;
+    try { toast((await api("/api/cloud/off", {})).msg); cloudBox(box); } catch (e) { toast(e.message); }
+  };
+  const bk = $("#cBk", box); if (bk) bk.onclick = async () => {
+    const more = $("#cMore", box); more.innerHTML = "⏳";
+    try {
+      const j = await api("/api/cloud/backups", {});
+      more.innerHTML = (j.backups || []).length ? `<div class="stack" style="margin-top:8px">${j.backups.slice(0, 20).map(x => `<div class="row between small"><span>${esc(x.name)}</span>
+        <button class="btn small" data-rs="${esc(x.name)}">♻ Επαναφορά</button></div>`).join("")}</div>` : `<p class="muted small">Κανένα backup στο cloud.</p>`;
+      $$("[data-rs]", more).forEach(x => x.onclick = async () => {
+        if (!await ask("♻ Επαναφορά", `Επαναφορά από «${esc(x.dataset.rs)}»; Τα τωρινά δεδομένα του server αντικαθίστανται (κρατιέται αντίγραφο ασφαλείας).`, "♻ Επαναφορά", "Άκυρο", true)) return;
+        try { toast((await api("/api/cloud/restore", { name: x.dataset.rs }, 600000)).msg); syncNow(true); } catch (e) { toast(e.message); }
+      });
+    } catch (e) { more.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; }
+  };
+}
+/** ☁ Σύνδεση cloud χωρίς PC: το rclone τρέχει στον server· το login γίνεται σε αυτόν τον browser. */
+async function cloudConnect(kind, box) {
+  const name = kind === "onedrive" ? "OneDrive" : "Google Drive";
+  const win = window.SLAndroid ? null : window.open("about:blank", "_blank");
+  toast("⏳ Προετοιμασία…");
+  let r;
+  try { r = await api("/api/cloud/auth/start", { kind }, 240000); } catch (e) { if (win) win.close(); return toast(e.message); }
+  if (!r.ok) { if (win) win.close(); return toast("✖ " + r.msg); }
+  if (window.SLAndroid && SLAndroid.cloudLogin) { SLAndroid.cloudLogin(r.url); }        // 📱 μέσα στο APK: login σε παράθυρο της εφαρμογής
+  else if (win) win.location = r.url; else window.open(r.url, "_blank");
+  modal(`<h2>☁ Σύνδεση ${name}</h2>
+    <ol class="small"><li>Στη νέα καρτέλα κάνε <b>login</b> και πάτα <b>«Αποδοχή / Allow»</b>.</li>
+    <li>Στο τέλος η καρτέλα πάει σε σελίδα <b>localhost</b> που «δεν ανοίγει» – αυτό είναι σωστό.</li>
+    <li><b>Αντέγραψε όλη τη διεύθυνση</b> εκείνης της σελίδας (ξεκινά με <code>http://localhost:53682/?…</code>) και κόλλησέ τη εδώ:</li></ol>
+    <div class="form">${fld("Διεύθυνση", inp("u", "", "text", 'placeholder="http://localhost:53682/?code=…"'), true)}${fld("Φάκελος στο cloud", inp("root", "SiteLeader"), true)}</div>
+    <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="cFin">✔ Ολοκλήρωση</button></div>`, b => {
+    window.slCloudDone = url => { $('[name="u"]', b).value = url; $("#cFin", b).click(); };     // από το APK
+    $("#cFin", b).onclick = async () => {
+      const u = fv(b, "u"); if (!/code=/.test(u)) return toast("Η διεύθυνση πρέπει να έχει «code=»");
+      const bt = $("#cFin", b); bt.disabled = true; bt.textContent = "⏳ Έλεγχος (έως 2΄)…";
+      try {
+        const j = await api("/api/cloud/auth/finish", { url: u, root: fv(b, "root") || "SiteLeader" }, 240000);
+        toast((j.ok ? "✅ " : "✖ ") + j.msg); if (j.ok) { closeModal(); cloudBox(box); } else { bt.disabled = false; bt.textContent = "✔ Ολοκλήρωση"; }
+      } catch (e) { toast(e.message); bt.disabled = false; bt.textContent = "✔ Ολοκλήρωση"; }
+    };
+  });
+}
+
+if (S.view === "admin") render();

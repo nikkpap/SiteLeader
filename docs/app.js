@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.50.0";
+const APP_VER = "1.58.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -31,7 +31,7 @@ const HS_DEFAULT_TPL = {
     { name: "Ήχος οπισθοπορείας" }, { name: "Φαρμακείο" }, { name: "Τρίγωνο" }, { name: "Spill kit" }]
 };
 const CIVIL_KW_DEFAULT = "civil, πολιτικ, χωματ, εκσκαφ, εξυγιαν, σκυροδ, μπετ, θεμελ, βασε, βάσ, οπλισμ, ξυλοτυπ, καλουπ, επιχωσ, διαμορφ, αποξηλ, τσιμεντ, οδοποι, αποστραγγ, φρεατ, σωλην, τοιχ, περιφραξ, αμμοχαλ, ασφαλτ, κρασπεδ, πλακοστρ, κανάλ, καναλ, τάφρ, ταφρ";
-const ALL_CAPS = ["diary", "diary_all", "plan", "hs", "reports", "users", "settings"];
+const ALL_CAPS = ["diary", "diary_all", "plan", "hs", "reports", "users", "settings", "server"];
 
 /* ───────────────────────── βοηθητικά */
 const $ = (s, r = document) => r.querySelector(s);
@@ -70,7 +70,7 @@ function saveLS(k, v) {
 }
 function persist() { saveLS(LS.data, S.data); saveLS(LS.snap, S.snap); saveLS(LS.cfg, S.cfg); }
 const isServer = () => !!(S.cfg.server && S.cfg.pin !== undefined && S.cfg.connected);
-const caps = () => isServer() && S.me ? (S.me.role === "admin" || S.me.owner ? ALL_CAPS : S.me.caps || []) : ALL_CAPS;
+const caps = () => isServer() && S.me ? (S.me.role === "admin" || S.me.owner || S.me.legacy ? ALL_CAPS : S.me.caps || []) : ALL_CAPS;
 const can = c => caps().includes(c);
 
 /* ───────────────────────── σφραγίδες αλλαγών (ίδια λογική με το PC: stamp / _u / _deleted) */
@@ -332,8 +332,8 @@ function wxLine(p, ds) {
 
 /* ───────────────────────── server */
 function serverUrl() { return ON_SERVER ? location.origin : String(S.cfg.server || "").trim().replace(/\/+$/, ""); }
-async function api(path, body) {
-  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 25000);
+async function api(path, body, ms = 25000) {
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(serverUrl() + path, {
       method: body ? "POST" : "GET", signal: ctl.signal, cache: "no-store",
@@ -341,8 +341,9 @@ async function api(path, body) {
       body: body ? JSON.stringify(body) : undefined
     });
     let j = null; try { j = await r.json(); } catch (e) { }
-    if (r.status === 401) { if (j && j.login && /^tok:/.test(S.cfg.pin || "")) S.needLogin = true; throw new Error((j && j.msg) || "🔑 Λάθος PIN"); }
-    if (r.status === 429) throw new Error((j && j.msg) || "🛡 Πολλά λάθη PIN – περίμενε λίγο");
+    if (r.status === 401) { if (j && j.login && /^tok:/.test(S.cfg.pin || "")) S.needLogin = true; throw new Error((j && j.msg) || "🔑 Λάθος κωδικός"); }
+    if (r.status === 403) throw new Error((j && j.msg) || "⛔ Ο ρόλος σου δεν το επιτρέπει");
+    if (r.status === 429) throw new Error((j && j.msg) || "🛡 Πολλά λάθη – περίμενε λίγο");
     if (!r.ok || !j) throw new Error((j && j.msg) || `Σφάλμα server (${r.status})`);
     return j;
   } catch (e) {
@@ -355,7 +356,7 @@ const mixedContent = () => location.protocol === "https:" && /^http:/i.test(serv
 /** 📱 Ποια συσκευή είμαι (για το μητρώο συσκευών του server) */
 function devHeaders() {
   if (!S.cfg.devId) { S.cfg.devId = "web-" + newId(); saveLS(LS.cfg, S.cfg); }
-  return { "X-Device": encodeURIComponent("🌐 " + (S.cfg.device || "Browser")), "X-Device-Id": S.cfg.devId, "X-Device-Kind": "web",
+  return { "X-Device": encodeURIComponent((S.inApp ? "" : "🌐 ") + (S.cfg.device || "Browser")), "X-Device-Id": S.cfg.devId, "X-Device-Kind": S.inApp ? "android" : "web",
     "X-Device-Model": encodeURIComponent((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ""), "X-App": "SiteLeader-web/" + APP_VER };
 }
 /** 🔑 Όνομα + PIN → κλειδί συσκευής (token). Server χωρίς χρήστες → απλό PIN. */
@@ -375,21 +376,34 @@ async function userList(url) {
   try { const r = await fetch(url.replace(/\/+$/, "") + "/api/users/list", { cache: "no-store" }); if (!r.ok) return []; const j = await r.json(); return j.users || []; }
   catch (e) { return null; }
 }
-/** Παράθυρο εισόδου: όνομα (λίστα από τον server) + PIN */
+/** 🔐 Πεδία εισόδου: όνομα χρήστη (με προτάσεις από τον server) + κωδικός (password ή PIN) με 👁 */
+function loginFields(us) {
+  const last = (us || []).find(u => u.id === S.cfg.lastUser || u.name === S.cfg.lastUser);
+  return `${fld("👤 Όνομα χρήστη", `<input type="text" name="u" list="slUsers" autocomplete="username" autocapitalize="none" value="${esc(last ? last.name : (S.cfg.lastUser || ""))}">
+      <datalist id="slUsers">${(us || []).map(u => `<option value="${esc(u.name)}">`).join("")}</datalist>`, true)}
+    ${fld("🔑 Κωδικός (ή PIN)", `<div class="row" style="flex-wrap:nowrap"><input type="password" name="pin" autocomplete="current-password" style="flex:1">
+      <button type="button" class="btn small" data-eye title="Εμφάνιση">👁</button></div>`, true)}
+    <p class="faint small" style="grid-column:1/-1">Ο ρόλος σου (Admin, Site Manager, Μηχανικός, H&S…) αναγνωρίζεται μόνος του – βλέπεις ό,τι σου επιτρέπεται.</p>`;
+}
+function bindLoginFields(b, doGo) {
+  const pw = $('[name="pin"]', b), us = $('[name="u"]', b);
+  $("[data-eye]", b).onclick = e => { pw.type = pw.type === "password" ? "text" : "password"; e.target.textContent = pw.type === "password" ? "👁" : "🙈"; };
+  pw.onkeydown = e => { if (e.key === "Enter") doGo(); };
+  us.onkeydown = e => { if (e.key === "Enter") pw.focus(); };
+  setTimeout(() => (us.value ? pw : us).focus(), 50);
+}
 async function loginDialog(url) {
   const us = await userList(url);
   if (us === null) { toast(mixedContent() ? "🔒 Χρειάζεται https διεύθυνση" : "📡 Ο server δεν βρέθηκε – έλεγξε τη διεύθυνση / Tailscale / Wi-Fi"); return; }
-  modal(`<h2>🔑 Είσοδος</h2><p class="muted small">${esc(url)}</p><div class="form">
-    ${us.length ? fld("👤 Ποιος είσαι;", `<select name="u">${us.map(u => opt(u.id, u.name, u.id === S.cfg.lastUser)).join("")}</select>`, true) : ""}
-    ${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'), true)}</div>
+  modal(`<h2>🔐 Είσοδος</h2><p class="muted small">${esc(url)}</p><div class="form">${us.length ? loginFields(us) : fld("PIN", inp("pin", "", "password", 'autocomplete="current-password"'), true)}</div>
     <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="go">➜ Μπες</button></div>`, b => {
     const go = async () => {
       const bt = $("#go", b); bt.disabled = true; bt.textContent = "⏳ …";
-      try { const u = fv(b, "u"); S.cfg.lastUser = u; await loginTo(url, u, fv(b, "pin")); closeModal(); render(); }
+      try { const u = fv(b, "u"); S.cfg.lastUser = u; await loginTo(url, u, $('[name="pin"]', b).value); closeModal(); render(); }
       catch (e) { toast(e.message); bt.disabled = false; bt.textContent = "➜ Μπες"; }
     };
-    $("#go", b).onclick = go; $('[name="pin"]', b).onkeydown = e => { if (e.key === "Enter") go(); };
-    setTimeout(() => $('[name="pin"]', b).focus(), 50);
+    $("#go", b).onclick = go;
+    if (us.length) bindLoginFields(b, go); else $('[name="pin"]', b).onkeydown = e => { if (e.key === "Enter") go(); };
   });
 }
 function setDot(cls, title) { const d = $("#syncDot"); if (!d) return; d.className = "sync-dot " + (cls || ""); d.title = title; }
@@ -547,7 +561,7 @@ async function connect(url, pin) {
       stamp(null, local); S.data = local;
       saveLS(LS.prev, local); S.syncing = false; await syncNow();
     } else { if (hasLocal) saveLS(LS.prev, local); applyServer(j); }
-    persist(); queueSync(30000); toast(`✔ Συνδέθηκες ως ${j.me && j.me.name ? j.me.name : "χρήστης"} (${(j.me && j.me.label) || ""})`);
+    persist(); queueSync(30000); toast(`👋 Γεια σου ${j.me && j.me.name ? j.me.name : ""} · ${(j.me && j.me.label) || ""}`);
     return true;
   } catch (e) { S.cfg = old; persist(); throw e; }
 }
@@ -577,9 +591,10 @@ const bar = v => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v
 /* ───────────────────────── πλοήγηση */
 const NAV = [
   ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
-  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["punch", "📌", "Εκκρεμότητες"], ["project", "🏗", "Έργο"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
+  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["punch", "📌", "Εκκρεμότητες"], ["project", "🏗", "Έργο"], ["admin", "🛠", "Διαχείριση"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
 ];
-const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (!NAV_MOD[k] || modOn(NAV_MOD[k]));
+const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (k !== "admin" || (isServer() && ["users", "server", "plan"].some(can)))
+  && (!NAV_MOD[k] || modOn(NAV_MOD[k]));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {
   $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (k === "project" ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
@@ -599,33 +614,34 @@ function render() {
   renderNav(); renderTop(); $("#side").classList.remove("open");
   const v = $("#view"); const p = P();
   if (ON_SERVER && !S.cfg.connected) { v.innerHTML = viewPin(); bindPin(); return; }
-  if (S.view === "audit" && !navVisible("audit")) S.view = "settings";
+  if (["audit", "admin"].includes(S.view) && !navVisible(S.view)) S.view = "settings";
   if (NAV_MOD[S.view] && p && !modOn(NAV_MOD[S.view], p)) S.view = "today";      // 🧩 κλειστό module
-  const needP = !["settings", "audit"].includes(S.view);
+  const needP = !["settings", "audit", "admin"].includes(S.view);
   if (needP && !p) { v.innerHTML = viewWelcome(); bindWelcome(); return; }
-  const fn = VIEWS[S.view]; v.innerHTML = fn.html(p); if (fn.bind) fn.bind(p, v);
+  const fn = VIEWS[S.view];
+  if (!fn) { v.innerHTML = `<div class="card empty">⏳</div>`; return; }       // η ενότητα φορτώνει ακόμα (π.χ. admin.js)
+  v.innerHTML = fn.html(p); if (fn.bind) fn.bind(p, v);
 }
 
 /* ───────────────────────── 🔑 είσοδος (όταν η σελίδα έρχεται από τον server) */
 function viewPin() {
-  return `<div class="card" style="max-width:440px;margin:8vh auto 0"><h1>🔑 Είσοδος</h1>
+  return `<div class="card" style="max-width:440px;margin:8vh auto 0"><h1>🔐 Είσοδος</h1>
    <p class="muted">Server: <b>${esc(location.host)}</b></p>
-   <div class="form"><label class="field full" id="uWrap" hidden><span>👤 Ποιος είσαι;</span><select name="u"></select></label>
-   ${fld("PIN", inp("pin", "", "password", 'inputmode="numeric" autocomplete="current-password"'), true)}</div>
+   <form class="form" id="pinForm" onsubmit="return false">${loginFields([])}</form>
    <button class="btn primary big" id="pinGo" style="width:100%;margin-top:14px">➜ Μπες</button>
-   <p class="faint small" style="margin-top:12px">Ξέχασες το PIN; Ρώτα τον Admin (ή στο Pi: <code>siteleader reset-pin "ΟΝΟΜΑ" 1234</code>).</p></div>`;
+   <p class="faint small" style="margin-top:12px">Ξέχασες τον κωδικό; Ρώτα τον Admin (🛠 Διαχείριση → Χρήστες).</p></div>`;
 }
 function bindPin() {
-  const f = $('[name="pin"]'), b = $("#pinGo"); f.focus();
+  const b = $("#pinGo"), fm = $("#pinForm");
   userList(location.origin).then(us => {
-    if (us && us.length) { const sel = $('[name="u"]'); sel.innerHTML = us.map(u => opt(u.id, u.name, u.id === S.cfg.lastUser)).join(""); $("#uWrap").hidden = false; }
+    const dl = $("#slUsers"); if (dl && us && us.length) dl.innerHTML = us.map(u => `<option value="${esc(u.name)}">`).join("");
   });
   const goPin = async () => {
     b.disabled = true; b.textContent = "⏳ …";
-    try { const sel = $('[name="u"]'); const u = sel && !$("#uWrap").hidden ? sel.value : ""; S.cfg.lastUser = u; await loginTo(location.origin, u, f.value.trim()); render(); }
-    catch (e) { toast(e.message); b.disabled = false; b.textContent = "➜ Μπες"; f.select(); }
+    try { const u = fv(fm, "u"); S.cfg.lastUser = u; await loginTo(location.origin, u, $('[name="pin"]', fm).value); render(); }
+    catch (e) { toast(e.message); b.disabled = false; b.textContent = "➜ Μπες"; $('[name="pin"]', fm).select(); }
   };
-  b.onclick = goPin; f.onkeydown = e => { if (e.key === "Enter") goPin(); };
+  b.onclick = goPin; bindLoginFields(fm, goPin);
 }
 
 /** github.io (https) + server με http://IP → άνοιξε την εφαρμογή απευθείας από τον server (ίδια διεύθυνση, χωρίς μπλοκάρισμα). */
@@ -1606,8 +1622,21 @@ function loadDemo() {
 }
 
 /* ───────────────────────── εκκίνηση */
+/** 📱 Μέσα στο APK (WebView): ίδιος server, ίδιο κλειδί, ίδια συσκευή με την εφαρμογή – χωρίς δεύτερη είσοδο. */
+function fromApp() {
+  try {
+    if (!window.SLAndroid || !SLAndroid.auth) return;
+    const a = JSON.parse(SLAndroid.auth());
+    if (!a || !a.server || !a.pin) return;
+    S.inApp = true; document.documentElement.classList.add("in-app");
+    if (S.cfg.pin !== a.pin || S.cfg.server !== a.server) { S.data = { projects: [], _deleted: {} }; S.snap = null; S.rev = 0; }
+    Object.assign(S.cfg, { server: a.server, pin: a.pin, devId: a.devId || S.cfg.devId, device: a.device || S.cfg.device, connected: true });
+    if (a.pid) S.cfg.pid = a.pid;
+  } catch (e) { console.warn("SLAndroid", e); }
+}
 function init() {
   S.cfg = loadLS(LS.cfg, {}); S.data = loadLS(LS.data, null) || { projects: [], _deleted: {} }; S.snap = loadLS(LS.snap, null);
+  fromApp();
   S.data.projects = S.data.projects || []; S.data.projects.forEach(migrateProject);
   if (!S.cfg.device) S.cfg.device = (/Android|iPhone|iPad/i.test(navigator.userAgent) ? "Κινητό" : "PC") + "-" + Math.random().toString(36).slice(2, 6);
   S.pid = S.cfg.pid && S.data.projects.some(p => p.id === S.cfg.pid) ? S.cfg.pid : (S.data.projects[0] || {}).id || null;

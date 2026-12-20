@@ -123,6 +123,8 @@ sealed class Scr {
     data class Pick(val start: Boolean) : Scr()
     data object Settings : Scr()
     data object AdminS : Scr()
+    /** 🌐 οθόνη του web app μέσα στο APK (ίδια λειτουργία με PC / browser) */
+    data class WebS(val view: String, val title: String) : Scr()
     data object HsS : Scr()
     data object PlanS : Scr()
     data object TasksS : Scr()
@@ -432,6 +434,21 @@ fun Main(vm: MainViewModel) {
                     }
                     HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 }
+                // 🖥 Γραφείο: οι ίδιες οθόνες με το PC / browser, μέσα στην εφαρμογή (χωρίς δεύτερη είσοδο)
+                Text("🖥 Γραφείο", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 4.dp))
+                buildList {
+                    add(Triple("gantt", "📅", "Χρονοδιάγραμμα (Gantt)"))
+                    add(Triple("dash", "📊", "Πίνακας & διαγράμματα"))
+                    add(Triple("subs", "👷", "Υπεργολάβοι & προσωπικό"))
+                    if (vm.me.legacy || vm.can("plan")) add(Triple("project", "🏗", "Στοιχεία & δομή έργου"))
+                    if (vm.me.legacy || vm.can("users")) add(Triple("audit", "🕵", "Ποιος έκανε τι"))
+                    add(Triple("today", "🌐", "Όλη η εφαρμογή (web)"))
+                }.forEach { (v, ic, nm) ->
+                    NavigationDrawerItem(label = { Text(nm, fontSize = 16.sp) }, icon = { Text(ic, fontSize = 19.sp) },
+                        selected = (rootOf as? Scr.WebS)?.view == v, onClick = { root(Scr.WebS(v, "$ic $nm")) }, colors = navCol)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 if (vm.me.legacy || vm.can("users") || vm.can("server") || vm.can("plan"))
                     NavigationDrawerItem(label = { Text("Διαχείριση", fontSize = 17.sp) }, icon = { Text("🛠", fontSize = 20.sp) },
                         selected = rootOf == Scr.AdminS, onClick = { root(Scr.AdminS) }, colors = navCol)
@@ -490,6 +507,7 @@ fun Main(vm: MainViewModel) {
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
                 Scr.Settings -> SettingsScreen(vm) { go(Scr.AdminS) }
                 Scr.AdminS -> AdminScreen(vm)
+                is Scr.WebS -> WebScreen(vm, top.view)
                 Scr.PlanS -> if (p != null) PlanScreen(vm, p) { pin ->
                     when {
                         pin.task.isNotEmpty() -> go(Scr.TaskS(pin.task))
@@ -537,6 +555,7 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
         is Scr.Pick -> if (top.start) "▶ Τι ξεκινάει;" else "✔ Τι τελείωσε;"
         Scr.Settings -> "⚙ Ρυθμίσεις"
         Scr.AdminS -> "🛠 Διαχείριση"
+        is Scr.WebS -> top.title
         Scr.TasksS -> "🧱 Εργασίες"
         Scr.DiaryS -> "📓 Ημερολόγιο"
         Scr.HsS -> "🦺 H&S"
