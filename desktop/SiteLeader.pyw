@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.61.0"
+APP_VERSION = "1.62.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -7664,6 +7664,12 @@ class SiteServer:
                                            for c in srv.admin.commands() if c["id"] not in ("live", "tsoff", "tson", "tsjoin")]
                         return out
                     return self._send(200, srv.run(mk_))
+                if path == "/api/mail":                   # 📧 ρυθμίσεις αυτόματων email (χωρίς τον κωδικό)
+                    if not (user_can(self.user, "server") or (self.user or {}).get("legacy")):
+                        return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin"})
+                    m_ = srv.run(lambda: mail_cfg(srv.store.data))
+                    return self._send(200, {"ok": True, "mail": dict(m_, password="", has_password=bool(m_.get("password"))),
+                                            "presets": MAIL_PRESETS, "days": DAYS_GR})
                 if path == "/api/server/job":
                     if not (user_can(self.user, "server") or (self.user or {}).get("legacy")):
                         return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin"})
@@ -7802,6 +7808,37 @@ class SiteServer:
                             return self._send(200, {"ok": False, "msg": f"Σφάλμα Excel: {ex}"})
                         finally:
                             os.remove(fn_)
+                    if path in ("/api/mail/save", "/api/mail/test", "/api/mail/now"):
+                        if not (user_can(self.user, "server") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο ο Admin"})
+                        j = self._json() or {}
+                        if path.endswith("save"):
+                            def fms():
+                                m_ = mail_cfg(srv.store.data)
+                                for k_ in MAIL_DEFAULT:
+                                    if k_ == "password":
+                                        continue
+                                    if k_ in j:
+                                        v_ = j[k_]
+                                        m_[k_] = (int(v_) if isinstance(MAIL_DEFAULT[k_], int) and not isinstance(MAIL_DEFAULT[k_], bool)
+                                                  else bool(v_) if isinstance(MAIL_DEFAULT[k_], bool) else str(v_ or "").strip())
+                                if j.get("password"):
+                                    m_["password"] = str(j["password"])
+                                srv.store.data["mail"] = m_
+                                srv.changed(actor=self.user, ip=self._ip(), act="mail", m="📧 ρυθμίσεις email")
+                                return {"ok": True, "msg": "✔ Αποθηκεύτηκε"}
+                            return self._send(200, srv.run(fms, True))
+                        cfg_ = srv.run(lambda: mail_cfg(srv.store.data))
+                        try:
+                            if path.endswith("test"):
+                                send_mail(cfg_, j.get("to") or cfg_.get("user"), f"✅ {APP_NAME} – δοκιμαστικό email",
+                                          f"<p>Το email του {APP_NAME} δουλεύει. 👍</p>")
+                                return self._send(200, {"ok": True, "msg": "✅ Στάλθηκε δοκιμαστικό email"})
+                            data_ = srv.run(lambda: copy.deepcopy(srv.store.data))
+                            n_ = mail_hs_now(data_, cfg_) if j.get("kind") == "hs" else mail_weekly_now(data_, cfg_)
+                            return self._send(200, {"ok": True, "msg": f"✅ Στάλθηκε ({n_})"})
+                        except Exception as ex:
+                            return self._send(200, {"ok": False, "msg": f"✖ {ex}"})
                     if path == "/api/me/password":           # 🔑 ο καθένας αλλάζει τον δικό του κωδικό
                         j = self._json() or {}
                         uid = (self.user or {}).get("id")

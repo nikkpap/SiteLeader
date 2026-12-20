@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.61.0";
+const APP_VER = "1.62.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -818,7 +818,8 @@ function editTask(t) {
    </div>
    ${!isNew ? `<h3 style="margin-top:14px">📷 Φωτογραφίες (${(t.photos || []).length})</h3>${photoStrip(t)}
      ${isServer() && can("diary") ? `<label class="btn small" style="margin-top:8px">📷 Προσθήκη<input type="file" id="phAdd" accept="image/*" multiple hidden></label>` : ""}` : ""}
-   <div class="acts">${!isNew ? `<button class="btn danger" id="del">🗑 Διαγραφή</button>` : ""}<button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">💾 Αποθήκευση</button></div>`, b => {
+   <div class="acts">${!isNew ? `<button class="btn danger" id="del">🗑 Διαγραφή</button><button class="btn" id="xtra">🧩 Φάσεις · ☑ λίστα (${(t.parts || []).length}/${(t.checklist || []).length})</button>` : ""}<button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="ok">💾 Αποθήκευση</button></div>`, b => {
+    const xb = $("#xtra", b); if (xb) xb.onclick = () => { closeModal(); taskExtras(p.tasks.find(x => x.id === t.id)); };
     bindPhotoStrip(b);
     const pa = $("#phAdd", b); if (pa) pa.onchange = () => { const fs = Array.from(pa.files || []); if (fs.length) { closeModal(); queuePhotos(fs, p.id, t.id, today(), ""); } };
     $("#ok", b).onclick = () => {

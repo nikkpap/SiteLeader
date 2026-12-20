@@ -46,6 +46,8 @@ VIEWS.admin = {
         ${m.modules.map(md => `<tr><td><b>${esc(md.title)}</b><div class="small muted">${esc(md.desc)}</div></td>${m.projects.map(pp =>
           `<td style="text-align:center"><input type="checkbox" data-mp="${esc(pp.id)}" data-mk="${esc(md.key)}"${(pp.modules || {})[md.key] ? " checked" : ""} style="width:22px;height:22px"></td>`).join("")}</tr>`).join("")}
         </table></div></div>` : ""}
+      ${hasS ? `<div class="card"><h2>📧 Αυτόματα email</h2><div id="adMail">⏳</div></div>` : ""}
+      ${hasU ? `<div class="card"><h2>📨 Προσκλήσεις & 🌍 Tailscale</h2><div id="adInv"></div></div>` : ""}
       ${mgr ? `<div class="card"><h2>☁ Cloud αρχείων</h2><div id="adCloud">⏳</div></div>
         <div class="card"><h2>💾 Backup & 📱 συσκευές</h2><p class="muted small">Το πιο πρόσφατο πλήρες backup του server (zip).</p>
           <div class="row"><button class="btn" id="adBk">💾 Λήψη backup</button><button class="btn" onclick="go('audit')">🕵 Ιστορικό & συσκευές</button></div></div>` : ""}
@@ -66,6 +68,8 @@ VIEWS.admin = {
       bk.disabled = false; bk.textContent = "💾 Λήψη backup";
     };
     if (mgr) cloudBox($("#adCloud", v));
+    if (hasS) mailBox($("#adMail", v));
+    if (hasU) inviteBox($("#adInv", v), m);
     bindServer(v, m);
   }
 };
@@ -219,3 +223,59 @@ async function cloudConnect(kind, box) {
 }
 
 if (S.view === "admin") render();
+
+/* ───────── 📧 αυτόματα email (εβδομαδιαία αναφορά · H&S) – ίδιες ρυθμίσεις με το PC */
+async function mailBox(box) {
+  let j; try { j = await api("/api/mail"); } catch (e) { box.innerHTML = `<span class="muted">${esc(e.message)}</span>`; return; }
+  if (!box.isConnected) return;
+  const m = j.mail, hours = [...Array(24).keys()];
+  const sel = (n, list, cur) => `<select name="${n}">${list.map(([v, l]) => opt(v, l, String(v) === String(cur))).join("")}</select>`;
+  box.innerHTML = `<div class="form">
+    ${fld("Πάροχος", sel("preset", [["", "— επιλογή —"], ...Object.keys(j.presets).map(k => [k, k])], ""))}
+    ${fld("SMTP server", inp("host", m.host))}${fld("Θύρα", inp("port", m.port, "number"))}
+    ${fld("Ασφάλεια", sel("security", [["starttls", "STARTTLS"], ["ssl", "SSL"], ["none", "Καμία"]], m.security))}
+    ${fld("Χρήστης (email)", inp("user", m.user, "email"))}${fld("Κωδικός" + (m.has_password ? " (κενό = ίδιος)" : ""), inp("password", "", "password", 'autocomplete="new-password"'))}
+    ${fld("Αποστολέας (προαιρετικά)", inp("sender", m.sender, "email"), true)}</div>
+    <p class="faint small">Gmail: χρειάζεται «κωδικός εφαρμογής» (Λογαριασμός Google → Ασφάλεια → Κωδικοί εφαρμογών).</p>
+    <h3>📊 Εβδομαδιαία αναφορά</h3><label class="row small"><input type="checkbox" name="weekly_on"${m.weekly_on ? " checked" : ""} style="width:auto"> Ενεργή</label>
+    <div class="form">${fld("Προς (κόμμα)", inp("weekly_to", m.weekly_to), true)}${fld("Ημέρα", sel("weekly_day", j.days.map((d, i) => [i, d]), m.weekly_day))}${fld("Ώρα", sel("weekly_hour", hours.map(h => [h, pad(h) + ":00"]), m.weekly_hour))}</div>
+    <h3>🦺 H&S εκκρεμότητες</h3><label class="row small"><input type="checkbox" name="hs_on"${m.hs_on ? " checked" : ""} style="width:auto"> Ενεργό</label>
+    <div class="form">${fld("Προς (κόμμα)", inp("hs_to", m.hs_to), true)}${fld("Ημέρα", sel("hs_day", j.days.map((d, i) => [i, d]), m.hs_day))}${fld("Ώρα", sel("hs_hour", hours.map(h => [h, pad(h) + ":00"]), m.hs_hour))}</div>
+    <div class="row" style="margin-top:8px"><button class="btn primary" id="mlSave">✔ Αποθήκευση</button><button class="btn" id="mlTest">✉ Δοκιμή</button>
+    <button class="btn" id="mlW">📊 Στείλε εβδομαδιαία τώρα</button><button class="btn" id="mlH">🦺 Στείλε H&S τώρα</button></div>`;
+  const val = n => { const e = $(`[name="${n}"]`, box); return e.type === "checkbox" ? e.checked : e.value; };
+  $('[name="preset"]', box).onchange = e => { const pr = j.presets[e.target.value]; if (!pr) return; $('[name="host"]', box).value = pr[0]; $('[name="port"]', box).value = pr[1]; $('[name="security"]', box).value = pr[2]; };
+  const body = () => Object.fromEntries(["host", "port", "security", "user", "password", "sender", "weekly_on", "weekly_to", "weekly_day", "weekly_hour", "hs_on", "hs_to", "hs_day", "hs_hour"].map(k => [k, val(k)]));
+  const run = async (path, b, btn) => { const o = btn.textContent; btn.disabled = true; btn.textContent = "⏳ …";
+    try { toast((await api(path, b, 90000)).msg); } catch (e) { toast(e.message); } btn.disabled = false; btn.textContent = o; };
+  $("#mlSave", box).onclick = e => run("/api/mail/save", body(), e.target);
+  $("#mlTest", box).onclick = async e => { await api("/api/mail/save", body()).catch(() => { }); run("/api/mail/test", { to: val("user") }, e.target); };
+  $("#mlW", box).onclick = e => run("/api/mail/now", { kind: "weekly" }, e.target);
+  $("#mlH", box).onclick = e => run("/api/mail/now", { kind: "hs" }, e.target);
+}
+
+/* ───────── 📨 προσκλήσεις (ίδιο link με το PC: siteleader://connect) · 🌍 Tailscale */
+function inviteBox(box, m) {
+  const st = m.server || {}, urls = (st.urls || []).map(u => u.url).filter(Boolean);
+  const pub = urls[0] || serverUrl(), ts = (st.urls || []).filter(u => u.kind === "tailscale").map(u => u.url);
+  const proj = (P() || {}).name || "";
+  box.innerHTML = `<p class="muted small">Στείλε στον συνεργάτη το μήνυμα: κατεβάζει την εφαρμογή, ανοίγει τη σύνδεση και μπαίνει με το όνομα + τον κωδικό που του έδωσες.</p>
+    <div class="form">${fld("Για", `<select name="iu">${opt("", "— οποιονδήποτε —")}${(m.users || []).filter(u => u.active !== false).map(u => opt(u.name, u.name)).join("")}</select>`)}</div>
+    <textarea id="invT" rows="9" style="width:100%;font-size:12px;margin-top:6px" readonly></textarea>
+    <div class="row"><button class="btn primary" id="invCopy">📋 Αντιγραφή</button>${navigator.share ? `<button class="btn" id="invShare">📤 Αποστολή…</button>` : ""}</div>
+    <h3 style="margin-top:14px">🌍 Tailscale</h3>
+    <div class="small">${ts.length ? "Διευθύνσεις μέσω Tailscale: " + ts.map(u => `<code>${esc(u)}</code>`).join(" · ") : "Ο server δεν δηλώνει διεύθυνση Tailscale."}</div>
+    <p class="faint small">Για νέο άτομο εκτός εταιρείας: <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener">Tailscale admin → Machines</a> → ⋯ του server → <b>Share…</b> → στείλε το link μαζί με την πρόσκληση.</p>`;
+  const make = () => {
+    const who = $('[name="iu"]', box).value;
+    const q = new URLSearchParams({ url: pub, pin: "" }); if (ts.length) q.set("ts", ts.slice(0, 3).join(",")); if (st.host) q.set("host", st.host); if (proj) q.set("name", proj.slice(0, 60));
+    $("#invT", box).value = [`🏗 Πρόσκληση στο SiteLeader${proj ? " – " + proj : ""}${who ? " για " + who : ""}`, "",
+      "1️⃣ Κατέβασε την εφαρμογή Android:", "https://github.com/nikkpap/SiteLeader/releases/latest", "",
+      `2️⃣ ${ts.length ? "Άνοιξε το Tailscale (για σύνδεση από παντού) και μετά " : ""}αντέγραψε ΟΛΟ αυτό το μήνυμα → SiteLeader → «📨 Επικόλληση πρόσκλησης».`,
+      `3️⃣ Μπες με ${who ? "όνομα «" + who + "»" : "το όνομά σου"} και τον κωδικό που σου έδωσα.`, "",
+      `🌐 Από browser: ${pub}/app/`, "", "siteleader://connect?" + q.toString()].join("\n");
+  };
+  make(); $('[name="iu"]', box).onchange = make;
+  $("#invCopy", box).onclick = async () => { try { await navigator.clipboard.writeText($("#invT", box).value); toast("📋 Αντιγράφηκε"); } catch (e) { $("#invT", box).select(); document.execCommand("copy"); toast("📋 Αντιγράφηκε"); } };
+  const sh = $("#invShare", box); if (sh) sh.onclick = () => navigator.share({ title: "SiteLeader", text: $("#invT", box).value }).catch(() => { });
+}
