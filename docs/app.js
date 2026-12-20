@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.65.0";
+const APP_VER = "1.66.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -1038,7 +1038,7 @@ function ganttSvg(p) {
   const d0 = addDays(pdate(ds[0]), -3), d1 = addDays(pdate(ds[ds.length - 1]), 7); const n = dayDiff(d0, d1) + 1;
   const LW = Math.min(300, Math.max(170, innerWidth * .28)), RH = 28, HH = 42, W = LW + n * dw, H = HH + rows.length * RH + 4;
   const x = s => LW + dayDiff(d0, pdate(s)) * dw;
-  let g = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif" style="flex:none;margin-left:-${LW}px">`;
+  let g = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif" style="flex:none;margin-left:-${LW}px" data-d0="${iso(d0)}" data-dw="${dw}">`;
   // 📌 στήλη ονομάτων που μένει σταθερή αριστερά όταν κυλάς το χρονοδιάγραμμα
   let lab = `<svg class="g-lab" width="${LW}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif"><rect x="0" y="0" width="${LW}" height="${H}" fill="var(--card)"/>`;
   // μήνες & ημέρες
@@ -1057,10 +1057,10 @@ function ganttSvg(p) {
     lab += `<g data-gt="${t.id}" style="cursor:pointer"><text x="14" y="${y + 18}">${esc((t.name || "").length > mx ? t.name.slice(0, mx - 1) + "…" : t.name)}<title>${esc(t.name)} · ${pr}%</title></text></g><line x1="0" y1="${y + RH}" x2="${LW}" y2="${y + RH}" stroke="var(--border)" opacity=".4"/>`;
     g += `<g data-gt="${t.id}" style="cursor:pointer"><rect x="0" y="${y}" width="${W}" height="${RH}" fill="transparent"/>
       <text x="14" y="${y + 18}">${esc((t.name || "").length > 34 ? t.name.slice(0, 33) + "…" : t.name)}<title>${esc(t.name)} · ${pr}%</title></text>`;
-    if (t.plan_start && t.plan_end) g += `<rect x="${x(t.plan_start)}" y="${y + 5}" width="${Math.max(dw, (dayDiff(pdate(t.plan_start), pdate(t.plan_end)) + 1) * dw)}" height="18" rx="4" fill="none" stroke="var(--faint)" stroke-dasharray="4 3"/>`;
+    if (t.plan_start && t.plan_end) g += `<rect data-gp="${t.id}" x="${x(t.plan_start)}" y="${y + 5}" width="${Math.max(dw, (dayDiff(pdate(t.plan_start), pdate(t.plan_end)) + 1) * dw)}" height="18" rx="4" fill="transparent" stroke="var(--faint)" stroke-dasharray="4 3"/>`;
     if (t.start) {
       const e = t.end || today(), w = Math.max(dw, (dayDiff(pdate(t.start), pdate(e)) + 1) * dw), col = t.end ? "var(--ok)" : late ? "var(--bad)" : "var(--primary)";
-      g += `<rect x="${x(t.start)}" y="${y + 8}" width="${w}" height="12" rx="3" fill="${col}" opacity=".35"/><rect x="${x(t.start)}" y="${y + 8}" width="${w * pr / 100}" height="12" rx="3" fill="${col}"/>`;
+      g += `<rect data-ga="${t.id}" x="${x(t.start)}" y="${y + 8}" width="${w}" height="12" rx="3" fill="${col}" opacity=".35"/><rect x="${x(t.start)}" y="${y + 8}" width="${w * pr / 100}" height="12" rx="3" fill="${col}"/>`;
       if (dw >= 6) g += `<text x="${x(t.start) + w + 4}" y="${y + 18}" font-size="11" fill="var(--muted)">${pr}%</text>`;
     }
     g += `</g><line x1="0" y1="${y + RH}" x2="${W}" y2="${y + RH}" stroke="var(--border)" opacity=".4"/>`;
