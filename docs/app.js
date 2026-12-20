@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.60.0";
+const APP_VER = "1.61.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -74,7 +74,7 @@ const caps = () => isServer() && S.me ? (S.me.role === "admin" || S.me.owner || 
 const can = c => caps().includes(c);
 
 /* ───────────────────────── σφραγίδες αλλαγών (ίδια λογική με το PC: stamp / _u / _deleted) */
-const NESTED = ["units", "tasks", "log", "stop_days", "weather"];
+const NESTED = ["units", "tasks", "log", "stop_days", "weather", "lg_items", "lg_moves", "punch", "measure", "drawings"];   // ίδια με το PC (_NESTED)
 function canon(v) {
   if (Array.isArray(v)) return "[" + v.map(canon).join(",") + "]";
   if (v && typeof v === "object") return "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}";
@@ -92,6 +92,9 @@ function* entities(d) {
     for (const t of p.tasks || []) yield ["task:" + t.id, t, t];
     for (const e of p.log || []) yield ["log:" + e.id, e, e];
     for (const s of p.stop_days || []) yield [`stop:${p.id}:${s.date}`, s, s];
+    // 📦 📌 📐 🗂 κάθε στοιχείο με δική του σφραγίδα (αλλιώς μια διόρθωση / διαγραφή από το web χανόταν στη συγχώνευση)
+    for (const [k, pf] of [["lg_items", "lgi"], ["lg_moves", "lgm"], ["punch", "pun"], ["measure", "msr"], ["drawings", "drw"]])
+      for (const x of p[k] || []) if (x && x.id) yield [`${pf}:${x.id}`, x, x];
   }
 }
 /* 🕒 οι αλλαγές σφραγίζονται με την ώρα του server (λάθος ρολόι συσκευής ≠ χαμένες αλλαγές) */
@@ -437,7 +440,7 @@ async function syncNow(manual) {
     } else {
       if (j.same) { S.me = j.me || S.me; S.lastSync = Date.now(); }
       else { applyServer(j); }
-      S.sentSig = canon(S.data);
+      S.sentSig = S.deferred ? null : canon(S.data);
     }
     if (!S.resync) { S.cfg.dirty = false; saveLS(LS.cfg, S.cfg); }
     const wasOff = S.fails > 0; S.fails = 0;
@@ -549,6 +552,9 @@ function bindPhotoStrip(root) {
   });
 }
 function applyServer(j) {
+  // ✍ ανοιχτό παράθυρο επεξεργασίας: ΔΕΝ αλλάζουμε τα δεδομένα κάτω από τα πόδια του (η αλλαγή του θα χανόταν)·
+  // μόλις κλείσει, ένας πλήρης συγχρονισμός στέλνει την αλλαγή και φέρνει ό,τι νέο έχει ο server.
+  if (!$("#modal").hidden) { S.deferred = true; return; }
   const before = canon(S.data);
   S.data = j.data || S.data; S.data.projects = S.data.projects || []; S.data.projects.forEach(migrateProject);
   S.snap = clone(S.data); S.me = j.me || S.me; S.rev = j.rev || 0; S.lastSync = Date.now(); persist();
@@ -585,7 +591,10 @@ function modal(html, onOpen) {
   const f = $("input:not([type=hidden]):not([type=checkbox]),select,textarea", m); if (f && matchMedia("(pointer:fine)").matches) f.focus();
   if (onOpen) onOpen($("#modalBody"));
 }
-function closeModal() { $("#modal").hidden = true; $("#modalBody").innerHTML = ""; }
+function closeModal() {
+  $("#modal").hidden = true; $("#modalBody").innerHTML = "";
+  if (S.deferred) { S.deferred = false; S.sentSig = null; setTimeout(() => queueSync(400), 0); }   // μετά το commit της φόρμας
+}
 function ask(title, html, yes = "OK", no = "Άκυρο", danger) {
   return new Promise(res => {
     modal(`<h2>${title}</h2><div>${html}</div><div class="acts">${no ? `<button class="btn" data-a="0">${no}</button>` : ""}<button class="btn ${danger ? "danger" : "primary"}" data-a="1">${yes}</button></div>`,

@@ -442,6 +442,8 @@ fun Main(vm: MainViewModel) {
                     add(Triple("dash", "📊", "Πίνακας & διαγράμματα"))
                     add(Triple("subs", "👷", "Υπεργολάβοι & προσωπικό"))
                     if (vm.me.legacy || vm.can("reports")) add(Triple("reports", "📄", "Αναφορές PDF / Excel"))
+                    add(Triple("pay", "💶", "Επιμετρήσεις & πιστοποιήσεις"))
+                    add(Triple("plan", "📐", "Κάτοψη & μετρήσεις (γραφείο)"))
                     if (vm.me.legacy || vm.can("plan")) add(Triple("library", "📚", "Βιβλιοθήκη εργασιών & πακέτα"))
                     if (vm.me.legacy || vm.can("plan")) add(Triple("project", "🏗", "Στοιχεία & δομή έργου"))
                     if (vm.me.legacy || vm.can("users")) add(Triple("audit", "🕵", "Ποιος έκανε τι"))

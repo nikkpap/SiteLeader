@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.60.0"
+APP_VERSION = "1.61.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -7760,6 +7760,24 @@ class SiteServer:
                         return self._send(200, data_, mime_, {
                             "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(name_),
                             "X-Filename": urllib.parse.quote(name_)})
+                    if path == "/api/import/pay":             # 💶 τιμολόγιο από Excel / CSV → άρθρα (δεν αποθηκεύει)
+                        if not (user_can(self.user, "plan") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Δεν επιτρέπεται"})
+                        import tempfile
+                        ext_ = os.path.splitext(q.get("name", "x.xlsx"))[1].lower()
+                        if ext_ not in (".xlsx", ".xlsm", ".csv", ".txt", ".pdf"):
+                            return self._send(200, {"ok": False, "msg": "Υποστηρίζονται Excel, CSV και PDF"})
+                        raw_ = self._body()
+                        fd_, fn_ = tempfile.mkstemp(suffix=ext_)
+                        with os.fdopen(fd_, "wb") as f_:
+                            f_.write(raw_)
+                        try:
+                            items_ = pay_import_file(fn_)
+                            return self._send(200, {"ok": True, "items": items_, "msg": f"Βρέθηκαν {len(items_)} άρθρα"})
+                        except Exception as ex:
+                            return self._send(200, {"ok": False, "msg": f"Σφάλμα: {ex}"})
+                        finally:
+                            os.remove(fn_)
                     if path == "/api/import/excel":           # 📥 εργασίες από Excel (το αρχείο ως σώμα)
                         if not (user_can(self.user, "plan") or (self.user or {}).get("legacy")):
                             return self._send(403, {"ok": False, "msg": "⛔ Μόνο όποιος αλλάζει τη δομή"})
