@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.59.0"
+APP_VERSION = "1.60.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2650,6 +2650,9 @@ def make_report(store, p, kind, j):
     fd, fn = tempfile.mkstemp(suffix="." + ext)
     os.close(fd)
     try:
+        if kind in ("full", "gantt", "weekly") and Figure is None:
+            raise RuntimeError("Ο server δεν έχει matplotlib για τα γραφήματα (pip install matplotlib) – "
+                               "οι υπόλοιπες αναφορές δουλεύουν")
         if kind == "full":
             o = j.get("opts") or {}
             build_full_pdf(fn, store, p, {"unit": o.get("unit"), "matrix": bool(o.get("matrix", True)),
@@ -8189,9 +8192,12 @@ CLI_HELP = f"""{APP_NAME} v{APP_VERSION} – {CREDIT} · {TEAM}
 # 📄 Αναφορές & εξαγωγές (PDF / Excel) – χωρίς Qt: τις χρησιμοποιούν το PC ΚΑΙ ο server (web & κινητό)
 # ════════════════════════════════════════════════════════════════════
 import html  # noqa: E402
-import matplotlib  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402  (αντικειμενοστραφές API: δουλεύει χωρίς Qt / χωρίς οθόνη)
-import matplotlib.dates as mdates  # noqa: E402
+try:                       # τα γραφήματα θέλουν matplotlib (PC, Docker)· ένας μικρός server (Pi / Luckfox) δουλεύει και χωρίς
+    import matplotlib  # noqa: E402
+    from matplotlib.figure import Figure  # noqa: E402  (αντικειμενοστραφές API: δουλεύει χωρίς Qt / χωρίς οθόνη)
+    import matplotlib.dates as mdates  # noqa: E402
+except ImportError:
+    matplotlib = Figure = mdates = None
 
 
 def tr(s):

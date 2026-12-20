@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.59.0";
+const APP_VER = "1.60.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -229,6 +229,16 @@ function isCivil(p, t) {
 }
 function crewLines(e) { return (e.crew || []).filter(c => c && (+c.n || 0) > 0); }
 function workHours(p) { return num(p.work_hours, 8) || 8; }
+/** 👷 Συνεργεία της ημέρας χωρίς διπλομέτρημα (ίδιο με το PC): ανά εργολάβο + ειδικότητα το μέγιστο (άτομα ή διαφορετικά ονόματα) και οι μέγιστες ώρες. */
+function dayCrew(p, logs) {
+  const m = {};
+  for (const e of logs) for (const l of crewLines(e)) {
+    const k = (l.sub || "—") + " · " + (l.trade || "—"), x = m[k] || (m[k] = { sub: l.sub, trade: l.trade, n: 0, h: 0, names: new Set() });
+    (l.names || []).forEach(n => x.names.add(n));
+    x.n = Math.max(x.n, +l.n || 0, x.names.size); x.h = Math.max(x.h, num(l.hours) || num(e.hours) || workHours(p));
+  }
+  return m;
+}
 function manHours(p, e) { return crewLines(e).reduce((a, c) => a + (+c.n || 0) * (num(c.hours) || num(e.hours) || workHours(p)), 0); }
 function parseMachines(txt) {
   const out = [];
@@ -590,10 +600,10 @@ const bar = v => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v
 
 /* ───────────────────────── πλοήγηση */
 const NAV = [
-  ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
+  ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["library", "📚", "Βιβλιοθήκη"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
   ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["punch", "📌", "Εκκρεμότητες"], ["reports", "📄", "Αναφορές"], ["project", "🏗", "Έργο"], ["admin", "🛠", "Διαχείριση"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
 ];
-const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (k !== "reports" || can("reports")) && (k !== "admin" || (isServer() && ["users", "server", "plan"].some(can)))
+const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (k !== "reports" || can("reports")) && (k !== "library" || can("plan")) && (k !== "admin" || (isServer() && ["users", "server", "plan"].some(can)))
   && (!NAV_MOD[k] || modOn(NAV_MOD[k]));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {
@@ -685,7 +695,7 @@ VIEWS.today = {
     const c = new Calc(p), t0 = today(); const ov = c.overall(), pl = c.plannedOverall();
     const act = p.tasks.filter(t => status(t) === "progress"), todo = p.tasks.filter(t => status(t) === "todo"), late = p.tasks.filter(t => c.late(t));
     const logs = (p.log || []).filter(e => e.date === t0 && !e.auto);
-    const mh = logs.reduce((a, e) => a + manHours(p, e), 0), ppl = logs.reduce((a, e) => a + crewLines(e).reduce((x, y) => x + (+y.n || 0), 0), 0);
+    const dc0 = dayCrew(p, logs), mh = Object.values(dc0).reduce((a, x) => a + x.n * x.h, 0), ppl = Object.values(dc0).reduce((a, x) => a + x.n, 0);
     const stop = (p.stop_days || []).find(s => s.date === t0);
     const hs = hsRoot(p); const hsBad = hs.items.filter(it => !it.inactive && ["miss", "exp", "warn"].includes(hsItemStatus(hs, it)[0])).length;
     const next = todo.filter(t => t.plan_start && t.plan_start <= iso(addDays(new Date(), 7))).slice(0, 6);
@@ -747,7 +757,7 @@ VIEWS.tasks = {
     const groups = p.units.map(u => [u, p.tasks.filter(t => t.unit === u.id && f(t))]);
     const orphan = p.tasks.filter(t => !p.units.some(u => u.id === t.unit) && f(t));
     const flt = [["all", "Όλες"], ["todo", "⏳ Αναμονή"], ["progress", "▶ Σε εξέλιξη"], ["done", "✔ Τέλος"], ["late", "🔴 Εκπρόθεσμες"]];
-    return `<div class="row between"><h1>🧱 Εργασίες</h1><div class="row">${can("plan") ? `<button class="btn" id="addUnit">➕ Θέση / Ζώνη</button><button class="btn primary" id="addTask">➕ Εργασία</button>` : ""}</div></div>
+    return `<div class="row between"><h1>🧱 Εργασίες</h1><div class="row">${can("plan") ? `<button class="btn" onclick="go('library')">📚 Από βιβλιοθήκη</button><button class="btn" id="addUnit">➕ Θέση / Ζώνη</button><button class="btn primary" id="addTask">➕ Εργασία</button>` : ""}</div></div>
      <div class="row" style="margin:6px 0 4px"><input type="text" id="tq" placeholder="🔎 Αναζήτηση εργασίας…" value="${esc(S.taskQ)}" style="max-width:340px">
       <div class="chips">${flt.map(([k, l]) => `<button class="chip ${S.taskFilter === k ? "sel" : ""}" data-f="${k}">${l}</button>`).join("")}</div></div>
      ${groups.map(([u, ts]) => `<div class="unit-h">📍 ${esc(u.name)} <span class="chip">${fmtN(c.overall(p.tasks.filter(t => t.unit === u.id)))}%</span>
@@ -827,8 +837,9 @@ VIEWS.diary = {
   html(p) {
     const d = S.diaryDate, c = new Calc(p); const logs = (p.log || []).filter(e => e.date === d);
     const stop = (p.stop_days || []).find(s => s.date === d);
-    const mh = logs.reduce((a, e) => a + manHours(p, e), 0);
-    const crew = {}; logs.forEach(e => crewLines(e).forEach(l => { const k = (l.sub || "—") + " · " + (l.trade || "—"); crew[k] = (crew[k] || 0) + (+l.n || 0); }));
+    const dc = dayCrew(p, logs), mh = Object.values(dc).reduce((a, x) => a + x.n * x.h, 0);
+    const crew = Object.fromEntries(Object.entries(dc).map(([k, x]) => [k, x.n]));
+    const crewNames = Object.fromEntries(Object.entries(dc).map(([k, x]) => [k, [...x.names]]));
     const mach = {}; logs.forEach(e => parseMachines(e.machines).forEach(([n, q]) => mach[n] = Math.max(mach[n] || 0, q)));
     return `<div class="row between"><h1>📓 Ημερολόγιο</h1>
       <div class="row"><button class="btn" id="dPrev">◀</button><input type="date" id="dDate" value="${d}" style="width:auto"><button class="btn" id="dNext">▶</button><button class="btn" id="dToday">Σήμερα</button></div></div>
@@ -841,13 +852,13 @@ VIEWS.diary = {
       ${logs.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Εργασία</th><th class="num">Ποσ./%</th><th>Συνεργείο</th><th>Μηχανήματα</th></tr>
        ${logs.map(e => { const t = c.byId[e.task] || {}; return `<tr class="click" data-e="${e.id}"><td><b>${esc(t.name || "—")}</b><div class="small muted">${esc(c.unitName[t.unit] || "")}${e.notes ? " · " + esc(e.notes) : ""}${e.by ? " · ✍ " + esc(String(e.by).split(",")[0]) : ""}</div></td>
          <td class="num">${num(e.qty) ? fmtN(num(e.qty)) + " " + esc(t.uom || "") : ""}${e.pct !== undefined && e.pct !== "" && e.pct !== null && +e.pct >= 0 ? `<br>${e.pct}%` : ""}</td>
-         <td class="small">${crewLines(e).map(l => `${esc(l.sub || "")} ${esc(l.trade || "")} ×${l.n}`).join("<br>")}</td><td class="small">${esc(e.machines || "")}</td></tr>`; }).join("")}</table></div>`
+         <td class="small">${crewLines(e).map(l => `${esc(l.sub || "")} ${esc(l.trade || "")} ×${l.n}${(l.names || []).length ? `<div class="muted">👤 ${esc(l.names.join(", "))}</div>` : ""}`).join("<br>")}</td><td class="small">${esc(e.machines || "")}</td></tr>`; }).join("")}</table></div>`
         : `<div class="empty">Καμία καταγραφή για αυτή τη μέρα.${can("diary") ? "<br>Πάτα <b>➕ Νέα καταγραφή</b>." : ""}</div>`}
      </div>
      <div class="card"><h2>👷 Σύνολα ημέρας</h2>
       <div class="grid cols-4"><div class="kpi"><div class="l">Άτομα</div><div class="v">${Object.values(crew).reduce((a, b) => a + b, 0)}</div></div>
        <div class="kpi"><div class="l">Ανθρωποώρες</div><div class="v">${fmtN(mh)}</div></div><div class="kpi"><div class="l">Μηχανήματα</div><div class="v">${Object.values(mach).reduce((a, b) => a + b, 0)}</div></div></div>
-      ${Object.keys(crew).length ? `<h3 style="margin-top:12px">Συνεργεία</h3><div class="chips">${Object.entries(crew).map(([k, n]) => `<span class="chip">${esc(k)} ×${n}</span>`).join("")}</div>` : ""}
+      ${Object.keys(crew).length ? `<h3 style="margin-top:12px">Συνεργεία</h3><div class="chips">${Object.entries(crew).map(([k, n]) => `<span class="chip" title="${esc(crewNames[k].join(", "))}">${esc(k)} ×${n}${crewNames[k].length ? " 👤" : ""}</span>`).join("")}</div>` : ""}
       ${Object.keys(mach).length ? `<h3 style="margin-top:12px">Μηχανήματα</h3><div class="chips">${Object.entries(mach).map(([k, n]) => `<span class="chip">🚜 ${esc(k)} ×${n}</span>`).join("")}</div>` : ""}
      </div></div>`;
   },
@@ -859,7 +870,7 @@ VIEWS.diary = {
     $("#dToday", v).onclick = () => setD(today());
     const a = $("#addLog", v); if (a) a.onclick = () => editLog(null, null);
     const st = $("#stopTgl", v); if (st) st.onclick = () => toggleStop(p, S.diaryDate);
-    const pr = $("#print", v); if (pr) pr.onclick = () => printDaily(p, S.diaryDate);
+    const pr = $("#print", v); if (pr) pr.onclick = () => isServer() && typeof serverExport === "function" ? serverExport({ kind: "daily", project: p.id, from: S.diaryDate, to: S.diaryDate }, pr) : printDaily(p, S.diaryDate);
     const w = $("#wxEdit", v); if (w) w.onclick = () => editWeather(p, S.diaryDate);
     $("#csv", v).onclick = () => exportCsv(p);
     $$("[data-e]", v).forEach(r => r.onclick = () => { if (can("diary")) editLog((p.log || []).find(e => e.id === r.dataset.e)); });
@@ -897,7 +908,8 @@ function editLog(e, taskId) {
   const tOpts = u => [...active, ...done].filter(t => t.unit === u.id).map(t => opt(t.id, `${t.name} (${c.progress(t)}%)${status(t) === "done" ? " ✔" : ""}`, t.id === e.task)).join("");
   const crewRow = l => `<div class="crew-row"><input type="text" name="c_sub" list="subl" value="${esc(l.sub || "")}" placeholder="Εργολάβος">
      <input type="text" name="c_tr" list="trl" value="${esc(l.trade || "")}" placeholder="Ειδικότητα"><input type="number" name="c_n" value="${esc(l.n || "")}" min="0" placeholder="Άτομα">
-     <input type="number" name="c_h" value="${esc(l.hours || "")}" min="0" step="any" placeholder="Ώρες"><button class="btn small" data-rm>✖</button></div>`;
+     <input type="number" name="c_h" value="${esc(l.hours || "")}" min="0" step="any" placeholder="Ώρες"><button class="btn small" data-rm>✖</button>
+     <input type="text" name="c_nm" list="ppl" value="${esc((l.names || []).join(", "))}" placeholder="👤 Ονόματα (προαιρετικά, με κόμμα)" style="grid-column:1/-1"></div>`;
   const regM = subsMachines(p);
   modal(`<h2>${isNew ? "📓 Νέα καταγραφή" : "✏ Καταγραφή"}</h2>
    <div class="form">
@@ -911,7 +923,7 @@ function editLog(e, taskId) {
    ${subs.length ? `<div class="chips" id="subChips">${subs.map(s => `<button class="chip" data-sub="${esc(s.name)}">+ ${esc(s.name)}</button>`).join("")}</div>` : `<div class="faint small">Tip: βάλε τους υπεργολάβους στο 👷 μενού για γρήγορη επιλογή.</div>`}
    <div id="crew" class="stack" style="margin-top:8px">${(e.crew || []).map(crewRow).join("")}</div>
    <button class="btn small" id="addCrew" style="margin-top:6px">➕ Γραμμή συνεργείου</button>
-   <datalist id="subl">${subs.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist><datalist id="trl">${TRADES.map(x => `<option value="${esc(x)}">`).join("")}</datalist>
+   <datalist id="subl">${subs.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist><datalist id="trl">${TRADES.map(x => `<option value="${esc(x)}">`).join("")}</datalist><datalist id="ppl">${[...new Set(subs.flatMap(s => (s.people || []).filter(y => !y.inactive).map(y => y.name)))].map(x => `<option value="${esc(x)}">`).join("")}</datalist>
    <h3 style="margin-top:16px">🚜 Μηχανήματα</h3>
    ${regM.length ? `<div class="chips">${regM.map(m => `<button class="chip" data-m="${esc(m.name)}">+ ${esc(m.name)}${m.plate ? " · " + esc(m.plate) : ""}</button>`).join("")}</div>` : ""}
    <div class="form" style="margin-top:8px">${fld("Μηχανήματα (π.χ. «2 JCB, Φορτηγό x3»)", inp("machines", e.machines), true)}${fld("Σημειώσεις", `<textarea name="notes">${esc(e.notes)}</textarea>`, true)}
@@ -936,7 +948,11 @@ function editLog(e, taskId) {
     $("#ok", b).onclick = () => {
       const tid = fv(b, "task"); if (!tid) return toast("👆 Διάλεξε εργασία");
       const t = p.tasks.find(x => x.id === tid); const d = fv(b, "date") || today();
-      const crew = $$(".crew-row", crewBox).map(r => ({ sub: $('[name="c_sub"]', r).value.trim(), trade: $('[name="c_tr"]', r).value.trim(), n: parseInt($('[name="c_n"]', r).value) || 0, hours: num($('[name="c_h"]', r).value) || "" })).filter(l => l.n > 0);
+      const crew = $$(".crew-row", crewBox).map(r => {
+        const names = $('[name="c_nm"]', r).value.split(",").map(x => x.trim()).filter(Boolean);
+        const l = { sub: $('[name="c_sub"]', r).value.trim(), trade: $('[name="c_tr"]', r).value.trim(), n: Math.max(parseInt($('[name="c_n"]', r).value) || 0, names.length), hours: num($('[name="c_h"]', r).value) || "" };
+        if (names.length) l.names = names; return l;
+      }).filter(l => l.n > 0);
       const pctS = fv(b, "pct"); const fin = fv(b, "fin");
       Object.assign(e, { date: d, task: tid, qty: num(fv(b, "qty")) || "", pct: pctS === "" ? (fin ? 100 : "") : Math.max(0, Math.min(100, parseInt(pctS) || 0)), crew, machines: fv(b, "machines"), notes: fv(b, "notes") });
       if (isNew) e.by = (S.me && S.me.name) || S.cfg.device || "web";
