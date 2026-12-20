@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.58.0";
+const APP_VER = "1.59.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -591,9 +591,9 @@ const bar = v => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, v
 /* ───────────────────────── πλοήγηση */
 const NAV = [
   ["today", "🏠", "Σήμερα"], ["tasks", "🧱", "Εργασίες"], ["diary", "📓", "Ημερολόγιο"], ["gantt", "📅", "Gantt"],
-  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["punch", "📌", "Εκκρεμότητες"], ["project", "🏗", "Έργο"], ["admin", "🛠", "Διαχείριση"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
+  ["dash", "📊", "Πίνακας"], ["subs", "👷", "Υπεργολάβοι"], ["hs", "🦺", "H&S"], ["lg", "📦", "Logistics"], ["punch", "📌", "Εκκρεμότητες"], ["reports", "📄", "Αναφορές"], ["project", "🏗", "Έργο"], ["admin", "🛠", "Διαχείριση"], ["audit", "🕵", "Ιστορικό"], ["settings", "⚙", "Ρυθμίσεις"]
 ];
-const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (k !== "admin" || (isServer() && ["users", "server", "plan"].some(can)))
+const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (k !== "reports" || can("reports")) && (k !== "admin" || (isServer() && ["users", "server", "plan"].some(can)))
   && (!NAV_MOD[k] || modOn(NAV_MOD[k]));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {

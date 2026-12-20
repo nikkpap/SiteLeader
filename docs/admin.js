@@ -61,7 +61,7 @@ VIEWS.admin = {
     });
     const bk = $("#adBk", v); if (bk) bk.onclick = async () => {
       bk.disabled = true; bk.textContent = "⏳ Λήψη…";
-      try { const b = await apiBlob("/api/backup"); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `SiteLeader-backup-${today()}.zip`; a.click(); }
+      try { await saveBlob(`SiteLeader-backup-${today()}.zip`, await apiBlob("/api/backup")); }
       catch (e) { toast(e.message); }
       bk.disabled = false; bk.textContent = "💾 Λήψη backup";
     };

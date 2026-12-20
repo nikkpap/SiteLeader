@@ -441,6 +441,7 @@ fun Main(vm: MainViewModel) {
                     add(Triple("gantt", "📅", "Χρονοδιάγραμμα (Gantt)"))
                     add(Triple("dash", "📊", "Πίνακας & διαγράμματα"))
                     add(Triple("subs", "👷", "Υπεργολάβοι & προσωπικό"))
+                    if (vm.me.legacy || vm.can("reports")) add(Triple("reports", "📄", "Αναφορές PDF / Excel"))
                     if (vm.me.legacy || vm.can("plan")) add(Triple("project", "🏗", "Στοιχεία & δομή έργου"))
                     if (vm.me.legacy || vm.can("users")) add(Triple("audit", "🕵", "Ποιος έκανε τι"))
                     add(Triple("today", "🌐", "Όλη η εφαρμογή (web)"))

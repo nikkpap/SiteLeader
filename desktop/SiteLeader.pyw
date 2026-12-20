@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.58.0"
+APP_VERSION = "1.59.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -2623,6 +2623,89 @@ def users_secure(data):
             n += 1
         u.pop("pin", None)
     return n
+
+
+REPORT_KINDS = {
+    "full": ("📄 Πλήρης αναφορά έργου", "pdf"), "daily": ("📄 Ημερήσιο φύλλο ημερολογίου", "pdf"),
+    "weekly": ("📅 Εβδομαδιαία αναφορά", "pdf"), "gantt": ("📊 Gantt", "pdf"), "excel": ("📗 Έργο σε Excel", "xlsx"),
+    "template": ("📋 Πρότυπο Excel εισαγωγής", "xlsx"), "lg_xlsx": ("📦 Logistics σε Excel", "xlsx"),
+    "punch": ("📌 Εκκρεμότητες", "pdf"), "pay": ("💶 Πιστοποίηση", "pdf"), "json": ("🧾 Έργο σε JSON", "json"),
+}
+
+
+def make_report(store, p, kind, j):
+    """📄 Αναφορές / εξαγωγές του PC, φτιαγμένες από τον server (για web & κινητό) → (bytes, filename, mime)."""
+    import tempfile
+    if kind not in REPORT_KINDS:
+        raise ValueError("Άγνωστη αναφορά")
+    ext = REPORT_KINDS[kind][1]
+    safe = re.sub(r"[^\w\-]+", "_", p.get("name") or "Έργο")[:50].strip("_") or "Project"
+    today = dt.date.today()
+
+    def day(v, dflt):
+        try:
+            return dt.date.fromisoformat(str(v)[:10])
+        except Exception:
+            return dflt
+    fd, fn = tempfile.mkstemp(suffix="." + ext)
+    os.close(fd)
+    try:
+        if kind == "full":
+            o = j.get("opts") or {}
+            build_full_pdf(fn, store, p, {"unit": o.get("unit"), "matrix": bool(o.get("matrix", True)),
+                                          "log": bool(o.get("log", True)), "photos": bool(o.get("photos", False)),
+                                          "task_notes": bool(o.get("task_notes", True))})
+            name = f"Report_{safe}_{today:%Y%m%d}.pdf"
+        elif kind == "daily":
+            d1, d2 = day(j.get("from"), today), day(j.get("to") or j.get("from"), today)
+            if d2 < d1:
+                d1, d2 = d2, d1
+            days = [d1 + dt.timedelta(n) for n in range(min(62, (d2 - d1).days + 1))]
+            build_daily_pdf(fn, store, p, days, "el", None)
+            name = f"Hmerologio_{safe}_{d1:%Y-%m-%d}" + (f"_{d2:%Y-%m-%d}" if d2 != d1 else "") + ".pdf"
+        elif kind == "weekly":
+            d2 = day(j.get("to"), today)
+            d1 = day(j.get("from"), d2 - dt.timedelta(6))
+            build_weekly_pdf(fn, store, p, d1, d2, {"photos": bool(j.get("photos"))})
+            name = f"Weekly_{safe}_{d1:%Y%m%d}-{d2:%Y%m%d}.pdf"
+        elif kind == "gantt":
+            build_gantt_pdf(fn, p, j.get("unit") or None)
+            name = f"Gantt_{safe}_{today:%Y%m%d}.pdf"
+        elif kind == "excel":
+            excel_export(fn, p)
+            name = f"{safe}_{today:%Y%m%d}.xlsx"
+        elif kind == "template":
+            excel_template(fn)
+            name = "SiteLeader_πρότυπο_εργασιών.xlsx"
+        elif kind == "lg_xlsx":
+            build_lg_xlsx(fn, p)
+            name = f"Logistics_{safe}_{today:%Y%m%d}.xlsx"
+        elif kind == "punch":
+            items = [x for x in p.get("punch", []) if j.get("all") or x.get("status") != "ok"]
+            if j.get("sub"):
+                items = [x for x in items if x.get("sub") == j["sub"]]
+            build_punch_pdf(fn, p, items, store.photo_path, "Εκκρεμότητες" + (f" – {j['sub']}" if j.get("sub") else ""))
+            name = f"Punch_{safe}_{today:%Y%m%d}.pdf"
+        elif kind == "pay":
+            c = next((x for x in pay_data(p)["certs"] if x.get("id") == j.get("cert")), None)
+            if not c:
+                raise ValueError("Δεν βρέθηκε η πιστοποίηση")
+            build_pay_pdf(fn, p, c)
+            name = f"Pistopoiisi_{c.get('no')}_{safe}.pdf"
+        else:
+            with open(fn, "w", encoding="utf-8") as f:
+                json.dump({"projects": [p]}, f, ensure_ascii=False, indent=1)
+            name = f"{safe}_{today:%Y%m%d}.json"
+        with open(fn, "rb") as f:
+            data = f.read()
+    finally:
+        try:
+            os.remove(fn)
+        except OSError:
+            pass
+    mime = {"pdf": "application/pdf", "json": "application/json",
+            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}[ext]
+    return data, name, mime
 
 
 def secret_ok(p):
@@ -7653,6 +7736,51 @@ class SiteServer:
                             return self._send(403, {"ok": False, "msg": "⛔ Μόνο Admin / Site Manager"})
                         j = self._json() or {}
                         return self._send(200, srv.sec.revoke(j.get("id", ""), j.get("on", True), self.user, self._ip()))
+                    if path == "/api/export":                 # 📄 αναφορές / εξαγωγές από τον server (web & κινητό)
+                        j = self._json() or {}
+                        kind = j.get("kind", "")
+                        if kind not in ("template",) and not (user_can(self.user, "reports") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Ο ρόλος σου δεν βγάζει αναφορές"})
+
+                        def snap_():
+                            p_ = next((x for x in srv.store.data.get("projects", []) if x.get("id") == j.get("project")), None)
+                            return copy.deepcopy(p_) if p_ else None
+                        p_ = srv.run(snap_)
+                        if p_ is None and kind != "template":
+                            return self._send(404, {"ok": False, "msg": "Δεν βρέθηκε το έργο"})
+                        try:
+                            data_, name_, mime_ = make_report(srv.store, p_ or {}, kind, j)
+                        except Exception as ex:
+                            log_quiet()
+                            return self._send(200, {"ok": False, "msg": f"Σφάλμα: {ex}"})
+                        srv.sec.log(self.user, self._ip(), "report", m=f"{REPORT_KINDS[kind][0]} · {(p_ or {}).get('name', '')}")
+                        return self._send(200, data_, mime_, {
+                            "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(name_),
+                            "X-Filename": urllib.parse.quote(name_)})
+                    if path == "/api/import/excel":           # 📥 εργασίες από Excel (το αρχείο ως σώμα)
+                        if not (user_can(self.user, "plan") or (self.user or {}).get("legacy")):
+                            return self._send(403, {"ok": False, "msg": "⛔ Μόνο όποιος αλλάζει τη δομή"})
+                        import tempfile
+                        raw_ = self._body()
+                        if not raw_ or len(raw_) > 30 * 1024 * 1024:
+                            return self._send(200, {"ok": False, "msg": "Άκυρο αρχείο"})
+                        fd_, fn_ = tempfile.mkstemp(suffix=".xlsx")
+                        with os.fdopen(fd_, "wb") as f_:
+                            f_.write(raw_)
+
+                        def fim():
+                            p_ = next((x for x in srv.store.data.get("projects", []) if x.get("id") == q.get("project")), None)
+                            if not p_:
+                                return {"ok": False, "msg": "Δεν βρέθηκε το έργο"}
+                            n = excel_import(fn_, p_, q.get("chain", "1") != "0")
+                            srv.changed(actor=self.user, ip=self._ip(), act="import", m=f"📥 {n} εργασίες από Excel")
+                            return {"ok": True, "n": n, "msg": f"📥 Προστέθηκαν {n} εργασίες"}
+                        try:
+                            return self._send(200, srv.run(fim, True))
+                        except Exception as ex:
+                            return self._send(200, {"ok": False, "msg": f"Σφάλμα Excel: {ex}"})
+                        finally:
+                            os.remove(fn_)
                     if path == "/api/me/password":           # 🔑 ο καθένας αλλάζει τον δικό του κωδικό
                         j = self._json() or {}
                         uid = (self.user or {}).get("id")
@@ -8057,659 +8185,20 @@ CLI_HELP = f"""{APP_NAME} v{APP_VERSION} – {CREDIT} · {TEAM}
 """
 
 
-def cli_main(argv):
-    def opt(name, default=None):
-        if name in argv:
-            i = argv.index(name)
-            if i + 1 < len(argv) and not argv[i + 1].startswith("--"):
-                return argv[i + 1]
-            return ""
-        return default
-
-    data_dir = opt("--data") or ("/var/lib/siteleader" if os.name != "nt" and os.path.isdir("/var/lib/siteleader")
-                                 else local_dir())
-    os.makedirs(data_dir, exist_ok=True)
-    _ERRLOG["dir"] = data_dir
-    if "--version" in argv:
-        print(APP_VERSION)
-        return 0
-    if "--help-cli" in argv or "--help" in argv:
-        print(CLI_HELP)
-        return 0
-    if "--set-pin" in argv:
-        cfg = load_server_cfg(data_dir)
-        cfg["pin"] = (opt("--set-pin") or "").strip()
-        save_server_cfg(data_dir, cfg)
-        print("✔ PIN: " + ("ορίστηκε" if cfg["pin"] else "χωρίς PIN"))
-        return 0
-    if "--set-admin" in argv:
-        cfg = load_server_cfg(data_dir)
-        k = (opt("--set-admin") or "").strip()
-        if k and len(k) < ADMIN_MIN_KEY:
-            print(f"✖ Ο κωδικός θέλει τουλάχιστον {ADMIN_MIN_KEY} χαρακτήρες")
-            return 1
-        cfg["admin"] = admin_hash(k) if k else {}
-        save_server_cfg(data_dir, cfg)
-        print("✔ Απομακρυσμένος έλεγχος: " + ("ΑΝΟΙΧΤΟΣ → http://<διεύθυνση>:8766/admin" if k else "κλειστός"))
-        return 0
-    if "--admin-shell" in argv:
-        cfg = load_server_cfg(data_dir)
-        cfg["admin_shell"] = (opt("--admin-shell") or "on").lower() not in ("off", "0", "no", "false")
-        save_server_cfg(data_dir, cfg)
-        print("✔ Ελεύθερες εντολές: " + ("ναι" if cfg["admin_shell"] else "όχι (μόνο έτοιμες)"))
-        return 0
-    store = Store(data_dir, create_default=False)
-    if "--users" in argv or "--reset-pin" in argv:
-        users = store.data.get("users", [])
-        if "--reset-pin" in argv:
-            i = argv.index("--reset-pin")
-            name = argv[i + 1] if i + 1 < len(argv) else ""
-            pin = argv[i + 2] if i + 2 < len(argv) else ""
-            u = next((x for x in users if (x.get("name") or "").strip().lower() == name.strip().lower()), None)
-            if not u:
-                print(f"✖ Δεν βρέθηκε χρήστης «{name}». Χρήστες: " + ", ".join(x.get("name", "") for x in users))
-                return 1
-            if not secret_ok(pin):
-                print(f"✖ Ο κωδικός θέλει {SECRET_HINT}, π.χ.:  siteleader reset-pin \"" + u["name"] + "\" 1234")
-                return 1
-            if any(pin_ok(x, pin) for x in users if x is not u):
-                print("✖ Αυτό το PIN το έχει ήδη άλλος χρήστης – διάλεξε άλλο")
-                return 1
-            u["pin_h"] = pin_hash(pin)
-            u.pop("pin", None)
-            u["active"] = True
-            u["_u"] = now_ms()
-            store.save(stamp_changes=False)
-            print(f"✔ Νέο PIN για «{u['name']}» ({role_label(u.get('role'))}). Αποθηκεύτηκε κρυπτογραφημένο.")
-            return 0
-        if not users:
-            print("Δεν υπάρχουν χρήστες (όλοι μπαίνουν με το κοινό PIN του server).")
-        for x in users:
-            print(f"  {x.get('name', ''):<24} {role_label(x.get('role'))}{'' if x.get('active', True) else '  (ανενεργός)'}")
-        return 0
-    if "--status" in argv:
-        print(f"{APP_NAME} v{APP_VERSION} · δεδομένα: {store.file} · βάσεις έργων: {store.pdir}")
-        for p in store.projects:
-            c = Calc(p)
-            print(f"  ✔ {p['name']}: {c.overall(p['tasks']):.1f}% · {len(p['tasks'])} εργασίες · "
-                  f"{len(p['units'])} θέσεις · {len(p.get('log', []))} εγγραφές")
-        if not store.projects:
-            print("  (κανένα έργο ακόμα – συνδέστε το SiteLeader του υπολογιστή ή το κινητό)")
-        return 0
-    port = int(opt("--port") or load_server_cfg(data_dir).get("port") or SERVER_PORT)
-    scfg = load_server_cfg(data_dir)
-    pin = scfg.get("pin", "")
-    srv = SiteServer(store, port, pin)
-    srv.bind = opt("--bind") or os.environ.get("SITELEADER_BIND") or scfg.get("bind") or "0.0.0.0"
-    srv.public_url = (opt("--url") or os.environ.get("SITELEADER_URL") or scfg.get("url") or "").strip().rstrip("/")
-    srv.admin.rec = scfg.get("admin") or {}
-    srv.admin.shell = scfg.get("admin_shell", True) is not False
-    if srv.loopback_only():
-        print(f"🔒 Μόνο τοπικά ({srv.bind}:{port}) – πρόσβαση μόνο μέσω Tailscale (tailscale serve)"
-              + (f" · {srv.public_url}" if srv.public_url else ""), flush=True)
-    print(f"▶ {APP_NAME} v{APP_VERSION} server · http://{srv.bind}:{port} · δεδομένα {data_dir} · "
-          f"PIN {'ναι' if pin else 'όχι'} · έλεγχος /admin {'ναι' if srv.admin.enabled else 'όχι'}", flush=True)
-    srv.serve()
-    return 0
-
-SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--set-admin", "--admin-shell", "--users", "--reset-pin", "--help-cli", "--version", "--headless"))
-if SERVER_MODE and __name__ == "__main__":
-    if "--headless" in sys.argv and "--server" not in sys.argv:
-        sys.argv.append("--server")
-    sys.exit(cli_main(sys.argv))
-
-
-bootstrap()
-
 # ════════════════════════════════════════════════════════════════════
-#  2. IMPORTS
+# 📄 Αναφορές & εξαγωγές (PDF / Excel) – χωρίς Qt: τις χρησιμοποιούν το PC ΚΑΙ ο server (web & κινητό)
 # ════════════════════════════════════════════════════════════════════
-from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint, QPointF
-from PyQt6.QtWidgets import QLayout, QTabBar
-from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices, QPainterPath, QPolygonF, QTextCursor
-from PyQt6.QtWidgets import QStyledItemDelegate
-from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
-    QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator,
-    QLabel, QPushButton, QToolButton, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QTabWidget, QDialog, QDialogButtonBox, QLineEdit, QSpinBox, QDoubleSpinBox,
-    QCheckBox, QSplitter, QDateEdit, QSlider, QPlainTextEdit, QProgressBar, QMessageBox, QFileDialog, QMenu,
-    QInputDialog, QToolBar, QStatusBar, QTextBrowser, QFrame, QListWidget, QListWidgetItem,
-    QListView, QScrollArea, QGroupBox,
-)
-
-import matplotlib
-matplotlib.use("QtAgg")
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-import matplotlib.dates as mdates
-
-# ════════════════════════════════════════════════════════════════════
-#  2a. ΓΛΩΣΣΑ (i18n) – ελληνικά / English / Română / Deutsch / Français / Español / Italiano
-#  Τα κείμενα γράφονται στα ελληνικά μέσα στον κώδικα· εδώ μεταφράζονται τη στιγμή που μπαίνουν
-#  σε ετικέτες, κουμπιά, μενού, πίνακες, μηνύματα κ.λπ. Ακριβές ταίριασμα ή πρότυπο με {0},{1}…
-#  (ποτέ αντικατάσταση μέσα σε δεδομένα του χρήστη).
-# ════════════════════════════════════════════════════════════════════
-import re as _re
-from PyQt6.QtWidgets import QMenuBar, QAbstractButton, QRadioButton
-
-LANGS = [("el", "Ελληνικά"), ("en", "English"), ("ro", "Română"), ("de", "Deutsch"),
-         ("fr", "Français"), ("es", "Español"), ("it", "Italiano")]
-_LANG_IDX = {k: i for i, (k, _) in enumerate(LANGS)}
-
-
-def _ui_lang():
-    try:
-        lg = str(load_config().get("lang", "el") or "el")
-    except Exception:
-        lg = "el"
-    return lg if lg in _LANG_IDX else "el"
-
-
-LANG = _ui_lang()
-_GREEK = _re.compile("[Ͱ-Ͽἀ-῿]")
-_PH = _re.compile(r"\{\d+\}|%[sd]")
-_TR = None          # ακριβή: ελληνικό → μετάφραση
-_TR_TPL = []        # (κλειδί, regex, μετάφραση, σειρά %s)
-_TR_FRAG = []       # κομμάτια μηνυμάτων που κολλάνε με άλλα (π.χ. «\n\nΣυνέχεια;»)
-_TR_CACHE = {}
-_LEAD = _re.compile(r"^\s*(?:·|,|→)\s*")
-_BULLET = _re.compile(r"^(\s*(?:•|⏳|⚠|🔗|📂|✔|◐|○|▶)\s+)(.+?)(\s*)$", _re.S)
-
-
-def _tr_build():
-    global _TR, _TR_TPL, _TR_FRAG
-    col = _LANG_IDX[LANG]
-    exact, tpl, frag = {}, [], []
-    items = []
-    for row in _I18N_ROWS:
-        src, kind = row[0], row[1]
-        out = row[1 + col] if len(row) > 1 + col and row[1 + col] else row[2]   # κενό → English
-        if not out or out == src:
-            continue
-        items.append((src, kind, out))
-        s2, o2 = _LEAD.sub("", src).strip(), _LEAD.sub("", out).strip()     # «  ·  Χ» → και «Χ» σκέτο
-        if s2 != src and s2 and _GREEK.search(s2):
-            items.append((s2, "", o2))
-    for src, kind, out in items:
-        if not _PH.search(src):
-            exact[src.replace("{{", "{").replace("}}", "}")] = out.replace("{{", "{").replace("}}", "}")
-        else:
-            parts = _PH.split(src)
-            phs = _PH.findall(src)
-            if not any(_GREEK.search(p) for p in parts):
-                continue
-            rx, seen, q = "", set(), 0
-            for i, p in enumerate(parts):
-                rx += _re.escape(p.replace("{{", "{").replace("}}", "}"))
-                if i < len(phs):
-                    ph = phs[i]
-                    if ph.startswith("{"):
-                        n = "p" + ph[1:-1]
-                        rx += f"(?P={n})" if n in seen else f"(?P<{n}>.*?)"
-                        seen.add(n)
-                    else:
-                        rx += f"(?P<q{q}>.*?)"; q += 1
-            key = max((p for p in parts if _GREEK.search(p)), key=len)
-            try:
-                tpl.append((key, _re.compile(rx + r"\Z", _re.S), out, len("".join(parts))))
-            except _re.error:
-                pass
-        if kind == "f" and not _PH.search(src):
-            frag.append((src, out))
-    tpl.sort(key=lambda x: -x[3])
-    frag.sort(key=lambda x: -len(x[0]))
-    _TR, _TR_TPL, _TR_FRAG = exact, tpl, frag
-
-
-def _tr_fill(out, m):
-    q = [0]
-
-    def grp(name):
-        v = m.group(name)
-        return _TR.get(v, v) if v else v           # μόνο αν η τιμή είναι κι αυτή κείμενο της εφαρμογής
-
-    def rep2(mm):
-        t = mm.group(0)
-        if t.startswith("{"):
-            try:
-                return grp("p" + t[1:-1])
-            except (IndexError, _re.error):
-                return t
-        try:
-            v = grp("q%d" % q[0])
-        except (IndexError, _re.error):
-            v = t
-        q[0] += 1
-        return v
-    return _PH.sub(rep2, out).replace("{{", "{").replace("}}", "}")
-
-
-_SEG_SEP = _re.compile(r"(\s*·\s*|<br\s*/?>|\n)")
-_TAGWRAP = _re.compile(r"^((?:\s*<[a-z][^>]*>)+)(.*?)((?:</[a-z]+>\s*)+)$", _re.S)
-
-
-def _tr_one(s, allow_sep=False):
-    r = _TR.get(s)
-    if r is not None:
-        return r
-    st = s.strip()
-    if st != s and st in _TR:
-        return s[:len(s) - len(s.lstrip())] + _TR[st] + s[len(s.rstrip()):]
-    for key, rx, out, _n in _TR_TPL:
-        if key in s:
-            m = rx.match(s)
-            if m and (allow_sep or not any(v and _SEG_SEP.search(v) for v in m.groupdict().values())):
-                return _tr_fill(out, m)
-    m = _BULLET.match(s)
-    if m and m.group(2) in _TR:
-        return m.group(1) + _TR[m.group(2)] + m.group(3)
-    m = _TAGWRAP.match(s)
-    if m and _GREEK.search(m.group(2)):
-        inner = _tr_one(m.group(2))
-        if inner is not None:
-            return m.group(1) + inner + m.group(3)
-    return None
-
-
-def _tr_lookup(s):
-    r = _TR.get(s)
-    if r is not None:
-        return r
-    if "\t" in s:                                   # «Αναίρεση\tCtrl+Z»
-        a, b = s.split("\t", 1)
-        return tr(a) + "\t" + b
-    r = _tr_one(s)
-    if r is not None:
-        return r
-    parts = _SEG_SEP.split(s)                       # σύνθετο κείμενο: «Α  ·  Β<br>Γ» → κάθε κομμάτι χωριστά
-    if len(parts) > 1:
-        done = False
-        for i in range(0, len(parts), 2):
-            if parts[i] and _GREEK.search(parts[i]):
-                r = _tr_one(parts[i])
-                if r is not None:
-                    parts[i], done = r, True
-        if done:
-            return "".join(parts)
-    else:
-        for key, rx, out, _n in _TR_TPL:
-            if key in s:
-                m = rx.match(s)
-                if m:
-                    return _tr_fill(out, m)
-    o = s
-    for f, t in _TR_FRAG:
-        if f in o:
-            o = o.replace(f, t)
-    return o
+import html  # noqa: E402
+import matplotlib  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402  (αντικειμενοστραφές API: δουλεύει χωρίς Qt / χωρίς οθόνη)
+import matplotlib.dates as mdates  # noqa: E402
 
 
 def tr(s):
-    """Μετάφραση ενός κειμένου του περιβάλλοντος στη γλώσσα της εφαρμογής (ελληνικά = όπως είναι)."""
-    if LANG == "el" or not isinstance(s, str) or not s or not _GREEK.search(s):
-        return s
-    r = _TR_CACHE.get(s)
-    if r is None:
-        if _TR is None:
-            _tr_build()
-        r = _tr_lookup(s)
-        if len(_TR_CACHE) < 50000:
-            _TR_CACHE[s] = r
-    return r
+    """Στον server τα κείμενα μένουν ελληνικά· το PC ορίζει παρακάτω την πλήρη μετάφραση (ίδιο όνομα)."""
+    return s
 
 
-_STD_BTN = {"el": ("Ναι", "Όχι", "OK", "Άκυρο"), "en": ("Yes", "No", "OK", "Cancel"),
-            "ro": ("Da", "Nu", "OK", "Anulare"), "de": ("Ja", "Nein", "OK", "Abbrechen"),
-            "fr": ("Oui", "Non", "OK", "Annuler"), "es": ("Sí", "No", "Aceptar", "Cancelar"),
-            "it": ("Sì", "No", "OK", "Annulla")}
-
-
-def _mb_btn_texts(mb):
-    y, n, o, c = _STD_BTN.get(LANG, _STD_BTN["el"])
-    SB = QMessageBox.StandardButton
-    for sb, t in ((SB.Yes, y), (SB.No, n), (SB.Ok, o), (SB.Cancel, c)):
-        b = mb.button(sb)
-        if b is not None:
-            b.setText(t)
-
-
-def _i18n_install():
-    """Μεταφράζει αυτόματα ό,τι κείμενο μπαίνει στα γραφικά στοιχεία (μόνο όταν η γλώσσα δεν είναι ελληνικά)."""
-    def ta(x):
-        if isinstance(x, str):
-            return tr(x)
-        if isinstance(x, (list, tuple)) and x and all(isinstance(y, str) for y in x):
-            return type(x)(tr(y) for y in x)
-        return x
-
-    def wrap(cls, name, idx=None, kws=(), guard=None):
-        orig = getattr(cls, name, None)
-        if orig is None:
-            return
-
-        def f(self, *a, **k):
-            if guard is None or guard(self):
-                a = tuple(ta(x) if (idx is None or i in idx) else x for i, x in enumerate(a))
-                for kk in kws:
-                    if kk in k:
-                        k[kk] = ta(k[kk])
-            return orig(self, *a, **k)
-        f.__name__ = name
-        setattr(cls, name, f)
-
-    def wrap_static(cls, name, idx, kws=()):
-        orig = getattr(cls, name, None)
-        if orig is None:
-            return
-
-        def f(*a, **k):
-            a = tuple(ta(x) if i in idx else x for i, x in enumerate(a))
-            for kk in kws:
-                if kk in k:
-                    k[kk] = ta(k[kk])
-            return orig(*a, **k)
-        setattr(cls, name, staticmethod(f))
-
-    # κατασκευαστές
-    for C in (QLabel, QPushButton, QCheckBox, QRadioButton, QGroupBox, QAction, QMenu, QToolBar,
-              QTreeWidgetItem, QListWidgetItem, QTableWidgetItem):
-        wrap(C, "__init__")
-    # μέθοδοι
-    for C, names in ((QWidget, ("setToolTip", "setWindowTitle", "setStatusTip")),
-                     (QLabel, ("setText",)), (QAbstractButton, ("setText",)),
-                     (QAction, ("setText", "setToolTip", "setStatusTip", "setIconText")),
-                     (QGroupBox, ("setTitle",)), (QLineEdit, ("setPlaceholderText",)),
-                     (QPlainTextEdit, ("setPlaceholderText",)),
-                     (QMenu, ("addMenu", "addAction", "addSection", "setTitle")),
-                     (QMenuBar, ("addMenu", "addAction")), (QToolBar, ("addAction",)),
-                     (QTabWidget, ("addTab", "insertTab", "setTabText", "setTabToolTip")),
-                     (QTreeWidget, ("setHeaderLabels", "setHeaderLabel")),
-                     (QTableWidget, ("setHorizontalHeaderLabels", "setVerticalHeaderLabels")),
-                     (QTreeWidgetItem, ("setText", "setToolTip")),
-                     (QTableWidgetItem, ("setText", "setToolTip")), (QListWidgetItem, ("setText", "setToolTip")),
-                     (QListWidget, ("addItem", "addItems", "insertItem")),
-                     (QStatusBar, ("showMessage",)), (QProgressBar, ("setFormat",)),
-                     (QFormLayout, ("addRow", "insertRow")), (QDialogButtonBox, ("addButton",)),
-                     (QTextBrowser, ("setHtml",)), (QMessageBox, ("setText", "setInformativeText"))):
-        for n in names:
-            wrap(C, n)
-    not_editable = lambda cb: not cb.isEditable()
-    for n in ("addItem", "addItems", "insertItem", "setItemText", "setPlaceholderText"):
-        wrap(QComboBox, n, guard=not_editable)
-    wrap(QMessageBox, "__init__")
-    wrap_static(QMessageBox, "about", (1, 2))
-    for n in ("getText", "getInt", "getDouble", "getItem", "getMultiLineText"):
-        wrap_static(QInputDialog, n, (1, 2))
-    for n in ("getOpenFileName", "getSaveFileName", "getOpenFileNames", "getExistingDirectory"):
-        wrap_static(QFileDialog, n, (1, 3), ("caption", "filter"))
-    try:
-        from matplotlib.axes import Axes as _Ax
-        for n in ("set_title", "set_xlabel", "set_ylabel"):
-            wrap(_Ax, n, idx={0})
-    except Exception:
-        log_quiet()
-
-
-def _mb_static(icon, dflt):
-    def f(parent, title, text, buttons=None, defaultButton=None):
-        mb = QMessageBox(parent)
-        mb.setIcon(icon)
-        mb.setWindowTitle(tr(title))
-        mb.setText(tr(text))
-        mb.setStandardButtons(buttons if buttons is not None else dflt)
-        if defaultButton is not None and defaultButton != QMessageBox.StandardButton.NoButton:
-            mb.setDefaultButton(defaultButton)
-        _mb_btn_texts(mb)
-        r = mb.exec()
-        try:
-            return QMessageBox.StandardButton(r)
-        except Exception:
-            return r
-    return staticmethod(f)
-
-
-QMessageBox.information = _mb_static(QMessageBox.Icon.Information, QMessageBox.StandardButton.Ok)
-QMessageBox.warning = _mb_static(QMessageBox.Icon.Warning, QMessageBox.StandardButton.Ok)
-QMessageBox.critical = _mb_static(QMessageBox.Icon.Critical, QMessageBox.StandardButton.Ok)
-QMessageBox.question = _mb_static(QMessageBox.Icon.Question,
-                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-if LANG != "el":
-    _i18n_install()
-
-# ════════════════════════════════════════════════════════════════════
-#  2b. ΘΕΜΑ (σκούρο / φωτεινό) – όλα τα χρώματα της εφαρμογής από εδώ
-# ════════════════════════════════════════════════════════════════════
-THEMES = {
-    "light": dict(dark=False, bg="#eef1f5", surface="#ffffff", surface2="#f4f6f9", input="#ffffff", border="#d5dde8",
-                  border2="#c3cdd9", text="#14202e", muted="#5d6d7e", faint="#8a96a3", primary="#2e86de",
-                  primary_h="#1b6fc2", sel="#2e86de", sel_text="#ffffff", header="#1e3a5f", header2="#2c4f7c",
-                  header_text="#ffffff", header_muted="#d6e2f0", guide_bg="#fff8e1", guide_border="#f1c40f",
-                  guide_text="#3d2f00", done_bg="#eafaf1", prog_bg="#fff5e6", todo_bg="#f4f6f8", stop_bg="#fdecea",
-                  track="#e3e6ea", tab="#e3e8ef", tab_sel="#ffffff", alt="#f7f9fb", grid="#e3e8ef",
-                  tooltip_bg="#fffbe6", disabled="#9aa5b1", btn="#e9edf2", btn_h="#dce3eb", chart_bg="#ffffff",
-                  wait="#7f8c8d"),
-    "dark": dict(dark=True, bg="#11151c", surface="#1a2029", surface2="#222a35", input="#1d242e", border="#2d3744",
-                 border2="#3c4858", text="#e8edf4", muted="#a6b1c0", faint="#7d8897", primary="#3b8ef3",
-                 primary_h="#5aa2f6", sel="#2f6fbf", sel_text="#ffffff", header="#1d3557", header2="#2b4a77",
-                 header_text="#ffffff", header_muted="#c9d6e6", guide_bg="#2e2914", guide_border="#8a6d12",
-                 guide_text="#ffe7a3", done_bg="#13301f", prog_bg="#33270f", todo_bg="#1f2631", stop_bg="#3b1d1d",
-                 track="#2c3542", tab="#171c24", tab_sel="#222a35", alt="#1e252f", grid="#2a3340",
-                 tooltip_bg="#273140", disabled="#6b7685", btn="#27303c", btn_h="#334052", chart_bg="#1a2029",
-                 wait="#8c97a6"),
-}
-T = dict(THEMES["light"])
-
-
-def theme_is_dark(mode):
-    if mode in ("dark", "light"):
-        return mode == "dark"
-    try:
-        return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    except Exception:
-        return False
-
-
-def _theme_icons():
-    d = os.path.join(local_dir(), "theme")
-    os.makedirs(d, exist_ok=True)
-    files = {
-        "check.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
-                     '<path d="M4 9.5l3.2 3.2L14 5.8" fill="none" stroke="#ffffff" stroke-width="2.6" '
-                     'stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        "up.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
-                   f'<path d="M1.5 6.8L5 3.2l3.5 3.6" fill="none" stroke="{T["muted"]}" stroke-width="1.8" '
-                   'stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        "down.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
-                     f'<path d="M1.5 3.2L5 6.8l3.5-3.6" fill="none" stroke="{T["muted"]}" stroke-width="1.8" '
-                     'stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        "dot.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
-                   '<circle cx="9" cy="9" r="4" fill="#ffffff"/></svg>',
-    }
-    out = {}
-    for n, c in files.items():
-        p = os.path.join(d, n)
-        try:
-            with open(p, "w", encoding="utf-8") as fh:
-                fh.write(c)
-        except Exception:
-            log_quiet()
-        out[n] = p.replace("\\", "/")
-    return out
-
-
-def app_qss():
-    t = T
-    ic = _theme_icons()
-    return f"""
-QWidget {{ color:{t['text']}; }}
-QMainWindow, QDialog, QMessageBox {{ background:{t['bg']}; }}
-QLabel {{ background:transparent; }}
-QMenuBar {{ background:{t['surface']}; color:{t['text']}; border-bottom:1px solid {t['border']}; }}
-QMenuBar::item {{ padding:5px 10px; background:transparent; }}
-QMenuBar::item:selected {{ background:{t['btn_h']}; border-radius:4px; }}
-QMenu {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; padding:4px; }}
-QMenu::item {{ padding:7px 24px; border-radius:4px; }}
-QMenu::item:selected {{ background:{t['sel']}; color:{t['sel_text']}; }}
-QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}
-QToolBar {{ background:{t['surface']}; border:none; border-bottom:1px solid {t['border']}; padding:4px; spacing:2px; }}
-QToolBar QToolButton {{ color:{t['text']}; padding:6px 10px; border-radius:6px; background:transparent; }}
-QToolBar QToolButton:hover {{ background:{t['btn_h']}; }}
-QToolBar::separator {{ background:{t['border']}; width:1px; margin:6px 6px; }}
-QStatusBar {{ background:{t['surface']}; color:{t['muted']}; border-top:1px solid {t['border']}; }}
-QStatusBar QLabel {{ color:{t['muted']}; }}
-QTabWidget::pane {{ border:1px solid {t['border']}; border-radius:10px; background:{t['bg']}; top:-1px; }}
-QTabBar::tab {{ background:{t['tab']}; color:{t['muted']}; padding:8px 16px; border:1px solid {t['border']};
-               border-bottom:none; border-top-left-radius:8px; border-top-right-radius:8px; margin-right:3px; }}
-QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; font-weight:bold; border-top:3px solid {t['primary']}; }}
-QTabBar::tab:hover:!selected {{ color:{t['text']}; background:{t['btn_h']}; }}
-QPushButton {{ background:{t['btn']}; color:{t['text']}; border:1px solid {t['border2']}; border-radius:7px; padding:6px 12px; }}
-QPushButton:hover {{ background:{t['btn_h']}; border-color:{t['primary']}; }}
-QPushButton:pressed {{ background:{t['border2']}; }}
-QPushButton:disabled {{ color:{t['disabled']}; border-color:{t['border']}; }}
-QPushButton:flat {{ border:none; background:transparent; }}
-QToolButton {{ color:{t['text']}; }}
-QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QDateEdit, QComboBox {{
-    background:{t['input']}; color:{t['text']}; border:1px solid {t['border2']}; border-radius:6px; padding:5px 7px;
-    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus,
-QComboBox:focus {{ border:1px solid {t['primary']}; }}
-QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QComboBox:disabled {{
-    color:{t['disabled']}; background:{t['surface2']}; }}
-QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button {{ subcontrol-origin:border;
-    subcontrol-position:top right; width:20px; border:none; border-left:1px solid {t['border']}; }}
-QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button {{ subcontrol-origin:border;
-    subcontrol-position:bottom right; width:20px; border:none; border-left:1px solid {t['border']}; }}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow {{ image:url("{ic['up.svg']}"); width:10px; height:10px; }}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QComboBox::down-arrow {{
-    image:url("{ic['down.svg']}"); width:11px; height:11px; }}
-QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover,
-QDoubleSpinBox::down-button:hover {{ background:{t['btn_h']}; }}
-QComboBox::drop-down, QDateEdit::drop-down {{ subcontrol-origin:padding; subcontrol-position:top right; width:24px;
-    border:none; border-left:1px solid {t['border']}; }}
-QComboBox QAbstractItemView {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']};
-    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; outline:0; }}
-QTextBrowser {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px; padding:6px; }}
-QTableWidget, QTableView {{ background:{t['surface']}; alternate-background-color:{t['alt']}; color:{t['text']};
-    gridline-color:{t['grid']}; border:1px solid {t['border']}; border-radius:8px;
-    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
-QHeaderView::section {{ background:{t['surface2']}; color:{t['muted']}; font-weight:bold; padding:6px 4px; border:none;
-    border-right:1px solid {t['grid']}; border-bottom:1px solid {t['border']}; }}
-QTableCornerButton::section {{ background:{t['surface2']}; border:none; }}
-QListWidget {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px; padding:4px; outline:0; }}
-QListWidget::item {{ padding:7px; border-radius:6px; }}
-QListWidget::item:hover {{ background:{t['surface2']}; }}
-QListWidget::item:selected {{ background:{t['sel']}; color:{t['sel_text']}; }}
-QCheckBox, QRadioButton {{ color:{t['text']}; spacing:8px; background:transparent; }}
-QCheckBox::indicator, QListWidget::indicator, QTableWidget::indicator, QGroupBox::indicator {{
-    width:18px; height:18px; border:2px solid {t['border2']}; border-radius:5px; background:{t['input']}; }}
-QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color:{t['primary']}; }}
-QCheckBox::indicator:checked, QListWidget::indicator:checked, QTableWidget::indicator:checked, QGroupBox::indicator:checked {{
-    background:{t['primary']}; border-color:{t['primary']}; image:url("{ic['check.svg']}"); }}
-QCheckBox::indicator:disabled {{ background:{t['surface2']}; border-color:{t['border']}; }}
-QRadioButton::indicator {{ width:18px; height:18px; border:2px solid {t['border2']}; border-radius:10px; background:{t['input']}; }}
-QRadioButton::indicator:checked {{ background:{t['primary']}; border-color:{t['primary']}; image:url("{ic['dot.svg']}"); }}
-QGroupBox {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:10px; margin-top:16px; padding:10px 8px 8px 8px; }}
-QGroupBox::title {{ subcontrol-origin:margin; left:12px; padding:0 14px 0 6px; color:{t['text']}; font-weight:bold; }}
-QProgressBar {{ background:{t['track']}; border:none; border-radius:5px; text-align:center; color:{t['text']}; }}
-QProgressBar::chunk {{ background:#27ae60; border-radius:5px; }}
-QSlider::groove:horizontal {{ height:6px; background:{t['track']}; border-radius:3px; }}
-QSlider::sub-page:horizontal {{ background:{t['primary']}; border-radius:3px; }}
-QSlider::handle:horizontal {{ background:{t['primary']}; width:18px; height:18px; margin:-7px 0; border-radius:9px; }}
-QScrollArea {{ background:transparent; border:none; }}
-QScrollArea > QWidget > QWidget {{ background:transparent; }}
-QScrollBar:vertical {{ background:transparent; width:12px; margin:2px; }}
-QScrollBar::handle:vertical {{ background:{t['border2']}; border-radius:4px; min-height:30px; }}
-QScrollBar:horizontal {{ background:transparent; height:12px; margin:2px; }}
-QScrollBar::handle:horizontal {{ background:{t['border2']}; border-radius:4px; min-width:30px; }}
-QScrollBar::handle:hover {{ background:{t['primary']}; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; }}
-QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
-QToolTip {{ color:{t['text']}; background:{t['tooltip_bg']}; border:1px solid {t['border2']}; padding:5px; border-radius:4px; }}
-QCalendarWidget QWidget {{ alternate-background-color:{t['surface2']}; }}
-QCalendarWidget QAbstractItemView {{ background:{t['surface']}; color:{t['text']};
-    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
-QCalendarWidget QToolButton {{ color:{t['text']}; background:transparent; padding:4px; }}
-QCalendarWidget #qt_calendar_navigationbar {{ background:{t['surface2']}; }}
-"""
-
-
-def apply_theme(app, mode="auto"):
-    """Σκούρο ή φωτεινό θέμα (αυτόματα όπως τα Windows) με σωστή αντίθεση σε όλα τα γράμματα."""
-    from PyQt6.QtGui import QPalette
-    app.setStyle("Fusion")
-    T.clear()
-    T.update(THEMES["dark" if theme_is_dark(mode) else "light"])
-    pal = QPalette()
-    C, G = QPalette.ColorRole, QPalette.ColorGroup
-    for role, key in ((C.Window, "bg"), (C.WindowText, "text"), (C.Base, "input"), (C.AlternateBase, "alt"),
-                      (C.Text, "text"), (C.Button, "btn"), (C.ButtonText, "text"), (C.ToolTipBase, "tooltip_bg"),
-                      (C.ToolTipText, "text"), (C.Highlight, "sel"), (C.HighlightedText, "sel_text"),
-                      (C.Link, "primary"), (C.PlaceholderText, "faint"), (C.Light, "surface2"), (C.Midlight, "border"),
-                      (C.Mid, "border2"), (C.Dark, "faint"), (C.Shadow, "bg")):
-        pal.setColor(role, QColor(T[key]))
-    for role in (C.WindowText, C.Text, C.ButtonText):
-        pal.setColor(G.Disabled, role, QColor(T["disabled"]))
-    app.setPalette(pal)
-    app.setStyleSheet(app_qss())
-
-
-def theme_fig(fig):
-    """Διαγράμματα οθόνης στα χρώματα του θέματος (τα PDF μένουν πάντα φωτεινά)."""
-    if not T.get("dark"):
-        return
-    from matplotlib.colors import to_rgb, to_hex
-    bg, txt, mut = T["chart_bg"], T["text"], T["muted"]
-
-    def dark_col(c):
-        try:
-            r, g, b = to_rgb(c)
-            return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45
-        except Exception:
-            return False
-
-    fig.set_facecolor(bg)
-    for t in fig.texts:
-        if dark_col(t.get_color()):
-            t.set_color(txt)
-    for ax in fig.axes:
-        ax.set_facecolor(bg)
-        ax.title.set_color(txt)
-        ax.xaxis.label.set_color(mut)
-        ax.yaxis.label.set_color(mut)
-        ax.tick_params(colors=mut, which="both")
-        for sp in ax.spines.values():
-            sp.set_color(T["border2"])
-        for t in ax.texts + ax.get_xticklabels() + ax.get_yticklabels():
-            if dark_col(t.get_color()):
-                t.set_color(txt)
-            bb = t.get_bbox_patch()
-            if bb is not None:
-                bb.set_facecolor(T["surface2"])
-                bb.set_edgecolor(T["border2"])
-        for p in ax.patches:
-            try:
-                if to_hex(p.get_facecolor()) in ("#e3e6ea", "#bdc3c7", "#c8d6e5"):
-                    p.set_facecolor(T["track"])
-                if to_hex(p.get_edgecolor()) == "#ffffff":
-                    p.set_edgecolor(bg)
-            except Exception:
-                log_quiet()
-        for ln in ax.get_lines():
-            if to_hex(ln.get_color()) == "#1e3a5f":
-                ln.set_color("#8fb3e8")
-        lg = ax.get_legend()
-        if lg:
-            lg.get_frame().set_facecolor(T["surface2"])
-            lg.get_frame().set_edgecolor(T["border2"])
-            for t in lg.get_texts():
-                t.set_color(txt)
-        for g in ax.get_xgridlines() + ax.get_ygridlines():
-            g.set_color(T["grid"])
-
-# ════════════════════════════════════════════════════════════════════
-#  7. ΔΙΑΓΡΑΜΜΑΤΑ (κοινά για οθόνη και PDF)
-# ════════════════════════════════════════════════════════════════════
 def _short(s, n=26):
     return s if len(s) <= n else s[:n - 1] + "…"
 
@@ -8946,28 +8435,6 @@ def draw_gantt(fig, c, tasks):
     fig.tight_layout()
 
 
-def draw_units_bar(fig, c, tasks):
-    fig.clear()
-    title = "Πρόοδος ανά θέση / ζώνη"
-    us = [u for u in c.units_summary() if u["n"]]
-    if len(us) < 2:
-        return _empty(fig, title, "Χρειάζονται 2+ θέσεις με εργασίες")
-    ax = fig.add_subplot(111)
-    vals = [u["pct"] for u in us]
-    cols = ["#27ae60" if v >= 99.99 else "#f39c12" if v > 0 else "#bdc3c7" for v in vals]
-    ax.barh(range(len(us)), vals, color=cols)
-    for i, v in enumerate(vals):
-        ax.text(v + 1, i, f"{v:.0f}%", va="center", fontsize=7.5)
-    ax.set_yticks(range(len(us)))
-    ax.set_yticklabels([_short(u["unit"]["name"], 18) for u in us], fontsize=7.5)
-    ax.invert_yaxis()
-    ax.set_xlim(0, 110)
-    ax.grid(axis="x", alpha=0.3)
-    _style(ax)
-    ax.set_title(title, fontsize=11, fontweight="bold")
-    fig.tight_layout()
-
-
 def _cell_rgb(t, c):
     if t is None:
         return (0.97, 0.97, 0.97)
@@ -9045,9 +8512,6 @@ def draw_matrix(fig, c, tasks=None):
     fig.tight_layout()
 
 
-# ════════════════════════════════════════════════════════════════════
-#  8. PDF
-# ════════════════════════════════════════════════════════════════════
 def _register_fonts():
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
@@ -9709,16 +9173,11 @@ def build_full_pdf(path, store, p, opts):
     k.build(path, story, f"Αναφορά προόδου – {p['name']}")
 
 
-# ════════════════════════════════════════════════════════════════════
-#  📄 ΗΜΕΡΗΣΙΟ ΦΥΛΛΟ ΗΜΕΡΟΛΟΓΙΟΥ (όπως το SiteDiary): στοιχεία έργου, καιρός, προσωπικό ανά ειδικότητα,
-#  μηχανήματα, εργασίες που εκτελέστηκαν / επόμενης ημέρας, υπογραφές, φωτογραφίες – σε 7 γλώσσες,
-#  με αυτόματη μετάφραση των δεδομένων (γλωσσάρι → online) και ενσωματωμένα δεδομένα για εισαγωγή.
-# ════════════════════════════════════════════════════════════════════
-import re
-_re_greek = re.compile("[Ͱ-Ͽἀ-῿]")
 DS_EMBED = "SITELEADER1:"
-SD_EMBED = "SITEDIARY1:"
+
+
 DS_TEXT_KEYS = ("works", "planned", "materials", "instructions", "incidents", "visitors", "remarks")
+
 
 DS_LBL = {
     "el": dict(title="ΗΜΕΡΟΛΟΓΙΟ ΕΡΓΟΥ", project="Έργο:", sheet="Αρ. φύλλου:", loc="Θέση:", date="Ημερομηνία:",
@@ -9791,36 +9250,7 @@ DS_LBL = {
                stop="NESSUN LAVORO"),
 }
 
-# Γλωσσάρι εργοταξίου (από το SiteDiary) – αγγλικά ↔ ελληνικά
-GLOSSARY_EN_EL = {
-    "Project Manager": "Διευθυντής Έργου", "Site Manager": "Εργοταξιάρχης", "Site Engineer": "Μηχανικός Εργοταξίου",
-    "Technical Engineer": "Τεχνικός Μηχανικός", "QA/QC Engineer": "Μηχανικός Ποιοτικού Ελέγχου (QA/QC)",
-    "Safety Manager": "Υπεύθυνος Ασφάλειας", "Safety officer": "Τεχνικός Ασφάλειας",
-    "Safety Officer assistants": "Βοηθοί Τεχνικού Ασφάλειας", "Surveyor": "Τοπογράφος",
-    "Surveyor Asst": "Βοηθός Τοπογράφου", "Guards": "Φύλακες", "Carpenter": "Ξυλουργός ξυλοτύπων",
-    "Carpenter Helper": "Βοηθός ξυλουργού", "Steel Fixer": "Σιδεράς", "Steel Fixer Helper": "Βοηθός σιδερά",
-    "Plumber": "Υδραυλικός", "Mech. Technical": "Τεχνίτης Η/Μ (μηχανολογικά)",
-    "Electrical Technical": "Ηλεκτροτεχνίτης", "Operator": "Χειριστής μηχανημάτων", "Rigger": "Ξαρτιστής",
-    "Labourers": "Εργάτες", "Mason": "Κτίστης", "Driver": "Οδηγός", "Painter": "Ελαιοχρωματιστής",
-    "Welder": "Ηλεκτροσυγκολλητής", "Electrician": "Ηλεκτρολόγος", "Foreman": "Αρχιεργάτης",
-    "Steel fixers": "Σιδεράδες", "Formwork carpenters": "Καλουπατζήδες", "Concrete workers": "Μπετατζήδες",
-    "Machine operators": "Χειριστές μηχανημάτων", "Truck drivers": "Οδηγοί φορτηγών", "Workers": "Εργάτες",
-    "Electricians": "Ηλεκτρολόγοι", "Plumbers": "Υδραυλικοί", "Welders": "Ηλεκτροσυγκολλητές",
-    "Surveyors": "Τοπογράφοι", "Loader": "Φορτωτής", "Excavator": "Εκσκαφέας",
-    "Backhoe Loader": "Τσάπα-φορτωτής (JCB)", "Crane": "Γερανός", "Mobile Crane": "Αυτοκινούμενος γερανός",
-    "Tipper": "Ανατρεπόμενο φορτηγό", "Water Bowser": "Υδροφόρα", "Truck": "Φορτηγό",
-    "Forklift": "Περονοφόρο (κλαρκ)", "Bus": "Λεωφορείο", "Concrete Mixer": "Μπετονιέρα",
-    "Concrete Pump": "Αντλία σκυροδέματος", "Level Instrument": "Χωροβάτης", "Total Station": "Γεωδαιτικός σταθμός",
-    "Bulldozer": "Προωθητής (μπουλντόζα)", "Roller Compactor": "Οδοστρωτήρας", "Grader": "Ισοπεδωτής (γκρέιντερ)",
-    "Stone Crusher": "Σπαστήρας", "Water Pump": "Αντλία νερού", "Skid Steer Loader": "Μικροφορτωτής (Bobcat)",
-    "Hydraulic hammer": "Υδραυλική σφύρα", "Generator": "Γεννήτρια", "Plate Compactor": "Δονητική πλάκα",
-    "Vibrator": "Δονητής σκυροδέματος", "Telehandler": "Τηλεσκοπικός φορτωτής",
-    "BESS Platform": "Πλατφόρμα BESS", "Site housekeeping": "Καθαριότητα εργοταξίου",
-    "Stripping of topsoil": "Απομάκρυνση φυτικής γης", "Formwork installation": "Τοποθέτηση ξυλοτύπων",
-    "Steel reinforcement installation": "Τοποθέτηση οπλισμού", "Backfilling": "Επιχώσεις",
-    "Compaction": "Συμπύκνωση", "Concrete casting": "Σκυροδέτηση", "Formwork removal": "Αφαίρεση ξυλοτύπων",
-    "Curing of concrete": "Συντήρηση σκυροδέματος", "Cable pipes installation": "Τοποθέτηση σωλήνων καλωδίων",
-}
+
 DS_WEATHER = {  # κωδικός WMO → (el, en, ro, de, fr, es, it)
     "clear": ("Αίθριος", "Clear", "Senin", "Klar", "Dégagé", "Despejado", "Sereno"),
     "partly": ("Λίγα σύννεφα", "Partly cloudy", "Parțial noros", "Teilweise bewölkt", "Partiellement nuageux",
@@ -9833,6 +9263,8 @@ DS_WEATHER = {  # κωδικός WMO → (el, en, ro, de, fr, es, it)
     "showers": ("Μπόρες", "Showers", "Averse", "Schauer", "Averses", "Chubascos", "Rovesci"),
     "storm": ("Καταιγίδα", "Thunderstorm", "Furtună", "Gewitter", "Orage", "Tormenta", "Temporale"),
 }
+
+
 _DS_LANGS = ("el", "en", "ro", "de", "fr", "es", "it")
 
 
@@ -9889,8 +9321,6 @@ def ds_order_staff(rows):
     out = [[acc[k][0], f"{acc[k][1]:g}"] for k in order]
     out.sort(key=lambda x: (ds_staff_rank(x[0]), -ds_num(x[1]), ds_fold(x[0])))
     return out
-
-
 
 
 def ds_parse_machines(txt):
@@ -10080,152 +9510,6 @@ def _civil_lines(p, text):
     return "\n".join(out)
 
 
-# ── μετάφραση δεδομένων: γλωσσάρι χρήστη → έτοιμο γλωσσάρι → κείμενα εφαρμογής → online (Google / MyMemory)
-class DataTranslator:
-    def __init__(self, store, lang, online=True):
-        self.store, self.lang, self.online = store, lang, online
-        self.errors = []
-        g = store.data.setdefault("glossary", {}) if store is not None else {}
-        self.g = g.setdefault(lang, {})
-        self.builtin = {}
-        if lang == "en":
-            for en, el in GLOSSARY_EN_EL.items():
-                self.builtin[ds_fold(el)] = en
-        elif lang == "el":
-            for en, el in GLOSSARY_EN_EL.items():
-                self.builtin[ds_fold(en)] = el
-        rows = globals().get("_I18N_ROWS") or []
-        if lang in _DS_LANGS[1:]:
-            col = 1 + _DS_LANGS.index(lang)
-            for r in rows:
-                if "{" not in r[0] and len(r) > col and r[col]:
-                    self.builtin.setdefault(ds_fold(r[0]), r[col])
-        for key, vals in DS_WEATHER.items():
-            for v in vals:
-                self.builtin.setdefault(ds_fold(v), vals[_DS_LANGS.index(lang)])
-
-    def needs(self, s):
-        s = (s or "").strip()
-        if not s:
-            return False
-        gr = len(_re_greek.findall(s))
-        la = len(re.findall(r"[A-Za-zÀ-ÿĂăÂâÎîȘșȚț]", s))
-        if gr + la == 0:
-            return False
-        is_el = gr >= la * 0.4
-        return (not is_el) if self.lang == "el" else is_el
-
-    def lookup(self, s):
-        k = ds_fold(s)
-        v = self.g.get(k)
-        if v:
-            return v.get("t") if isinstance(v, dict) else v
-        return self.builtin.get(k)
-
-    def get(self, s):
-        if not self.needs(s):
-            return s
-        r = self.lookup(s)
-        return r if r else s
-
-    def line(self, ln):
-        """«3. Κείμενο — 12 m³» / «**Ομάδα**» → μεταφράζει μόνο το κείμενο."""
-        m = re.match(r"^(\s*(?:\d+[.)]|[-•–])?\s*)(\*\*)?(.*?)(\*\*)?$", ln)
-        pre, b1, body, b2 = m.group(1), m.group(2) or "", m.group(3), m.group(4) or ""
-        suf = ""
-        if " — " in body:
-            body, rest = body.split(" — ", 1)
-            suf = " — " + rest
-        if ": " in body and not self.lookup(body):
-            a, b = body.split(": ", 1)
-            return pre + b1 + self.get(a) + ": " + self.get(b) + b2 + suf
-        return pre + b1 + self.get(body) + b2 + suf
-
-    def strings(self, day):
-        out = [r[0] for r in day["staff"]] + [r[0] for r in day["equipment"]]
-        for txt in day["texts"].values():
-            for ln in (txt or "").splitlines():
-                m = re.match(r"^(\s*(?:\d+[.)]|[-•–])?\s*)(\*\*)?(.*?)(\*\*)?$", ln)
-                body = m.group(3).split(" — ", 1)[0]
-                out.append(body)
-                if ": " in body:
-                    out += body.split(": ", 1)
-        out += [ph.get("caption", "") for ph in day.get("photos", [])]
-        return out
-
-    def prepare(self, strings, progress=None):
-        need, seen = [], set()
-        for s in strings:
-            s = (s or "").strip()
-            k = ds_fold(s)
-            if k in seen or not self.needs(s) or self.lookup(s):
-                continue
-            seen.add(k)
-            need.append(s)
-        if not need or not self.online:
-            return len(need)
-        src = "en" if self.lang == "el" else "el"
-        batches, cur, size = [], [], 0
-        for s in need:
-            if cur and (size + len(s) > 1500 or len(cur) >= 40):
-                batches.append(cur); cur, size = [], 0
-            cur.append(s); size += len(s) + 1
-        if cur:
-            batches.append(cur)
-        for i, b in enumerate(batches):
-            if progress and progress(i, len(batches)) is False:
-                break
-            try:
-                res = self._online(b, src, self.lang)
-            except Exception as e:
-                self.errors.append(str(e))
-                break
-            for s, t_ in zip(b, res):
-                t_ = (t_ or "").strip()
-                if t_ and ds_fold(t_) != ds_fold(s):
-                    self.g[ds_fold(s)] = {"s": s, "t": t_, "k": "auto"}
-        return len(need)
-
-    def _online(self, lines, src, dst):
-        try:
-            out = self._google("\n".join(lines), src, dst).split("\n")
-            if len(out) == len(lines):
-                return out
-            return [self._google(x, src, dst) for x in lines]
-        except Exception:
-            return [self._mymemory(x, src, dst) for x in lines]
-
-    @staticmethod
-    def _google(text, src, dst):
-        url = ("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&"
-               + urllib.parse.urlencode({"sl": src, "tl": dst}))
-        req = urllib.request.Request(url, data=urllib.parse.urlencode({"q": text}).encode(),
-                                     headers={"User-Agent": "Mozilla/5.0 SiteLeader"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        return "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
-
-    @staticmethod
-    def _mymemory(text, src, dst):
-        q = urllib.parse.urlencode({"q": text[:480], "langpair": f"{src}|{dst}"})
-        with urllib.request.urlopen("https://api.mymemory.translated.net/get?" + q, timeout=15) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        return (d.get("responseData") or {}).get("translatedText") or text
-
-    def day(self, day):
-        nd = copy.deepcopy(day)
-        nd["staff"] = [[self.get(r[0])] + list(r[1:]) for r in day["staff"]]
-        nd["equipment"] = [[self.get(r[0])] + list(r[1:]) for r in day["equipment"]]
-        nd["texts"] = {k: "\n".join(self.line(ln) for ln in (v or "").splitlines()) for k, v in day["texts"].items()}
-        for ph in nd.get("photos", []):
-            ph["caption"] = self.get(ph.get("caption", ""))
-        for k in ("weather_am", "weather_pm"):
-            nd[k] = self.get(nd.get(k, ""))
-        return nd
-
-
-
-
 def ds_weather_text(day, lang):
     if day.get("weather_key"):
         return DS_WEATHER[day["weather_key"]][_DS_LANGS.index(lang)]
@@ -10243,18 +9527,6 @@ def ds_embed(obj):
     import zlib, base64
     return DS_EMBED + base64.b64encode(zlib.compress(json.dumps(obj, ensure_ascii=False, default=str)
                                                      .encode("utf-8"), 9)).decode("ascii")
-
-
-def ds_unembed(subj):
-    import zlib, base64
-    subj = str(subj or "")
-    for pre in (DS_EMBED, SD_EMBED):
-        if subj.startswith(pre):
-            try:
-                return pre, json.loads(zlib.decompress(base64.b64decode(subj[len(pre):])).decode("utf-8"))
-            except Exception:
-                return None, None
-    return None, None
 
 
 def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
@@ -10514,143 +9786,6 @@ def build_daily_pdf(path, store, p, days, lang="el", tr_=None):
     return path
 
 
-def ds_import_payload(p, payload, kind):
-    """Δεδομένα SiteDiary / SiteLeader (από PDF ή βάση) → διορθώσεις ημερών του έργου. Επιστρέφει πλήθος ημερών."""
-    daily = p.setdefault("daily", {})
-    n = 0
-    if kind == SD_EMBED:                 # ένα φύλλο SiteDiary
-        days = {payload.get("day"): dict(payload.get("diary") or {}, sheet_no=payload.get("sheet_no"))}
-        proj = payload.get("project") or {}
-        proj = {"name": proj.get("project_name"), "location": proj.get("location"), "client": proj.get("client"),
-                "contractor": proj.get("contractor"), "contract_no": proj.get("contract_no"),
-                "supervisor": proj.get("supervisor"), "site_manager": proj.get("site_manager")}
-    else:
-        days = payload.get("days") or {}
-        proj = payload.get("project") or {}
-    for k, v in proj.items():
-        if v and not p.get(k) and k != "name":
-            p[k] = v
-    for iso, dd in days.items():
-        if not parse_date(iso):
-            continue
-        o = daily.setdefault(iso, {})
-        for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
-            if dd.get(k) not in (None, ""):
-                o[k] = dd[k]
-        for k in ("staff", "equipment"):
-            if dd.get(k):
-                o[k] = dd[k]
-        tx = dict(o.get("texts") or {})
-        for k, v in (dd.get("texts") or {}).items():
-            if (v or "").strip():
-                tx[k] = v
-        if tx:
-            o["texts"] = tx
-        o["src"] = kind.rstrip(":")
-        n += 1
-    return n
-
-
-def sitediary_db_paths():
-    cands = []
-    for base in (os.environ.get("APPDATA"), os.path.expanduser("~/Library/Application Support"),
-                 os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")):
-        if base:
-            f = os.path.join(base, "SiteDiary", "site_diary.db")
-            if os.path.exists(f) and f not in cands:
-                cands.append(f)
-    return cands
-
-
-def sitediary_projects(db_path):
-    import sqlite3
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
-        return [(r[0], r[1], r[2]) for r in con.execute(
-            "SELECT p.id, p.name, (SELECT COUNT(*) FROM diaries d WHERE d.project_id=p.id) FROM projects p "
-            "ORDER BY p.id DESC")]
-    finally:
-        con.close()
-
-
-def sitediary_import(store, p, db_path, sd_pid):
-    """📥 Όλο ένα έργο του SiteDiary: στοιχεία, λογότυπα, υπογραφές, φύλλα, φωτογραφίες, γλωσσάρι."""
-    import sqlite3
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    try:
-        r = con.execute("SELECT name, data FROM projects WHERE id=?", (sd_pid,)).fetchone()
-        pd_ = json.loads(r["data"] or "{}") if r else {}
-        for k_sd, k_sl in (("location", "location"), ("client", "client"), ("contractor", "contractor"),
-                           ("contract_no", "contract_no"), ("supervisor", "supervisor"),
-                           ("site_manager", "site_manager")):
-            if pd_.get(k_sd) and not p.get(k_sl):
-                p[k_sl] = pd_[k_sd]
-        if pd_.get("hours") and not p.get("sheet_hours"):
-            p["sheet_hours"] = pd_["hours"]
-        sig = p.setdefault("sig", {})
-        for side in ("left", "right"):
-            s = sig.setdefault(side, {})
-            for k in ("title", "company", "name", "role"):
-                v = pd_.get(f"sig_{side}_{k}")
-                if v and not s.get(k):
-                    s[k] = v
-        pdir = store.photo_dir(p["id"])
-        for row in con.execute("SELECT slot, filename, data FROM images WHERE project_id=?", (sd_pid,)):
-            if not row["data"]:
-                continue
-            ext = os.path.splitext(row["filename"] or "")[1].lower() or ".png"
-            name = f"sd_{row['slot']}_{new_id()}{ext}"
-            with open(os.path.join(pdir, name), "wb") as f:
-                f.write(bytes(row["data"]))
-            rel = f"photos/{p['id']}/{name}"
-            if row["slot"] == "contractor_logo" and not p.get("logo"):
-                p["logo"] = rel
-            elif row["slot"] == "client_logo" and not p.get("client_logo"):
-                p["client_logo"] = rel
-            elif row["slot"] in ("sig_left_img", "sig_right_img"):
-                side = row["slot"].split("_")[1]
-                if not sig[side].get("img"):
-                    sig[side]["img"] = rel
-        n = 0
-        for row in con.execute("SELECT day, sheet_no, data FROM diaries WHERE project_id=? ORDER BY day", (sd_pid,)):
-            dd = json.loads(row["data"] or "{}")
-            dd["sheet_no"] = row["sheet_no"]
-            n += ds_import_payload(p, {"days": {row["day"]: dd}}, "SITEDIARY:")
-        daily = p.setdefault("daily", {})
-        for row in con.execute("SELECT day, filename, caption, data FROM photos WHERE project_id=? ORDER BY day, idx, id",
-                               (sd_pid,)):
-            o = daily.setdefault(row["day"], {})
-            name = f"sd_{new_id()}.jpg"
-            with open(os.path.join(pdir, name), "wb") as f:
-                f.write(bytes(row["data"]))
-            o.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "caption": row["caption"] or ""})
-        g = store.data.setdefault("glossary", {})
-        try:
-            for row in con.execute("SELECT src_norm, lang, src, dst, kind FROM glossary"):
-                gl = g.setdefault(row["lang"], {})
-                k = ds_fold(row["src"] or row["src_norm"])
-                if k not in gl or row["kind"] == "user":
-                    gl[k] = {"s": row["src"] or row["src_norm"], "t": row["dst"], "k": row["kind"]}
-        except Exception:
-            log_quiet()
-        return n
-    finally:
-        con.close()
-
-
-def ds_read_pdf(path):
-    """Ενσωματωμένα δεδομένα από PDF του SiteDiary ή του SiteLeader → (είδος, δεδομένα)."""
-    try:
-        from pypdf import PdfReader
-    except ImportError:
-        _pip_install(["pypdf"])
-        from pypdf import PdfReader
-    meta = PdfReader(path).metadata or {}
-    return ds_unembed(meta.get("/Subject") or "")
-
-
-
 def build_weekly_pdf(path, store, p, d1, d2, opts):
     from reportlab.platypus import Spacer, KeepTogether
     k = PdfKit()
@@ -10767,9 +9902,6 @@ def build_weekly_pdf(path, store, p, d1, d2, opts):
     k.build(path, story, f"Εβδομαδιαία αναφορά – {p['name']}")
 
 
-# ════════════════════════════════════════════════════════════════════
-#  9. EXCEL
-# ════════════════════════════════════════════════════════════════════
 XL_HEAD = ["Θέση", "Εργασία", "Κατηγορία", "Βαρύτητα", "Μονάδα", "Ποσότητα",
            "Προγρ. Έναρξη", "Προγρ. Λήξη", "Έναρξη", "Λήξη", "Πρόοδος %"]
 
@@ -10985,6 +10117,1351 @@ def excel_export(path, p):
     ws5.column_dimensions["A"].width = 22
     ws5.column_dimensions["B"].width = 40
     wb.save(path)
+
+
+def task_kind(t):
+    """«Είδος» εργασίας: όνομα χωρίς τόνους/κεφαλαία και χωρίς παρένθεση στο τέλος (π.χ. «(Ζυγός Εκτός)»)."""
+    return _sfold(re.sub(r"\([^()]*\)\s*$", "", t.get("name") or ""))
+
+
+def sched_info(p, c=None):
+    """Αρχή/λήξη χρονοδιαγράμματος + εκτίμηση λήξης βάσει καθυστέρησης."""
+    c = c or Calc(p)
+    s = p.get("schedule") or {}
+    pl = [t for t in p["tasks"] if t.get("plan_start") and t.get("plan_end")]
+    ps = parse_date(s.get("start")) or (min(parse_date(t["plan_start"]) for t in pl) if pl else None)
+    pe = parse_date(s.get("finish")) or (max(parse_date(t["plan_end"]) for t in pl) if pl else None)
+    if not pe:
+        return None
+    sc = c.schedule(p["tasks"])
+    delay = sc["delay"] if sc else 0
+    done = p["tasks"] and all(t.get("end") for t in p["tasks"])
+    fc = pe
+    if done:
+        fc = max(parse_date(t["end"]) for t in p["tasks"])
+    else:
+        fs = forecast(p, c.today)
+        if fs:
+            fc = max(max(b for _a, b in fs.values()), pe)
+            delay = max(delay, count_days(pe + dt.timedelta(days=1), fc, c.mode, c.hol) if fc > pe else 0)
+        elif delay:
+            fc = add_work_days(next_work(pe + dt.timedelta(days=1), c.mode), delay, c.mode)
+    today = c.today
+    left = count_days(today, pe, c.mode) if today <= pe else -count_days(pe + dt.timedelta(days=1), today, c.mode)
+    return {"start": ps, "finish": pe, "forecast": fc, "delay": delay, "left": left, "done": bool(done),
+            "title": s.get("title", ""), "file": s.get("file", ""), "imported": s.get("imported", "")}
+
+
+def _nat_key(s):
+    """Φυσική ταξινόμηση: «ΦΑΣΗ 2» πριν από «ΦΑΣΗ 10», χωρίς τόνους/κεφαλαία."""
+    import re
+    out = []
+    for part in re.split(r"(\d+)", _norm(s or "")):
+        if not part:
+            continue
+        out.append((0, int(part), "") if part.isdigit() else (1, 0, part))
+    return tuple(out)
+
+
+def build_lg_xlsx(path, p):
+    """📊 Logistics σε Excel: απόθεμα + κινήσεις + εργαλεία χρεωμένα."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = openpyxl.Workbook()
+    hdr_f, hdr_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2F5597")
+
+    def sheet(ws, head, rows, widths):
+        ws.append(head)
+        for c_ in ws[1]:
+            c_.font, c_.fill, c_.alignment = hdr_f, hdr_fill, Alignment(vertical="center", wrap_text=True)
+        for r in rows:
+            ws.append(r)
+        for i, w_ in enumerate(widths):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w_
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+    st, hold = lg_stock(p), lg_holders(p)
+    ws = wb.active; ws.title = "Απόθεμα"
+    sheet(ws, ["Είδος", "Τύπος", "Κωδικός", "Απόθεμα", "Μονάδα", "Ελάχιστο", "Χρεωμένα σε", "Προμηθευτής"],
+          [[x.get("name"), LG_KINDS.get(x.get("kind"), "")[2:].strip(), x.get("code", ""), round(st.get(x["id"], 0), 3),
+            x.get("unit", ""), x.get("min") or "", ", ".join(f"{h[0]} ({h[2]:g})" for h in hold.get(x["id"], [])),
+            x.get("sub", "")] for x in sorted(p.get("lg_items", []), key=lambda x: _sfold(x.get("name")))],
+          [36, 18, 18, 11, 9, 10, 34, 24])
+    ws = wb.create_sheet("Κινήσεις")
+    rows = []
+    for m in lg_moves_sorted(p)[::-1]:
+        it = lg_find_item(p, iid=m.get("item")) or {}
+        rows.append([m.get("date"), m.get("time"), LG_TYPES.get(m.get("type"), "")[2:].strip(), lg_item_label(p, m),
+                     m.get("qty") if m.get("type") not in ("gate_in", "gate_out") else "", it.get("unit", ""),
+                     m.get("who", ""), m.get("sub", ""), m.get("doc", ""), m.get("plate", ""),
+                     len(m.get("photos") or []) or "", m.get("by", ""), m.get("notes", "")])
+    sheet(ws, ["Ημ/νία", "Ώρα", "Κίνηση", "Είδος / όχημα", "Ποσότητα", "Μονάδα", "Άτομο", "Προμηθευτής",
+               "Δελτίο", "Πινακίδα", "Φωτ.", "Καταχώρισε", "Σημειώσεις"], rows,
+          [11, 7, 18, 32, 10, 8, 20, 22, 14, 12, 6, 16, 40])
+    wb.save(path)
+
+
+def build_punch_pdf(path, p, items, photo_path, title="Εκκρεμότητες (punch list)"):
+    """📄 PDF εκκρεμοτήτων: κάτοψη με αριθμημένα σημεία + πίνακας με φωτογραφίες πριν / μετά."""
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
+    from reportlab.lib.styles import ParagraphStyle
+    from PIL import Image as PILImage
+    _register_fonts()
+    st_n = ParagraphStyle("n", fontName="DejaVu", fontSize=8.5, leading=10.5)
+    st_b = ParagraphStyle("b", parent=st_n, fontName="DejaVu-Bold")
+    st_h = ParagraphStyle("h", fontName="DejaVu-Bold", fontSize=16, leading=20, spaceAfter=4)
+    st_s = ParagraphStyle("s", parent=st_n, fontSize=9, textColor=colors.HexColor("#555555"))
+    W, H = landscape(A4)
+    doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
+                            topMargin=12 * mm, bottomMargin=12 * mm, title=f"{p.get('name', '')} – {title}")
+    units = {u["id"]: u["name"] for u in p.get("units", [])}
+    esc = lambda t: html.escape(str(t or ""))
+    cnt = {k: sum(1 for x in items if x.get("status") == k) for k in PUNCH_ST}
+    story = [Paragraph(esc(f"📌 {title}").replace("📌 ", ""), st_h),
+             Paragraph(esc(f"{p.get('name', '')}  ·  {dt.date.today():%d/%m/%Y}  ·  σύνολο {len(items)}  ·  "
+                           f"ανοιχτές {cnt['open']}  ·  για έλεγχο {cnt['done']}  ·  κλειστές {cnt['ok']}"), st_s),
+             Spacer(1, 4 * mm)]
+    pl = p.get("plan") or {}
+    pins = [x for x in items if x.get("x") is not None and x.get("y") is not None]
+    if pl.get("image") and pins:
+        ip = photo_path(pl["image"])
+        if ip and os.path.isfile(ip):
+            try:
+                im = PILImage.open(ip).convert("RGB")
+                im.thumbnail((2600, 2600))
+                from PIL import ImageDraw, ImageFont
+                d_ = ImageDraw.Draw(im)
+                r = max(14, int(min(im.size) / 55))
+                try:
+                    fnt = ImageFont.truetype(os.path.join(matplotlib.get_data_path(), "fonts", "ttf", "DejaVuSans-Bold.ttf"), int(r * 1.1))
+                except Exception:
+                    fnt = ImageFont.load_default()
+                colmap = {"open": (231, 76, 60), "done": (243, 156, 18), "ok": (39, 174, 96)}
+                for x in pins:
+                    cx, cy = x["x"] * im.width, x["y"] * im.height
+                    d_.ellipse((cx - r, cy - r, cx + r, cy + r), fill=colmap.get(x.get("status"), (231, 76, 60)),
+                               outline=(255, 255, 255), width=max(2, r // 6))
+                    t = str(x.get("no", ""))
+                    bb_ = d_.textbbox((0, 0), t, font=fnt)
+                    d_.text((cx - (bb_[2] - bb_[0]) / 2, cy - (bb_[3] - bb_[1]) / 2 - bb_[1]), t, fill="white", font=fnt)
+                tmp = path + ".plan.jpg"
+                im.save(tmp, "JPEG", quality=85)
+                mw, mh = W - 24 * mm, H - 66 * mm
+                k = min(mw / im.width, mh / im.height)
+                story += [RLImage(tmp, im.width * k, im.height * k),
+                          Paragraph("🔴 ανοιχτή · 🟠 έγινε – για έλεγχο · 🟢 κλειστή".replace("🔴", "●").replace("🟠", "●")
+                                    .replace("🟢", "●"), st_s), PageBreak()]
+            except Exception as ex:
+                print("punch plan:", ex)
+
+    def thumbs(rels):
+        out = []
+        for rel in rels[:2]:
+            fp = photo_path(rel)
+            if fp and os.path.isfile(fp):
+                try:
+                    im = PILImage.open(fp)
+                    k = min(34 * mm / im.width, 26 * mm / im.height)
+                    out.append(RLImage(fp, im.width * k, im.height * k))
+                except Exception:
+                    log_quiet()
+        if not out:
+            return ""
+        return Table([out], style=[("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 2)])
+    rows = [[Paragraph(h_, st_b) for h_ in ("#", "Εκκρεμότητα", "Θέση", "Υπεργολάβος", "Προθεσμία", "Κατάσταση",
+                                             "Πριν", "Μετά")]]
+    td = today_iso()
+    for x in sorted(items, key=lambda e: (e.get("sub", ""), e.get("no", 0))):
+        late = x.get("status") != "ok" and x.get("due") and x["due"] < td
+        stt = PUNCH_ST.get(x.get("status"), "")[2:].strip()
+        if x.get("status") == "done" and x.get("done_by"):
+            stt += f"\n{x['done_by']} {x.get('done_date', '')[8:10]}/{x.get('done_date', '')[5:7]}"
+        if x.get("status") == "ok" and x.get("ok_by"):
+            stt += f"\n{x['ok_by']} {x.get('ok_date', '')[8:10]}/{x.get('ok_date', '')[5:7]}"
+        due = f"{x['due'][8:10]}/{x['due'][5:7]}/{x['due'][:4]}" if x.get("due") else ""
+        rows.append([Paragraph(str(x.get("no", "")), st_b),
+                     Paragraph(esc(x.get("title")) + (f"<br/><font color='#666666'>{esc(x.get('notes'))}</font>"
+                                                      if x.get("notes") else ""), st_n),
+                     Paragraph(esc(units.get(x.get("unit"), "")), st_n), Paragraph(esc(x.get("sub")), st_n),
+                     Paragraph(("<font color='#c0392b'><b>" if late else "") + esc(due) + ("</b></font>" if late else ""), st_n),
+                     Paragraph(esc(stt).replace("\n", "<br/>"), st_n),
+                     thumbs(x.get("photos", [])), thumbs(x.get("photos_done", []))])
+    cw = [10 * mm, 62 * mm, 30 * mm, 32 * mm, 24 * mm, 28 * mm, 34 * mm, 34 * mm]
+    t = Table(rows, colWidths=[c * (W - 24 * mm) / sum(cw) for c in cw], repeatRows=1)
+    sty = [("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c8ced6")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe7f1"))]
+    for i, x in enumerate(sorted(items, key=lambda e: (e.get("sub", ""), e.get("no", 0))), 1):
+        c_ = {"open": "#fdecea", "done": "#fff4e0", "ok": "#e8f6ee"}.get(x.get("status"))
+        if c_:
+            sty.append(("BACKGROUND", (5, i), (5, i), colors.HexColor(c_)))
+    t.setStyle(TableStyle(sty))
+    story.append(t)
+
+    def foot(cv, _d):
+        cv.setFont("DejaVu", 7); cv.setFillColor(colors.HexColor("#888888"))
+        cv.drawRightString(W - 12 * mm, 7 * mm, f"{APP_NAME} · {cv.getPageNumber()}")
+    doc.build(story, onFirstPage=foot, onLaterPages=foot)
+    try:
+        os.remove(path + ".plan.jpg")
+    except OSError:
+        pass
+
+
+def build_pay_pdf(path, p, cert):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import ParagraphStyle
+    _register_fonts()
+    st = ParagraphStyle("n", fontName="DejaVu", fontSize=8, leading=10)
+    sb = ParagraphStyle("b", parent=st, fontName="DejaVu-Bold")
+    sh = ParagraphStyle("h", fontName="DejaVu-Bold", fontSize=15, leading=19)
+    W, H = landscape(A4)
+    doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm, bottomMargin=12 * mm)
+    rows, tot, cum = pay_cert_totals(p, cert)
+    esc = lambda t: html.escape(str(t or ""))
+    fmt = lambda v, d=2: f"{v:,.{d}f}".replace(",", " ")
+    period = f"{cert.get('from', '')[8:10]}/{cert.get('from', '')[5:7]}/{cert.get('from', '')[:4]} – " \
+             f"{cert.get('to', '')[8:10]}/{cert.get('to', '')[5:7]}/{cert.get('to', '')[:4]}"
+    story = [Paragraph(f"Πιστοποίηση εργασιών αρ. {cert.get('no')}", sh),
+             Paragraph(esc(f"{p.get('name', '')}  ·  {cert.get('sub') or 'όλο το έργο'}  ·  περίοδος {period}"), st),
+             Spacer(1, 5 * mm)]
+    data = [[Paragraph(x, sb) for x in ("Κωδ.", "Περιγραφή", "Μον.", "Τιμή €", "Σύμβαση", "Προηγ.", "Περιόδου", "Σωρευτ.",
+                                        "Ποσό περιόδου €", "Σωρευτ. €")]]
+    for r in rows:
+        it = r["item"]
+        data.append([Paragraph(esc(it.get("code")), st), Paragraph(esc(it.get("desc")), st), Paragraph(esc(it.get("unit")), st),
+                     fmt(float(it.get("price") or 0)), fmt(r["contract"], 3) if r["contract"] else "", fmt(r["prev"], 3),
+                     fmt(r["qty"], 3), fmt(r["cum"], 3), fmt(r["amount"]), fmt(r["cum_amount"])])
+    data.append(["", Paragraph("<b>ΣΥΝΟΛΟ</b>", st), "", "", "", "", "", "", fmt(tot), fmt(cum)])
+    cw = [18, 90, 14, 20, 20, 20, 20, 20, 26, 26]
+    t = Table(data, colWidths=[c * (W - 24 * mm) / sum(cw) for c in cw], repeatRows=1)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c8ced6")),
+                           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe7f1")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("FONTNAME", (0, 1), (-1, -1), "DejaVu"), ("FONTSIZE", (0, 1), (-1, -1), 8),
+                           ("ALIGN", (3, 1), (-1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "DejaVu-Bold"),
+                           ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f4f6f8"))]))
+    story += [t, Spacer(1, 14 * mm),
+              Table([[Paragraph("Ο Υπεργολάβος", st), Paragraph("Ο Επιβλέπων / Site Manager", st)]], colWidths=[(W - 24 * mm) / 2] * 2)]
+    doc.build(story)
+
+
+def cli_main(argv):
+    def opt(name, default=None):
+        if name in argv:
+            i = argv.index(name)
+            if i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+                return argv[i + 1]
+            return ""
+        return default
+
+    data_dir = opt("--data") or ("/var/lib/siteleader" if os.name != "nt" and os.path.isdir("/var/lib/siteleader")
+                                 else local_dir())
+    os.makedirs(data_dir, exist_ok=True)
+    _ERRLOG["dir"] = data_dir
+    if "--version" in argv:
+        print(APP_VERSION)
+        return 0
+    if "--help-cli" in argv or "--help" in argv:
+        print(CLI_HELP)
+        return 0
+    if "--set-pin" in argv:
+        cfg = load_server_cfg(data_dir)
+        cfg["pin"] = (opt("--set-pin") or "").strip()
+        save_server_cfg(data_dir, cfg)
+        print("✔ PIN: " + ("ορίστηκε" if cfg["pin"] else "χωρίς PIN"))
+        return 0
+    if "--set-admin" in argv:
+        cfg = load_server_cfg(data_dir)
+        k = (opt("--set-admin") or "").strip()
+        if k and len(k) < ADMIN_MIN_KEY:
+            print(f"✖ Ο κωδικός θέλει τουλάχιστον {ADMIN_MIN_KEY} χαρακτήρες")
+            return 1
+        cfg["admin"] = admin_hash(k) if k else {}
+        save_server_cfg(data_dir, cfg)
+        print("✔ Απομακρυσμένος έλεγχος: " + ("ΑΝΟΙΧΤΟΣ → http://<διεύθυνση>:8766/admin" if k else "κλειστός"))
+        return 0
+    if "--admin-shell" in argv:
+        cfg = load_server_cfg(data_dir)
+        cfg["admin_shell"] = (opt("--admin-shell") or "on").lower() not in ("off", "0", "no", "false")
+        save_server_cfg(data_dir, cfg)
+        print("✔ Ελεύθερες εντολές: " + ("ναι" if cfg["admin_shell"] else "όχι (μόνο έτοιμες)"))
+        return 0
+    store = Store(data_dir, create_default=False)
+    if "--users" in argv or "--reset-pin" in argv:
+        users = store.data.get("users", [])
+        if "--reset-pin" in argv:
+            i = argv.index("--reset-pin")
+            name = argv[i + 1] if i + 1 < len(argv) else ""
+            pin = argv[i + 2] if i + 2 < len(argv) else ""
+            u = next((x for x in users if (x.get("name") or "").strip().lower() == name.strip().lower()), None)
+            if not u:
+                print(f"✖ Δεν βρέθηκε χρήστης «{name}». Χρήστες: " + ", ".join(x.get("name", "") for x in users))
+                return 1
+            if not secret_ok(pin):
+                print(f"✖ Ο κωδικός θέλει {SECRET_HINT}, π.χ.:  siteleader reset-pin \"" + u["name"] + "\" 1234")
+                return 1
+            if any(pin_ok(x, pin) for x in users if x is not u):
+                print("✖ Αυτό το PIN το έχει ήδη άλλος χρήστης – διάλεξε άλλο")
+                return 1
+            u["pin_h"] = pin_hash(pin)
+            u.pop("pin", None)
+            u["active"] = True
+            u["_u"] = now_ms()
+            store.save(stamp_changes=False)
+            print(f"✔ Νέο PIN για «{u['name']}» ({role_label(u.get('role'))}). Αποθηκεύτηκε κρυπτογραφημένο.")
+            return 0
+        if not users:
+            print("Δεν υπάρχουν χρήστες (όλοι μπαίνουν με το κοινό PIN του server).")
+        for x in users:
+            print(f"  {x.get('name', ''):<24} {role_label(x.get('role'))}{'' if x.get('active', True) else '  (ανενεργός)'}")
+        return 0
+    if "--status" in argv:
+        print(f"{APP_NAME} v{APP_VERSION} · δεδομένα: {store.file} · βάσεις έργων: {store.pdir}")
+        for p in store.projects:
+            c = Calc(p)
+            print(f"  ✔ {p['name']}: {c.overall(p['tasks']):.1f}% · {len(p['tasks'])} εργασίες · "
+                  f"{len(p['units'])} θέσεις · {len(p.get('log', []))} εγγραφές")
+        if not store.projects:
+            print("  (κανένα έργο ακόμα – συνδέστε το SiteLeader του υπολογιστή ή το κινητό)")
+        return 0
+    port = int(opt("--port") or load_server_cfg(data_dir).get("port") or SERVER_PORT)
+    scfg = load_server_cfg(data_dir)
+    pin = scfg.get("pin", "")
+    srv = SiteServer(store, port, pin)
+    srv.bind = opt("--bind") or os.environ.get("SITELEADER_BIND") or scfg.get("bind") or "0.0.0.0"
+    srv.public_url = (opt("--url") or os.environ.get("SITELEADER_URL") or scfg.get("url") or "").strip().rstrip("/")
+    srv.admin.rec = scfg.get("admin") or {}
+    srv.admin.shell = scfg.get("admin_shell", True) is not False
+    if srv.loopback_only():
+        print(f"🔒 Μόνο τοπικά ({srv.bind}:{port}) – πρόσβαση μόνο μέσω Tailscale (tailscale serve)"
+              + (f" · {srv.public_url}" if srv.public_url else ""), flush=True)
+    print(f"▶ {APP_NAME} v{APP_VERSION} server · http://{srv.bind}:{port} · δεδομένα {data_dir} · "
+          f"PIN {'ναι' if pin else 'όχι'} · έλεγχος /admin {'ναι' if srv.admin.enabled else 'όχι'}", flush=True)
+    srv.serve()
+    return 0
+
+SERVER_MODE = any(a in sys.argv for a in ("--server", "--status", "--set-pin", "--set-admin", "--admin-shell", "--users", "--reset-pin", "--help-cli", "--version", "--headless"))
+if SERVER_MODE and __name__ == "__main__":
+    if "--headless" in sys.argv and "--server" not in sys.argv:
+        sys.argv.append("--server")
+    sys.exit(cli_main(sys.argv))
+
+
+bootstrap()
+
+# ════════════════════════════════════════════════════════════════════
+#  2. IMPORTS
+# ════════════════════════════════════════════════════════════════════
+from PyQt6.QtCore import Qt, QDate, QTimer, QSize, QObject, pyqtSignal, QUrl, QRect, QPoint, QPointF
+from PyQt6.QtWidgets import QLayout, QTabBar
+from PyQt6.QtGui import QAction, QColor, QFont, QBrush, QPixmap, QIcon, QKeySequence, QCursor, QDesktopServices, QPainterPath, QPolygonF, QTextCursor
+from PyQt6.QtWidgets import QStyledItemDelegate
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSizePolicy,
+    QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator,
+    QLabel, QPushButton, QToolButton, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QTabWidget, QDialog, QDialogButtonBox, QLineEdit, QSpinBox, QDoubleSpinBox,
+    QCheckBox, QSplitter, QDateEdit, QSlider, QPlainTextEdit, QProgressBar, QMessageBox, QFileDialog, QMenu,
+    QInputDialog, QToolBar, QStatusBar, QTextBrowser, QFrame, QListWidget, QListWidgetItem,
+    QListView, QScrollArea, QGroupBox,
+)
+
+import matplotlib
+matplotlib.use("QtAgg")
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+import matplotlib.dates as mdates
+
+# ════════════════════════════════════════════════════════════════════
+#  2a. ΓΛΩΣΣΑ (i18n) – ελληνικά / English / Română / Deutsch / Français / Español / Italiano
+#  Τα κείμενα γράφονται στα ελληνικά μέσα στον κώδικα· εδώ μεταφράζονται τη στιγμή που μπαίνουν
+#  σε ετικέτες, κουμπιά, μενού, πίνακες, μηνύματα κ.λπ. Ακριβές ταίριασμα ή πρότυπο με {0},{1}…
+#  (ποτέ αντικατάσταση μέσα σε δεδομένα του χρήστη).
+# ════════════════════════════════════════════════════════════════════
+import re as _re
+from PyQt6.QtWidgets import QMenuBar, QAbstractButton, QRadioButton
+
+LANGS = [("el", "Ελληνικά"), ("en", "English"), ("ro", "Română"), ("de", "Deutsch"),
+         ("fr", "Français"), ("es", "Español"), ("it", "Italiano")]
+_LANG_IDX = {k: i for i, (k, _) in enumerate(LANGS)}
+
+
+def _ui_lang():
+    try:
+        lg = str(load_config().get("lang", "el") or "el")
+    except Exception:
+        lg = "el"
+    return lg if lg in _LANG_IDX else "el"
+
+
+LANG = _ui_lang()
+_GREEK = _re.compile("[Ͱ-Ͽἀ-῿]")
+_PH = _re.compile(r"\{\d+\}|%[sd]")
+_TR = None          # ακριβή: ελληνικό → μετάφραση
+_TR_TPL = []        # (κλειδί, regex, μετάφραση, σειρά %s)
+_TR_FRAG = []       # κομμάτια μηνυμάτων που κολλάνε με άλλα (π.χ. «\n\nΣυνέχεια;»)
+_TR_CACHE = {}
+_LEAD = _re.compile(r"^\s*(?:·|,|→)\s*")
+_BULLET = _re.compile(r"^(\s*(?:•|⏳|⚠|🔗|📂|✔|◐|○|▶)\s+)(.+?)(\s*)$", _re.S)
+
+
+def _tr_build():
+    global _TR, _TR_TPL, _TR_FRAG
+    col = _LANG_IDX[LANG]
+    exact, tpl, frag = {}, [], []
+    items = []
+    for row in _I18N_ROWS:
+        src, kind = row[0], row[1]
+        out = row[1 + col] if len(row) > 1 + col and row[1 + col] else row[2]   # κενό → English
+        if not out or out == src:
+            continue
+        items.append((src, kind, out))
+        s2, o2 = _LEAD.sub("", src).strip(), _LEAD.sub("", out).strip()     # «  ·  Χ» → και «Χ» σκέτο
+        if s2 != src and s2 and _GREEK.search(s2):
+            items.append((s2, "", o2))
+    for src, kind, out in items:
+        if not _PH.search(src):
+            exact[src.replace("{{", "{").replace("}}", "}")] = out.replace("{{", "{").replace("}}", "}")
+        else:
+            parts = _PH.split(src)
+            phs = _PH.findall(src)
+            if not any(_GREEK.search(p) for p in parts):
+                continue
+            rx, seen, q = "", set(), 0
+            for i, p in enumerate(parts):
+                rx += _re.escape(p.replace("{{", "{").replace("}}", "}"))
+                if i < len(phs):
+                    ph = phs[i]
+                    if ph.startswith("{"):
+                        n = "p" + ph[1:-1]
+                        rx += f"(?P={n})" if n in seen else f"(?P<{n}>.*?)"
+                        seen.add(n)
+                    else:
+                        rx += f"(?P<q{q}>.*?)"; q += 1
+            key = max((p for p in parts if _GREEK.search(p)), key=len)
+            try:
+                tpl.append((key, _re.compile(rx + r"\Z", _re.S), out, len("".join(parts))))
+            except _re.error:
+                pass
+        if kind == "f" and not _PH.search(src):
+            frag.append((src, out))
+    tpl.sort(key=lambda x: -x[3])
+    frag.sort(key=lambda x: -len(x[0]))
+    _TR, _TR_TPL, _TR_FRAG = exact, tpl, frag
+
+
+def _tr_fill(out, m):
+    q = [0]
+
+    def grp(name):
+        v = m.group(name)
+        return _TR.get(v, v) if v else v           # μόνο αν η τιμή είναι κι αυτή κείμενο της εφαρμογής
+
+    def rep2(mm):
+        t = mm.group(0)
+        if t.startswith("{"):
+            try:
+                return grp("p" + t[1:-1])
+            except (IndexError, _re.error):
+                return t
+        try:
+            v = grp("q%d" % q[0])
+        except (IndexError, _re.error):
+            v = t
+        q[0] += 1
+        return v
+    return _PH.sub(rep2, out).replace("{{", "{").replace("}}", "}")
+
+
+_SEG_SEP = _re.compile(r"(\s*·\s*|<br\s*/?>|\n)")
+_TAGWRAP = _re.compile(r"^((?:\s*<[a-z][^>]*>)+)(.*?)((?:</[a-z]+>\s*)+)$", _re.S)
+
+
+def _tr_one(s, allow_sep=False):
+    r = _TR.get(s)
+    if r is not None:
+        return r
+    st = s.strip()
+    if st != s and st in _TR:
+        return s[:len(s) - len(s.lstrip())] + _TR[st] + s[len(s.rstrip()):]
+    for key, rx, out, _n in _TR_TPL:
+        if key in s:
+            m = rx.match(s)
+            if m and (allow_sep or not any(v and _SEG_SEP.search(v) for v in m.groupdict().values())):
+                return _tr_fill(out, m)
+    m = _BULLET.match(s)
+    if m and m.group(2) in _TR:
+        return m.group(1) + _TR[m.group(2)] + m.group(3)
+    m = _TAGWRAP.match(s)
+    if m and _GREEK.search(m.group(2)):
+        inner = _tr_one(m.group(2))
+        if inner is not None:
+            return m.group(1) + inner + m.group(3)
+    return None
+
+
+def _tr_lookup(s):
+    r = _TR.get(s)
+    if r is not None:
+        return r
+    if "\t" in s:                                   # «Αναίρεση\tCtrl+Z»
+        a, b = s.split("\t", 1)
+        return tr(a) + "\t" + b
+    r = _tr_one(s)
+    if r is not None:
+        return r
+    parts = _SEG_SEP.split(s)                       # σύνθετο κείμενο: «Α  ·  Β<br>Γ» → κάθε κομμάτι χωριστά
+    if len(parts) > 1:
+        done = False
+        for i in range(0, len(parts), 2):
+            if parts[i] and _GREEK.search(parts[i]):
+                r = _tr_one(parts[i])
+                if r is not None:
+                    parts[i], done = r, True
+        if done:
+            return "".join(parts)
+    else:
+        for key, rx, out, _n in _TR_TPL:
+            if key in s:
+                m = rx.match(s)
+                if m:
+                    return _tr_fill(out, m)
+    o = s
+    for f, t in _TR_FRAG:
+        if f in o:
+            o = o.replace(f, t)
+    return o
+
+
+def tr(s):
+    """Μετάφραση ενός κειμένου του περιβάλλοντος στη γλώσσα της εφαρμογής (ελληνικά = όπως είναι)."""
+    if LANG == "el" or not isinstance(s, str) or not s or not _GREEK.search(s):
+        return s
+    r = _TR_CACHE.get(s)
+    if r is None:
+        if _TR is None:
+            _tr_build()
+        r = _tr_lookup(s)
+        if len(_TR_CACHE) < 50000:
+            _TR_CACHE[s] = r
+    return r
+
+
+_STD_BTN = {"el": ("Ναι", "Όχι", "OK", "Άκυρο"), "en": ("Yes", "No", "OK", "Cancel"),
+            "ro": ("Da", "Nu", "OK", "Anulare"), "de": ("Ja", "Nein", "OK", "Abbrechen"),
+            "fr": ("Oui", "Non", "OK", "Annuler"), "es": ("Sí", "No", "Aceptar", "Cancelar"),
+            "it": ("Sì", "No", "OK", "Annulla")}
+
+
+def _mb_btn_texts(mb):
+    y, n, o, c = _STD_BTN.get(LANG, _STD_BTN["el"])
+    SB = QMessageBox.StandardButton
+    for sb, t in ((SB.Yes, y), (SB.No, n), (SB.Ok, o), (SB.Cancel, c)):
+        b = mb.button(sb)
+        if b is not None:
+            b.setText(t)
+
+
+def _i18n_install():
+    """Μεταφράζει αυτόματα ό,τι κείμενο μπαίνει στα γραφικά στοιχεία (μόνο όταν η γλώσσα δεν είναι ελληνικά)."""
+    def ta(x):
+        if isinstance(x, str):
+            return tr(x)
+        if isinstance(x, (list, tuple)) and x and all(isinstance(y, str) for y in x):
+            return type(x)(tr(y) for y in x)
+        return x
+
+    def wrap(cls, name, idx=None, kws=(), guard=None):
+        orig = getattr(cls, name, None)
+        if orig is None:
+            return
+
+        def f(self, *a, **k):
+            if guard is None or guard(self):
+                a = tuple(ta(x) if (idx is None or i in idx) else x for i, x in enumerate(a))
+                for kk in kws:
+                    if kk in k:
+                        k[kk] = ta(k[kk])
+            return orig(self, *a, **k)
+        f.__name__ = name
+        setattr(cls, name, f)
+
+    def wrap_static(cls, name, idx, kws=()):
+        orig = getattr(cls, name, None)
+        if orig is None:
+            return
+
+        def f(*a, **k):
+            a = tuple(ta(x) if i in idx else x for i, x in enumerate(a))
+            for kk in kws:
+                if kk in k:
+                    k[kk] = ta(k[kk])
+            return orig(*a, **k)
+        setattr(cls, name, staticmethod(f))
+
+    # κατασκευαστές
+    for C in (QLabel, QPushButton, QCheckBox, QRadioButton, QGroupBox, QAction, QMenu, QToolBar,
+              QTreeWidgetItem, QListWidgetItem, QTableWidgetItem):
+        wrap(C, "__init__")
+    # μέθοδοι
+    for C, names in ((QWidget, ("setToolTip", "setWindowTitle", "setStatusTip")),
+                     (QLabel, ("setText",)), (QAbstractButton, ("setText",)),
+                     (QAction, ("setText", "setToolTip", "setStatusTip", "setIconText")),
+                     (QGroupBox, ("setTitle",)), (QLineEdit, ("setPlaceholderText",)),
+                     (QPlainTextEdit, ("setPlaceholderText",)),
+                     (QMenu, ("addMenu", "addAction", "addSection", "setTitle")),
+                     (QMenuBar, ("addMenu", "addAction")), (QToolBar, ("addAction",)),
+                     (QTabWidget, ("addTab", "insertTab", "setTabText", "setTabToolTip")),
+                     (QTreeWidget, ("setHeaderLabels", "setHeaderLabel")),
+                     (QTableWidget, ("setHorizontalHeaderLabels", "setVerticalHeaderLabels")),
+                     (QTreeWidgetItem, ("setText", "setToolTip")),
+                     (QTableWidgetItem, ("setText", "setToolTip")), (QListWidgetItem, ("setText", "setToolTip")),
+                     (QListWidget, ("addItem", "addItems", "insertItem")),
+                     (QStatusBar, ("showMessage",)), (QProgressBar, ("setFormat",)),
+                     (QFormLayout, ("addRow", "insertRow")), (QDialogButtonBox, ("addButton",)),
+                     (QTextBrowser, ("setHtml",)), (QMessageBox, ("setText", "setInformativeText"))):
+        for n in names:
+            wrap(C, n)
+    not_editable = lambda cb: not cb.isEditable()
+    for n in ("addItem", "addItems", "insertItem", "setItemText", "setPlaceholderText"):
+        wrap(QComboBox, n, guard=not_editable)
+    wrap(QMessageBox, "__init__")
+    wrap_static(QMessageBox, "about", (1, 2))
+    for n in ("getText", "getInt", "getDouble", "getItem", "getMultiLineText"):
+        wrap_static(QInputDialog, n, (1, 2))
+    for n in ("getOpenFileName", "getSaveFileName", "getOpenFileNames", "getExistingDirectory"):
+        wrap_static(QFileDialog, n, (1, 3), ("caption", "filter"))
+    try:
+        from matplotlib.axes import Axes as _Ax
+        for n in ("set_title", "set_xlabel", "set_ylabel"):
+            wrap(_Ax, n, idx={0})
+    except Exception:
+        log_quiet()
+
+
+def _mb_static(icon, dflt):
+    def f(parent, title, text, buttons=None, defaultButton=None):
+        mb = QMessageBox(parent)
+        mb.setIcon(icon)
+        mb.setWindowTitle(tr(title))
+        mb.setText(tr(text))
+        mb.setStandardButtons(buttons if buttons is not None else dflt)
+        if defaultButton is not None and defaultButton != QMessageBox.StandardButton.NoButton:
+            mb.setDefaultButton(defaultButton)
+        _mb_btn_texts(mb)
+        r = mb.exec()
+        try:
+            return QMessageBox.StandardButton(r)
+        except Exception:
+            return r
+    return staticmethod(f)
+
+
+QMessageBox.information = _mb_static(QMessageBox.Icon.Information, QMessageBox.StandardButton.Ok)
+QMessageBox.warning = _mb_static(QMessageBox.Icon.Warning, QMessageBox.StandardButton.Ok)
+QMessageBox.critical = _mb_static(QMessageBox.Icon.Critical, QMessageBox.StandardButton.Ok)
+QMessageBox.question = _mb_static(QMessageBox.Icon.Question,
+                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+if LANG != "el":
+    _i18n_install()
+
+# ════════════════════════════════════════════════════════════════════
+#  2b. ΘΕΜΑ (σκούρο / φωτεινό) – όλα τα χρώματα της εφαρμογής από εδώ
+# ════════════════════════════════════════════════════════════════════
+THEMES = {
+    "light": dict(dark=False, bg="#eef1f5", surface="#ffffff", surface2="#f4f6f9", input="#ffffff", border="#d5dde8",
+                  border2="#c3cdd9", text="#14202e", muted="#5d6d7e", faint="#8a96a3", primary="#2e86de",
+                  primary_h="#1b6fc2", sel="#2e86de", sel_text="#ffffff", header="#1e3a5f", header2="#2c4f7c",
+                  header_text="#ffffff", header_muted="#d6e2f0", guide_bg="#fff8e1", guide_border="#f1c40f",
+                  guide_text="#3d2f00", done_bg="#eafaf1", prog_bg="#fff5e6", todo_bg="#f4f6f8", stop_bg="#fdecea",
+                  track="#e3e6ea", tab="#e3e8ef", tab_sel="#ffffff", alt="#f7f9fb", grid="#e3e8ef",
+                  tooltip_bg="#fffbe6", disabled="#9aa5b1", btn="#e9edf2", btn_h="#dce3eb", chart_bg="#ffffff",
+                  wait="#7f8c8d"),
+    "dark": dict(dark=True, bg="#11151c", surface="#1a2029", surface2="#222a35", input="#1d242e", border="#2d3744",
+                 border2="#3c4858", text="#e8edf4", muted="#a6b1c0", faint="#7d8897", primary="#3b8ef3",
+                 primary_h="#5aa2f6", sel="#2f6fbf", sel_text="#ffffff", header="#1d3557", header2="#2b4a77",
+                 header_text="#ffffff", header_muted="#c9d6e6", guide_bg="#2e2914", guide_border="#8a6d12",
+                 guide_text="#ffe7a3", done_bg="#13301f", prog_bg="#33270f", todo_bg="#1f2631", stop_bg="#3b1d1d",
+                 track="#2c3542", tab="#171c24", tab_sel="#222a35", alt="#1e252f", grid="#2a3340",
+                 tooltip_bg="#273140", disabled="#6b7685", btn="#27303c", btn_h="#334052", chart_bg="#1a2029",
+                 wait="#8c97a6"),
+}
+T = dict(THEMES["light"])
+
+
+def theme_is_dark(mode):
+    if mode in ("dark", "light"):
+        return mode == "dark"
+    try:
+        return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    except Exception:
+        return False
+
+
+def _theme_icons():
+    d = os.path.join(local_dir(), "theme")
+    os.makedirs(d, exist_ok=True)
+    files = {
+        "check.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
+                     '<path d="M4 9.5l3.2 3.2L14 5.8" fill="none" stroke="#ffffff" stroke-width="2.6" '
+                     'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "up.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+                   f'<path d="M1.5 6.8L5 3.2l3.5 3.6" fill="none" stroke="{T["muted"]}" stroke-width="1.8" '
+                   'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "down.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+                     f'<path d="M1.5 3.2L5 6.8l3.5-3.6" fill="none" stroke="{T["muted"]}" stroke-width="1.8" '
+                     'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        "dot.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
+                   '<circle cx="9" cy="9" r="4" fill="#ffffff"/></svg>',
+    }
+    out = {}
+    for n, c in files.items():
+        p = os.path.join(d, n)
+        try:
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(c)
+        except Exception:
+            log_quiet()
+        out[n] = p.replace("\\", "/")
+    return out
+
+
+def app_qss():
+    t = T
+    ic = _theme_icons()
+    return f"""
+QWidget {{ color:{t['text']}; }}
+QMainWindow, QDialog, QMessageBox {{ background:{t['bg']}; }}
+QLabel {{ background:transparent; }}
+QMenuBar {{ background:{t['surface']}; color:{t['text']}; border-bottom:1px solid {t['border']}; }}
+QMenuBar::item {{ padding:5px 10px; background:transparent; }}
+QMenuBar::item:selected {{ background:{t['btn_h']}; border-radius:4px; }}
+QMenu {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; padding:4px; }}
+QMenu::item {{ padding:7px 24px; border-radius:4px; }}
+QMenu::item:selected {{ background:{t['sel']}; color:{t['sel_text']}; }}
+QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}
+QToolBar {{ background:{t['surface']}; border:none; border-bottom:1px solid {t['border']}; padding:4px; spacing:2px; }}
+QToolBar QToolButton {{ color:{t['text']}; padding:6px 10px; border-radius:6px; background:transparent; }}
+QToolBar QToolButton:hover {{ background:{t['btn_h']}; }}
+QToolBar::separator {{ background:{t['border']}; width:1px; margin:6px 6px; }}
+QStatusBar {{ background:{t['surface']}; color:{t['muted']}; border-top:1px solid {t['border']}; }}
+QStatusBar QLabel {{ color:{t['muted']}; }}
+QTabWidget::pane {{ border:1px solid {t['border']}; border-radius:10px; background:{t['bg']}; top:-1px; }}
+QTabBar::tab {{ background:{t['tab']}; color:{t['muted']}; padding:8px 16px; border:1px solid {t['border']};
+               border-bottom:none; border-top-left-radius:8px; border-top-right-radius:8px; margin-right:3px; }}
+QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; font-weight:bold; border-top:3px solid {t['primary']}; }}
+QTabBar::tab:hover:!selected {{ color:{t['text']}; background:{t['btn_h']}; }}
+QPushButton {{ background:{t['btn']}; color:{t['text']}; border:1px solid {t['border2']}; border-radius:7px; padding:6px 12px; }}
+QPushButton:hover {{ background:{t['btn_h']}; border-color:{t['primary']}; }}
+QPushButton:pressed {{ background:{t['border2']}; }}
+QPushButton:disabled {{ color:{t['disabled']}; border-color:{t['border']}; }}
+QPushButton:flat {{ border:none; background:transparent; }}
+QToolButton {{ color:{t['text']}; }}
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QDateEdit, QComboBox {{
+    background:{t['input']}; color:{t['text']}; border:1px solid {t['border2']}; border-radius:6px; padding:5px 7px;
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus,
+QComboBox:focus {{ border:1px solid {t['primary']}; }}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QComboBox:disabled {{
+    color:{t['disabled']}; background:{t['surface2']}; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button {{ subcontrol-origin:border;
+    subcontrol-position:top right; width:20px; border:none; border-left:1px solid {t['border']}; }}
+QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button {{ subcontrol-origin:border;
+    subcontrol-position:bottom right; width:20px; border:none; border-left:1px solid {t['border']}; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow {{ image:url("{ic['up.svg']}"); width:10px; height:10px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QComboBox::down-arrow {{
+    image:url("{ic['down.svg']}"); width:11px; height:11px; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover,
+QDoubleSpinBox::down-button:hover {{ background:{t['btn_h']}; }}
+QComboBox::drop-down, QDateEdit::drop-down {{ subcontrol-origin:padding; subcontrol-position:top right; width:24px;
+    border:none; border-left:1px solid {t['border']}; }}
+QComboBox QAbstractItemView {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']};
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; outline:0; }}
+QTextBrowser {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px; padding:6px; }}
+QTableWidget, QTableView {{ background:{t['surface']}; alternate-background-color:{t['alt']}; color:{t['text']};
+    gridline-color:{t['grid']}; border:1px solid {t['border']}; border-radius:8px;
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
+QHeaderView::section {{ background:{t['surface2']}; color:{t['muted']}; font-weight:bold; padding:6px 4px; border:none;
+    border-right:1px solid {t['grid']}; border-bottom:1px solid {t['border']}; }}
+QTableCornerButton::section {{ background:{t['surface2']}; border:none; }}
+QListWidget {{ background:{t['surface']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px; padding:4px; outline:0; }}
+QListWidget::item {{ padding:7px; border-radius:6px; }}
+QListWidget::item:hover {{ background:{t['surface2']}; }}
+QListWidget::item:selected {{ background:{t['sel']}; color:{t['sel_text']}; }}
+QCheckBox, QRadioButton {{ color:{t['text']}; spacing:8px; background:transparent; }}
+QCheckBox::indicator, QListWidget::indicator, QTableWidget::indicator, QGroupBox::indicator {{
+    width:18px; height:18px; border:2px solid {t['border2']}; border-radius:5px; background:{t['input']}; }}
+QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color:{t['primary']}; }}
+QCheckBox::indicator:checked, QListWidget::indicator:checked, QTableWidget::indicator:checked, QGroupBox::indicator:checked {{
+    background:{t['primary']}; border-color:{t['primary']}; image:url("{ic['check.svg']}"); }}
+QCheckBox::indicator:disabled {{ background:{t['surface2']}; border-color:{t['border']}; }}
+QRadioButton::indicator {{ width:18px; height:18px; border:2px solid {t['border2']}; border-radius:10px; background:{t['input']}; }}
+QRadioButton::indicator:checked {{ background:{t['primary']}; border-color:{t['primary']}; image:url("{ic['dot.svg']}"); }}
+QGroupBox {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:10px; margin-top:16px; padding:10px 8px 8px 8px; }}
+QGroupBox::title {{ subcontrol-origin:margin; left:12px; padding:0 14px 0 6px; color:{t['text']}; font-weight:bold; }}
+QProgressBar {{ background:{t['track']}; border:none; border-radius:5px; text-align:center; color:{t['text']}; }}
+QProgressBar::chunk {{ background:#27ae60; border-radius:5px; }}
+QSlider::groove:horizontal {{ height:6px; background:{t['track']}; border-radius:3px; }}
+QSlider::sub-page:horizontal {{ background:{t['primary']}; border-radius:3px; }}
+QSlider::handle:horizontal {{ background:{t['primary']}; width:18px; height:18px; margin:-7px 0; border-radius:9px; }}
+QScrollArea {{ background:transparent; border:none; }}
+QScrollArea > QWidget > QWidget {{ background:transparent; }}
+QScrollBar:vertical {{ background:transparent; width:12px; margin:2px; }}
+QScrollBar::handle:vertical {{ background:{t['border2']}; border-radius:4px; min-height:30px; }}
+QScrollBar:horizontal {{ background:transparent; height:12px; margin:2px; }}
+QScrollBar::handle:horizontal {{ background:{t['border2']}; border-radius:4px; min-width:30px; }}
+QScrollBar::handle:hover {{ background:{t['primary']}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
+QToolTip {{ color:{t['text']}; background:{t['tooltip_bg']}; border:1px solid {t['border2']}; padding:5px; border-radius:4px; }}
+QCalendarWidget QWidget {{ alternate-background-color:{t['surface2']}; }}
+QCalendarWidget QAbstractItemView {{ background:{t['surface']}; color:{t['text']};
+    selection-background-color:{t['sel']}; selection-color:{t['sel_text']}; }}
+QCalendarWidget QToolButton {{ color:{t['text']}; background:transparent; padding:4px; }}
+QCalendarWidget #qt_calendar_navigationbar {{ background:{t['surface2']}; }}
+"""
+
+
+def apply_theme(app, mode="auto"):
+    """Σκούρο ή φωτεινό θέμα (αυτόματα όπως τα Windows) με σωστή αντίθεση σε όλα τα γράμματα."""
+    from PyQt6.QtGui import QPalette
+    app.setStyle("Fusion")
+    T.clear()
+    T.update(THEMES["dark" if theme_is_dark(mode) else "light"])
+    pal = QPalette()
+    C, G = QPalette.ColorRole, QPalette.ColorGroup
+    for role, key in ((C.Window, "bg"), (C.WindowText, "text"), (C.Base, "input"), (C.AlternateBase, "alt"),
+                      (C.Text, "text"), (C.Button, "btn"), (C.ButtonText, "text"), (C.ToolTipBase, "tooltip_bg"),
+                      (C.ToolTipText, "text"), (C.Highlight, "sel"), (C.HighlightedText, "sel_text"),
+                      (C.Link, "primary"), (C.PlaceholderText, "faint"), (C.Light, "surface2"), (C.Midlight, "border"),
+                      (C.Mid, "border2"), (C.Dark, "faint"), (C.Shadow, "bg")):
+        pal.setColor(role, QColor(T[key]))
+    for role in (C.WindowText, C.Text, C.ButtonText):
+        pal.setColor(G.Disabled, role, QColor(T["disabled"]))
+    app.setPalette(pal)
+    app.setStyleSheet(app_qss())
+
+
+def theme_fig(fig):
+    """Διαγράμματα οθόνης στα χρώματα του θέματος (τα PDF μένουν πάντα φωτεινά)."""
+    if not T.get("dark"):
+        return
+    from matplotlib.colors import to_rgb, to_hex
+    bg, txt, mut = T["chart_bg"], T["text"], T["muted"]
+
+    def dark_col(c):
+        try:
+            r, g, b = to_rgb(c)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45
+        except Exception:
+            return False
+
+    fig.set_facecolor(bg)
+    for t in fig.texts:
+        if dark_col(t.get_color()):
+            t.set_color(txt)
+    for ax in fig.axes:
+        ax.set_facecolor(bg)
+        ax.title.set_color(txt)
+        ax.xaxis.label.set_color(mut)
+        ax.yaxis.label.set_color(mut)
+        ax.tick_params(colors=mut, which="both")
+        for sp in ax.spines.values():
+            sp.set_color(T["border2"])
+        for t in ax.texts + ax.get_xticklabels() + ax.get_yticklabels():
+            if dark_col(t.get_color()):
+                t.set_color(txt)
+            bb = t.get_bbox_patch()
+            if bb is not None:
+                bb.set_facecolor(T["surface2"])
+                bb.set_edgecolor(T["border2"])
+        for p in ax.patches:
+            try:
+                if to_hex(p.get_facecolor()) in ("#e3e6ea", "#bdc3c7", "#c8d6e5"):
+                    p.set_facecolor(T["track"])
+                if to_hex(p.get_edgecolor()) == "#ffffff":
+                    p.set_edgecolor(bg)
+            except Exception:
+                log_quiet()
+        for ln in ax.get_lines():
+            if to_hex(ln.get_color()) == "#1e3a5f":
+                ln.set_color("#8fb3e8")
+        lg = ax.get_legend()
+        if lg:
+            lg.get_frame().set_facecolor(T["surface2"])
+            lg.get_frame().set_edgecolor(T["border2"])
+            for t in lg.get_texts():
+                t.set_color(txt)
+        for g in ax.get_xgridlines() + ax.get_ygridlines():
+            g.set_color(T["grid"])
+
+# ════════════════════════════════════════════════════════════════════
+#  7. ΔΙΑΓΡΑΜΜΑΤΑ (κοινά για οθόνη και PDF)
+# ════════════════════════════════════════════════════════════════════
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def draw_units_bar(fig, c, tasks):
+    fig.clear()
+    title = "Πρόοδος ανά θέση / ζώνη"
+    us = [u for u in c.units_summary() if u["n"]]
+    if len(us) < 2:
+        return _empty(fig, title, "Χρειάζονται 2+ θέσεις με εργασίες")
+    ax = fig.add_subplot(111)
+    vals = [u["pct"] for u in us]
+    cols = ["#27ae60" if v >= 99.99 else "#f39c12" if v > 0 else "#bdc3c7" for v in vals]
+    ax.barh(range(len(us)), vals, color=cols)
+    for i, v in enumerate(vals):
+        ax.text(v + 1, i, f"{v:.0f}%", va="center", fontsize=7.5)
+    ax.set_yticks(range(len(us)))
+    ax.set_yticklabels([_short(u["unit"]["name"], 18) for u in us], fontsize=7.5)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 110)
+    ax.grid(axis="x", alpha=0.3)
+    _style(ax)
+    ax.set_title(title, fontsize=11, fontweight="bold")
+    fig.tight_layout()
+
+
+
+
+
+
+
+
+
+
+# ════════════════════════════════════════════════════════════════════
+#  8. PDF
+# ════════════════════════════════════════════════════════════════════
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ════════════════════════════════════════════════════════════════════
+#  📄 ΗΜΕΡΗΣΙΟ ΦΥΛΛΟ ΗΜΕΡΟΛΟΓΙΟΥ (όπως το SiteDiary): στοιχεία έργου, καιρός, προσωπικό ανά ειδικότητα,
+#  μηχανήματα, εργασίες που εκτελέστηκαν / επόμενης ημέρας, υπογραφές, φωτογραφίες – σε 7 γλώσσες,
+#  με αυτόματη μετάφραση των δεδομένων (γλωσσάρι → online) και ενσωματωμένα δεδομένα για εισαγωγή.
+# ════════════════════════════════════════════════════════════════════
+import re
+_re_greek = re.compile("[Ͱ-Ͽἀ-῿]")
+SD_EMBED = "SITEDIARY1:"
+
+
+# Γλωσσάρι εργοταξίου (από το SiteDiary) – αγγλικά ↔ ελληνικά
+GLOSSARY_EN_EL = {
+    "Project Manager": "Διευθυντής Έργου", "Site Manager": "Εργοταξιάρχης", "Site Engineer": "Μηχανικός Εργοταξίου",
+    "Technical Engineer": "Τεχνικός Μηχανικός", "QA/QC Engineer": "Μηχανικός Ποιοτικού Ελέγχου (QA/QC)",
+    "Safety Manager": "Υπεύθυνος Ασφάλειας", "Safety officer": "Τεχνικός Ασφάλειας",
+    "Safety Officer assistants": "Βοηθοί Τεχνικού Ασφάλειας", "Surveyor": "Τοπογράφος",
+    "Surveyor Asst": "Βοηθός Τοπογράφου", "Guards": "Φύλακες", "Carpenter": "Ξυλουργός ξυλοτύπων",
+    "Carpenter Helper": "Βοηθός ξυλουργού", "Steel Fixer": "Σιδεράς", "Steel Fixer Helper": "Βοηθός σιδερά",
+    "Plumber": "Υδραυλικός", "Mech. Technical": "Τεχνίτης Η/Μ (μηχανολογικά)",
+    "Electrical Technical": "Ηλεκτροτεχνίτης", "Operator": "Χειριστής μηχανημάτων", "Rigger": "Ξαρτιστής",
+    "Labourers": "Εργάτες", "Mason": "Κτίστης", "Driver": "Οδηγός", "Painter": "Ελαιοχρωματιστής",
+    "Welder": "Ηλεκτροσυγκολλητής", "Electrician": "Ηλεκτρολόγος", "Foreman": "Αρχιεργάτης",
+    "Steel fixers": "Σιδεράδες", "Formwork carpenters": "Καλουπατζήδες", "Concrete workers": "Μπετατζήδες",
+    "Machine operators": "Χειριστές μηχανημάτων", "Truck drivers": "Οδηγοί φορτηγών", "Workers": "Εργάτες",
+    "Electricians": "Ηλεκτρολόγοι", "Plumbers": "Υδραυλικοί", "Welders": "Ηλεκτροσυγκολλητές",
+    "Surveyors": "Τοπογράφοι", "Loader": "Φορτωτής", "Excavator": "Εκσκαφέας",
+    "Backhoe Loader": "Τσάπα-φορτωτής (JCB)", "Crane": "Γερανός", "Mobile Crane": "Αυτοκινούμενος γερανός",
+    "Tipper": "Ανατρεπόμενο φορτηγό", "Water Bowser": "Υδροφόρα", "Truck": "Φορτηγό",
+    "Forklift": "Περονοφόρο (κλαρκ)", "Bus": "Λεωφορείο", "Concrete Mixer": "Μπετονιέρα",
+    "Concrete Pump": "Αντλία σκυροδέματος", "Level Instrument": "Χωροβάτης", "Total Station": "Γεωδαιτικός σταθμός",
+    "Bulldozer": "Προωθητής (μπουλντόζα)", "Roller Compactor": "Οδοστρωτήρας", "Grader": "Ισοπεδωτής (γκρέιντερ)",
+    "Stone Crusher": "Σπαστήρας", "Water Pump": "Αντλία νερού", "Skid Steer Loader": "Μικροφορτωτής (Bobcat)",
+    "Hydraulic hammer": "Υδραυλική σφύρα", "Generator": "Γεννήτρια", "Plate Compactor": "Δονητική πλάκα",
+    "Vibrator": "Δονητής σκυροδέματος", "Telehandler": "Τηλεσκοπικός φορτωτής",
+    "BESS Platform": "Πλατφόρμα BESS", "Site housekeeping": "Καθαριότητα εργοταξίου",
+    "Stripping of topsoil": "Απομάκρυνση φυτικής γης", "Formwork installation": "Τοποθέτηση ξυλοτύπων",
+    "Steel reinforcement installation": "Τοποθέτηση οπλισμού", "Backfilling": "Επιχώσεις",
+    "Compaction": "Συμπύκνωση", "Concrete casting": "Σκυροδέτηση", "Formwork removal": "Αφαίρεση ξυλοτύπων",
+    "Curing of concrete": "Συντήρηση σκυροδέματος", "Cable pipes installation": "Τοποθέτηση σωλήνων καλωδίων",
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ── μετάφραση δεδομένων: γλωσσάρι χρήστη → έτοιμο γλωσσάρι → κείμενα εφαρμογής → online (Google / MyMemory)
+class DataTranslator:
+    def __init__(self, store, lang, online=True):
+        self.store, self.lang, self.online = store, lang, online
+        self.errors = []
+        g = store.data.setdefault("glossary", {}) if store is not None else {}
+        self.g = g.setdefault(lang, {})
+        self.builtin = {}
+        if lang == "en":
+            for en, el in GLOSSARY_EN_EL.items():
+                self.builtin[ds_fold(el)] = en
+        elif lang == "el":
+            for en, el in GLOSSARY_EN_EL.items():
+                self.builtin[ds_fold(en)] = el
+        rows = globals().get("_I18N_ROWS") or []
+        if lang in _DS_LANGS[1:]:
+            col = 1 + _DS_LANGS.index(lang)
+            for r in rows:
+                if "{" not in r[0] and len(r) > col and r[col]:
+                    self.builtin.setdefault(ds_fold(r[0]), r[col])
+        for key, vals in DS_WEATHER.items():
+            for v in vals:
+                self.builtin.setdefault(ds_fold(v), vals[_DS_LANGS.index(lang)])
+
+    def needs(self, s):
+        s = (s or "").strip()
+        if not s:
+            return False
+        gr = len(_re_greek.findall(s))
+        la = len(re.findall(r"[A-Za-zÀ-ÿĂăÂâÎîȘșȚț]", s))
+        if gr + la == 0:
+            return False
+        is_el = gr >= la * 0.4
+        return (not is_el) if self.lang == "el" else is_el
+
+    def lookup(self, s):
+        k = ds_fold(s)
+        v = self.g.get(k)
+        if v:
+            return v.get("t") if isinstance(v, dict) else v
+        return self.builtin.get(k)
+
+    def get(self, s):
+        if not self.needs(s):
+            return s
+        r = self.lookup(s)
+        return r if r else s
+
+    def line(self, ln):
+        """«3. Κείμενο — 12 m³» / «**Ομάδα**» → μεταφράζει μόνο το κείμενο."""
+        m = re.match(r"^(\s*(?:\d+[.)]|[-•–])?\s*)(\*\*)?(.*?)(\*\*)?$", ln)
+        pre, b1, body, b2 = m.group(1), m.group(2) or "", m.group(3), m.group(4) or ""
+        suf = ""
+        if " — " in body:
+            body, rest = body.split(" — ", 1)
+            suf = " — " + rest
+        if ": " in body and not self.lookup(body):
+            a, b = body.split(": ", 1)
+            return pre + b1 + self.get(a) + ": " + self.get(b) + b2 + suf
+        return pre + b1 + self.get(body) + b2 + suf
+
+    def strings(self, day):
+        out = [r[0] for r in day["staff"]] + [r[0] for r in day["equipment"]]
+        for txt in day["texts"].values():
+            for ln in (txt or "").splitlines():
+                m = re.match(r"^(\s*(?:\d+[.)]|[-•–])?\s*)(\*\*)?(.*?)(\*\*)?$", ln)
+                body = m.group(3).split(" — ", 1)[0]
+                out.append(body)
+                if ": " in body:
+                    out += body.split(": ", 1)
+        out += [ph.get("caption", "") for ph in day.get("photos", [])]
+        return out
+
+    def prepare(self, strings, progress=None):
+        need, seen = [], set()
+        for s in strings:
+            s = (s or "").strip()
+            k = ds_fold(s)
+            if k in seen or not self.needs(s) or self.lookup(s):
+                continue
+            seen.add(k)
+            need.append(s)
+        if not need or not self.online:
+            return len(need)
+        src = "en" if self.lang == "el" else "el"
+        batches, cur, size = [], [], 0
+        for s in need:
+            if cur and (size + len(s) > 1500 or len(cur) >= 40):
+                batches.append(cur); cur, size = [], 0
+            cur.append(s); size += len(s) + 1
+        if cur:
+            batches.append(cur)
+        for i, b in enumerate(batches):
+            if progress and progress(i, len(batches)) is False:
+                break
+            try:
+                res = self._online(b, src, self.lang)
+            except Exception as e:
+                self.errors.append(str(e))
+                break
+            for s, t_ in zip(b, res):
+                t_ = (t_ or "").strip()
+                if t_ and ds_fold(t_) != ds_fold(s):
+                    self.g[ds_fold(s)] = {"s": s, "t": t_, "k": "auto"}
+        return len(need)
+
+    def _online(self, lines, src, dst):
+        try:
+            out = self._google("\n".join(lines), src, dst).split("\n")
+            if len(out) == len(lines):
+                return out
+            return [self._google(x, src, dst) for x in lines]
+        except Exception:
+            return [self._mymemory(x, src, dst) for x in lines]
+
+    @staticmethod
+    def _google(text, src, dst):
+        url = ("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&"
+               + urllib.parse.urlencode({"sl": src, "tl": dst}))
+        req = urllib.request.Request(url, data=urllib.parse.urlencode({"q": text}).encode(),
+                                     headers={"User-Agent": "Mozilla/5.0 SiteLeader"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        return "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
+
+    @staticmethod
+    def _mymemory(text, src, dst):
+        q = urllib.parse.urlencode({"q": text[:480], "langpair": f"{src}|{dst}"})
+        with urllib.request.urlopen("https://api.mymemory.translated.net/get?" + q, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return (d.get("responseData") or {}).get("translatedText") or text
+
+    def day(self, day):
+        nd = copy.deepcopy(day)
+        nd["staff"] = [[self.get(r[0])] + list(r[1:]) for r in day["staff"]]
+        nd["equipment"] = [[self.get(r[0])] + list(r[1:]) for r in day["equipment"]]
+        nd["texts"] = {k: "\n".join(self.line(ln) for ln in (v or "").splitlines()) for k, v in day["texts"].items()}
+        for ph in nd.get("photos", []):
+            ph["caption"] = self.get(ph.get("caption", ""))
+        for k in ("weather_am", "weather_pm"):
+            nd[k] = self.get(nd.get(k, ""))
+        return nd
+
+
+
+
+
+
+
+
+
+
+def ds_unembed(subj):
+    import zlib, base64
+    subj = str(subj or "")
+    for pre in (DS_EMBED, SD_EMBED):
+        if subj.startswith(pre):
+            try:
+                return pre, json.loads(zlib.decompress(base64.b64decode(subj[len(pre):])).decode("utf-8"))
+            except Exception:
+                return None, None
+    return None, None
+
+
+
+
+def ds_import_payload(p, payload, kind):
+    """Δεδομένα SiteDiary / SiteLeader (από PDF ή βάση) → διορθώσεις ημερών του έργου. Επιστρέφει πλήθος ημερών."""
+    daily = p.setdefault("daily", {})
+    n = 0
+    if kind == SD_EMBED:                 # ένα φύλλο SiteDiary
+        days = {payload.get("day"): dict(payload.get("diary") or {}, sheet_no=payload.get("sheet_no"))}
+        proj = payload.get("project") or {}
+        proj = {"name": proj.get("project_name"), "location": proj.get("location"), "client": proj.get("client"),
+                "contractor": proj.get("contractor"), "contract_no": proj.get("contract_no"),
+                "supervisor": proj.get("supervisor"), "site_manager": proj.get("site_manager")}
+    else:
+        days = payload.get("days") or {}
+        proj = payload.get("project") or {}
+    for k, v in proj.items():
+        if v and not p.get(k) and k != "name":
+            p[k] = v
+    for iso, dd in days.items():
+        if not parse_date(iso):
+            continue
+        o = daily.setdefault(iso, {})
+        for k in ("sheet_no", "hours", "weather_am", "weather_pm", "temp"):
+            if dd.get(k) not in (None, ""):
+                o[k] = dd[k]
+        for k in ("staff", "equipment"):
+            if dd.get(k):
+                o[k] = dd[k]
+        tx = dict(o.get("texts") or {})
+        for k, v in (dd.get("texts") or {}).items():
+            if (v or "").strip():
+                tx[k] = v
+        if tx:
+            o["texts"] = tx
+        o["src"] = kind.rstrip(":")
+        n += 1
+    return n
+
+
+def sitediary_db_paths():
+    cands = []
+    for base in (os.environ.get("APPDATA"), os.path.expanduser("~/Library/Application Support"),
+                 os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")):
+        if base:
+            f = os.path.join(base, "SiteDiary", "site_diary.db")
+            if os.path.exists(f) and f not in cands:
+                cands.append(f)
+    return cands
+
+
+def sitediary_projects(db_path):
+    import sqlite3
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return [(r[0], r[1], r[2]) for r in con.execute(
+            "SELECT p.id, p.name, (SELECT COUNT(*) FROM diaries d WHERE d.project_id=p.id) FROM projects p "
+            "ORDER BY p.id DESC")]
+    finally:
+        con.close()
+
+
+def sitediary_import(store, p, db_path, sd_pid):
+    """📥 Όλο ένα έργο του SiteDiary: στοιχεία, λογότυπα, υπογραφές, φύλλα, φωτογραφίες, γλωσσάρι."""
+    import sqlite3
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        r = con.execute("SELECT name, data FROM projects WHERE id=?", (sd_pid,)).fetchone()
+        pd_ = json.loads(r["data"] or "{}") if r else {}
+        for k_sd, k_sl in (("location", "location"), ("client", "client"), ("contractor", "contractor"),
+                           ("contract_no", "contract_no"), ("supervisor", "supervisor"),
+                           ("site_manager", "site_manager")):
+            if pd_.get(k_sd) and not p.get(k_sl):
+                p[k_sl] = pd_[k_sd]
+        if pd_.get("hours") and not p.get("sheet_hours"):
+            p["sheet_hours"] = pd_["hours"]
+        sig = p.setdefault("sig", {})
+        for side in ("left", "right"):
+            s = sig.setdefault(side, {})
+            for k in ("title", "company", "name", "role"):
+                v = pd_.get(f"sig_{side}_{k}")
+                if v and not s.get(k):
+                    s[k] = v
+        pdir = store.photo_dir(p["id"])
+        for row in con.execute("SELECT slot, filename, data FROM images WHERE project_id=?", (sd_pid,)):
+            if not row["data"]:
+                continue
+            ext = os.path.splitext(row["filename"] or "")[1].lower() or ".png"
+            name = f"sd_{row['slot']}_{new_id()}{ext}"
+            with open(os.path.join(pdir, name), "wb") as f:
+                f.write(bytes(row["data"]))
+            rel = f"photos/{p['id']}/{name}"
+            if row["slot"] == "contractor_logo" and not p.get("logo"):
+                p["logo"] = rel
+            elif row["slot"] == "client_logo" and not p.get("client_logo"):
+                p["client_logo"] = rel
+            elif row["slot"] in ("sig_left_img", "sig_right_img"):
+                side = row["slot"].split("_")[1]
+                if not sig[side].get("img"):
+                    sig[side]["img"] = rel
+        n = 0
+        for row in con.execute("SELECT day, sheet_no, data FROM diaries WHERE project_id=? ORDER BY day", (sd_pid,)):
+            dd = json.loads(row["data"] or "{}")
+            dd["sheet_no"] = row["sheet_no"]
+            n += ds_import_payload(p, {"days": {row["day"]: dd}}, "SITEDIARY:")
+        daily = p.setdefault("daily", {})
+        for row in con.execute("SELECT day, filename, caption, data FROM photos WHERE project_id=? ORDER BY day, idx, id",
+                               (sd_pid,)):
+            o = daily.setdefault(row["day"], {})
+            name = f"sd_{new_id()}.jpg"
+            with open(os.path.join(pdir, name), "wb") as f:
+                f.write(bytes(row["data"]))
+            o.setdefault("photos", []).append({"file": f"photos/{p['id']}/{name}", "caption": row["caption"] or ""})
+        g = store.data.setdefault("glossary", {})
+        try:
+            for row in con.execute("SELECT src_norm, lang, src, dst, kind FROM glossary"):
+                gl = g.setdefault(row["lang"], {})
+                k = ds_fold(row["src"] or row["src_norm"])
+                if k not in gl or row["kind"] == "user":
+                    gl[k] = {"s": row["src"] or row["src_norm"], "t": row["dst"], "k": row["kind"]}
+        except Exception:
+            log_quiet()
+        return n
+    finally:
+        con.close()
+
+
+def ds_read_pdf(path):
+    """Ενσωματωμένα δεδομένα από PDF του SiteDiary ή του SiteLeader → (είδος, δεδομένα)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        _pip_install(["pypdf"])
+        from pypdf import PdfReader
+    meta = PdfReader(path).metadata or {}
+    return ds_unembed(meta.get("/Subject") or "")
+
+
+
+
+
+# ════════════════════════════════════════════════════════════════════
+#  9. EXCEL
+# ════════════════════════════════════════════════════════════════════
+
+
+
+
+
+
+
+
+
+
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -11610,9 +12087,6 @@ def msp_weights(leaves, mode="dur"):
     return {u: max(1, min(10, int(round(10 * d / mx)))) for u, d in ds.items()}
 
 
-def task_kind(t):
-    """«Είδος» εργασίας: όνομα χωρίς τόνους/κεφαλαία και χωρίς παρένθεση στο τέλος (π.χ. «(Ζυγός Εκτός)»)."""
-    return _sfold(re.sub(r"\([^()]*\)\s*$", "", t.get("name") or ""))
 
 
 def _task_touched(p, t, logged=None):
@@ -11874,32 +12348,6 @@ def msp_apply(p, s, opts, library=()):
             "tasks": len(leaves), "day_mode": mode, "aligned": al_add, "dedup": al_del}
 
 
-def sched_info(p, c=None):
-    """Αρχή/λήξη χρονοδιαγράμματος + εκτίμηση λήξης βάσει καθυστέρησης."""
-    c = c or Calc(p)
-    s = p.get("schedule") or {}
-    pl = [t for t in p["tasks"] if t.get("plan_start") and t.get("plan_end")]
-    ps = parse_date(s.get("start")) or (min(parse_date(t["plan_start"]) for t in pl) if pl else None)
-    pe = parse_date(s.get("finish")) or (max(parse_date(t["plan_end"]) for t in pl) if pl else None)
-    if not pe:
-        return None
-    sc = c.schedule(p["tasks"])
-    delay = sc["delay"] if sc else 0
-    done = p["tasks"] and all(t.get("end") for t in p["tasks"])
-    fc = pe
-    if done:
-        fc = max(parse_date(t["end"]) for t in p["tasks"])
-    else:
-        fs = forecast(p, c.today)
-        if fs:
-            fc = max(max(b for _a, b in fs.values()), pe)
-            delay = max(delay, count_days(pe + dt.timedelta(days=1), fc, c.mode, c.hol) if fc > pe else 0)
-        elif delay:
-            fc = add_work_days(next_work(pe + dt.timedelta(days=1), c.mode), delay, c.mode)
-    today = c.today
-    left = count_days(today, pe, c.mode) if today <= pe else -count_days(pe + dt.timedelta(days=1), today, c.mode)
-    return {"start": ps, "finish": pe, "forecast": fc, "delay": delay, "left": left, "done": bool(done),
-            "title": s.get("title", ""), "file": s.get("file", ""), "imported": s.get("imported", "")}
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -14876,15 +15324,6 @@ class PartsCopyDialog(QDialog):
 SORT_ROLE = Qt.ItemDataRole.UserRole + 7
 
 
-def _nat_key(s):
-    """Φυσική ταξινόμηση: «ΦΑΣΗ 2» πριν από «ΦΑΣΗ 10», χωρίς τόνους/κεφαλαία."""
-    import re
-    out = []
-    for part in re.split(r"(\d+)", _norm(s or "")):
-        if not part:
-            continue
-        out.append((0, int(part), "") if part.isdigit() else (1, 0, part))
-    return tuple(out)
 
 
 class SortItem(QTreeWidgetItem):
@@ -23534,42 +23973,6 @@ def build_lg_labels_pdf(path, p, items, copies=1):
     c.save()
 
 
-def build_lg_xlsx(path, p):
-    """📊 Logistics σε Excel: απόθεμα + κινήσεις + εργαλεία χρεωμένα."""
-    import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment
-    wb = openpyxl.Workbook()
-    hdr_f, hdr_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2F5597")
-
-    def sheet(ws, head, rows, widths):
-        ws.append(head)
-        for c_ in ws[1]:
-            c_.font, c_.fill, c_.alignment = hdr_f, hdr_fill, Alignment(vertical="center", wrap_text=True)
-        for r in rows:
-            ws.append(r)
-        for i, w_ in enumerate(widths):
-            ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w_
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
-    st, hold = lg_stock(p), lg_holders(p)
-    ws = wb.active; ws.title = "Απόθεμα"
-    sheet(ws, ["Είδος", "Τύπος", "Κωδικός", "Απόθεμα", "Μονάδα", "Ελάχιστο", "Χρεωμένα σε", "Προμηθευτής"],
-          [[x.get("name"), LG_KINDS.get(x.get("kind"), "")[2:].strip(), x.get("code", ""), round(st.get(x["id"], 0), 3),
-            x.get("unit", ""), x.get("min") or "", ", ".join(f"{h[0]} ({h[2]:g})" for h in hold.get(x["id"], [])),
-            x.get("sub", "")] for x in sorted(p.get("lg_items", []), key=lambda x: _sfold(x.get("name")))],
-          [36, 18, 18, 11, 9, 10, 34, 24])
-    ws = wb.create_sheet("Κινήσεις")
-    rows = []
-    for m in lg_moves_sorted(p)[::-1]:
-        it = lg_find_item(p, iid=m.get("item")) or {}
-        rows.append([m.get("date"), m.get("time"), LG_TYPES.get(m.get("type"), "")[2:].strip(), lg_item_label(p, m),
-                     m.get("qty") if m.get("type") not in ("gate_in", "gate_out") else "", it.get("unit", ""),
-                     m.get("who", ""), m.get("sub", ""), m.get("doc", ""), m.get("plate", ""),
-                     len(m.get("photos") or []) or "", m.get("by", ""), m.get("notes", "")])
-    sheet(ws, ["Ημ/νία", "Ώρα", "Κίνηση", "Είδος / όχημα", "Ποσότητα", "Μονάδα", "Άτομο", "Προμηθευτής",
-               "Δελτίο", "Πινακίδα", "Φωτ.", "Καταχώρισε", "Σημειώσεις"], rows,
-          [11, 7, 18, 32, 10, 8, 20, 22, 14, 12, 6, 16, 40])
-    wb.save(path)
 
 
 class LgItemDialog(QDialog):
@@ -24166,113 +24569,6 @@ class ModulesDialog(QDialog):
         return {k: ck.isChecked() for k, ck in self.cks.items() if k in MOD_READY}
 
 
-def build_punch_pdf(path, p, items, photo_path, title="Εκκρεμότητες (punch list)"):
-    """📄 PDF εκκρεμοτήτων: κάτοψη με αριθμημένα σημεία + πίνακας με φωτογραφίες πριν / μετά."""
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.units import mm
-    from reportlab.lib import colors
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
-    from reportlab.lib.styles import ParagraphStyle
-    from PIL import Image as PILImage
-    _register_fonts()
-    st_n = ParagraphStyle("n", fontName="DejaVu", fontSize=8.5, leading=10.5)
-    st_b = ParagraphStyle("b", parent=st_n, fontName="DejaVu-Bold")
-    st_h = ParagraphStyle("h", fontName="DejaVu-Bold", fontSize=16, leading=20, spaceAfter=4)
-    st_s = ParagraphStyle("s", parent=st_n, fontSize=9, textColor=colors.HexColor("#555555"))
-    W, H = landscape(A4)
-    doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
-                            topMargin=12 * mm, bottomMargin=12 * mm, title=f"{p.get('name', '')} – {title}")
-    units = {u["id"]: u["name"] for u in p.get("units", [])}
-    esc = lambda t: html.escape(str(t or ""))
-    cnt = {k: sum(1 for x in items if x.get("status") == k) for k in PUNCH_ST}
-    story = [Paragraph(esc(f"📌 {title}").replace("📌 ", ""), st_h),
-             Paragraph(esc(f"{p.get('name', '')}  ·  {dt.date.today():%d/%m/%Y}  ·  σύνολο {len(items)}  ·  "
-                           f"ανοιχτές {cnt['open']}  ·  για έλεγχο {cnt['done']}  ·  κλειστές {cnt['ok']}"), st_s),
-             Spacer(1, 4 * mm)]
-    pl = p.get("plan") or {}
-    pins = [x for x in items if x.get("x") is not None and x.get("y") is not None]
-    if pl.get("image") and pins:
-        ip = photo_path(pl["image"])
-        if ip and os.path.isfile(ip):
-            try:
-                im = PILImage.open(ip).convert("RGB")
-                im.thumbnail((2600, 2600))
-                from PIL import ImageDraw, ImageFont
-                d_ = ImageDraw.Draw(im)
-                r = max(14, int(min(im.size) / 55))
-                try:
-                    fnt = ImageFont.truetype(os.path.join(matplotlib.get_data_path(), "fonts", "ttf", "DejaVuSans-Bold.ttf"), int(r * 1.1))
-                except Exception:
-                    fnt = ImageFont.load_default()
-                colmap = {"open": (231, 76, 60), "done": (243, 156, 18), "ok": (39, 174, 96)}
-                for x in pins:
-                    cx, cy = x["x"] * im.width, x["y"] * im.height
-                    d_.ellipse((cx - r, cy - r, cx + r, cy + r), fill=colmap.get(x.get("status"), (231, 76, 60)),
-                               outline=(255, 255, 255), width=max(2, r // 6))
-                    t = str(x.get("no", ""))
-                    bb_ = d_.textbbox((0, 0), t, font=fnt)
-                    d_.text((cx - (bb_[2] - bb_[0]) / 2, cy - (bb_[3] - bb_[1]) / 2 - bb_[1]), t, fill="white", font=fnt)
-                tmp = path + ".plan.jpg"
-                im.save(tmp, "JPEG", quality=85)
-                mw, mh = W - 24 * mm, H - 66 * mm
-                k = min(mw / im.width, mh / im.height)
-                story += [RLImage(tmp, im.width * k, im.height * k),
-                          Paragraph("🔴 ανοιχτή · 🟠 έγινε – για έλεγχο · 🟢 κλειστή".replace("🔴", "●").replace("🟠", "●")
-                                    .replace("🟢", "●"), st_s), PageBreak()]
-            except Exception as ex:
-                print("punch plan:", ex)
-
-    def thumbs(rels):
-        out = []
-        for rel in rels[:2]:
-            fp = photo_path(rel)
-            if fp and os.path.isfile(fp):
-                try:
-                    im = PILImage.open(fp)
-                    k = min(34 * mm / im.width, 26 * mm / im.height)
-                    out.append(RLImage(fp, im.width * k, im.height * k))
-                except Exception:
-                    log_quiet()
-        if not out:
-            return ""
-        return Table([out], style=[("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 2)])
-    rows = [[Paragraph(h_, st_b) for h_ in ("#", "Εκκρεμότητα", "Θέση", "Υπεργολάβος", "Προθεσμία", "Κατάσταση",
-                                             "Πριν", "Μετά")]]
-    td = today_iso()
-    for x in sorted(items, key=lambda e: (e.get("sub", ""), e.get("no", 0))):
-        late = x.get("status") != "ok" and x.get("due") and x["due"] < td
-        stt = PUNCH_ST.get(x.get("status"), "")[2:].strip()
-        if x.get("status") == "done" and x.get("done_by"):
-            stt += f"\n{x['done_by']} {x.get('done_date', '')[8:10]}/{x.get('done_date', '')[5:7]}"
-        if x.get("status") == "ok" and x.get("ok_by"):
-            stt += f"\n{x['ok_by']} {x.get('ok_date', '')[8:10]}/{x.get('ok_date', '')[5:7]}"
-        due = f"{x['due'][8:10]}/{x['due'][5:7]}/{x['due'][:4]}" if x.get("due") else ""
-        rows.append([Paragraph(str(x.get("no", "")), st_b),
-                     Paragraph(esc(x.get("title")) + (f"<br/><font color='#666666'>{esc(x.get('notes'))}</font>"
-                                                      if x.get("notes") else ""), st_n),
-                     Paragraph(esc(units.get(x.get("unit"), "")), st_n), Paragraph(esc(x.get("sub")), st_n),
-                     Paragraph(("<font color='#c0392b'><b>" if late else "") + esc(due) + ("</b></font>" if late else ""), st_n),
-                     Paragraph(esc(stt).replace("\n", "<br/>"), st_n),
-                     thumbs(x.get("photos", [])), thumbs(x.get("photos_done", []))])
-    cw = [10 * mm, 62 * mm, 30 * mm, 32 * mm, 24 * mm, 28 * mm, 34 * mm, 34 * mm]
-    t = Table(rows, colWidths=[c * (W - 24 * mm) / sum(cw) for c in cw], repeatRows=1)
-    sty = [("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c8ced6")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe7f1"))]
-    for i, x in enumerate(sorted(items, key=lambda e: (e.get("sub", ""), e.get("no", 0))), 1):
-        c_ = {"open": "#fdecea", "done": "#fff4e0", "ok": "#e8f6ee"}.get(x.get("status"))
-        if c_:
-            sty.append(("BACKGROUND", (5, i), (5, i), colors.HexColor(c_)))
-    t.setStyle(TableStyle(sty))
-    story.append(t)
-
-    def foot(cv, _d):
-        cv.setFont("DejaVu", 7); cv.setFillColor(colors.HexColor("#888888"))
-        cv.drawRightString(W - 12 * mm, 7 * mm, f"{APP_NAME} · {cv.getPageNumber()}")
-    doc.build(story, onFirstPage=foot, onLaterPages=foot)
-    try:
-        os.remove(path + ".plan.jpg")
-    except OSError:
-        pass
 
 
 class PunchDialog(QDialog):
@@ -25103,44 +25399,6 @@ class PayCertDialog(QDialog):
         self.c["lines"] = [{"item": k, "qty": q} for k, q in self.qty.items() if q]
 
 
-def build_pay_pdf(path, p, cert):
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.units import mm
-    from reportlab.lib import colors
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-    from reportlab.lib.styles import ParagraphStyle
-    _register_fonts()
-    st = ParagraphStyle("n", fontName="DejaVu", fontSize=8, leading=10)
-    sb = ParagraphStyle("b", parent=st, fontName="DejaVu-Bold")
-    sh = ParagraphStyle("h", fontName="DejaVu-Bold", fontSize=15, leading=19)
-    W, H = landscape(A4)
-    doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm, bottomMargin=12 * mm)
-    rows, tot, cum = pay_cert_totals(p, cert)
-    esc = lambda t: html.escape(str(t or ""))
-    fmt = lambda v, d=2: f"{v:,.{d}f}".replace(",", " ")
-    period = f"{cert.get('from', '')[8:10]}/{cert.get('from', '')[5:7]}/{cert.get('from', '')[:4]} – " \
-             f"{cert.get('to', '')[8:10]}/{cert.get('to', '')[5:7]}/{cert.get('to', '')[:4]}"
-    story = [Paragraph(f"Πιστοποίηση εργασιών αρ. {cert.get('no')}", sh),
-             Paragraph(esc(f"{p.get('name', '')}  ·  {cert.get('sub') or 'όλο το έργο'}  ·  περίοδος {period}"), st),
-             Spacer(1, 5 * mm)]
-    data = [[Paragraph(x, sb) for x in ("Κωδ.", "Περιγραφή", "Μον.", "Τιμή €", "Σύμβαση", "Προηγ.", "Περιόδου", "Σωρευτ.",
-                                        "Ποσό περιόδου €", "Σωρευτ. €")]]
-    for r in rows:
-        it = r["item"]
-        data.append([Paragraph(esc(it.get("code")), st), Paragraph(esc(it.get("desc")), st), Paragraph(esc(it.get("unit")), st),
-                     fmt(float(it.get("price") or 0)), fmt(r["contract"], 3) if r["contract"] else "", fmt(r["prev"], 3),
-                     fmt(r["qty"], 3), fmt(r["cum"], 3), fmt(r["amount"]), fmt(r["cum_amount"])])
-    data.append(["", Paragraph("<b>ΣΥΝΟΛΟ</b>", st), "", "", "", "", "", "", fmt(tot), fmt(cum)])
-    cw = [18, 90, 14, 20, 20, 20, 20, 20, 26, 26]
-    t = Table(data, colWidths=[c * (W - 24 * mm) / sum(cw) for c in cw], repeatRows=1)
-    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c8ced6")),
-                           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe7f1")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                           ("FONTNAME", (0, 1), (-1, -1), "DejaVu"), ("FONTSIZE", (0, 1), (-1, -1), 8),
-                           ("ALIGN", (3, 1), (-1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "DejaVu-Bold"),
-                           ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f4f6f8"))]))
-    story += [t, Spacer(1, 14 * mm),
-              Table([[Paragraph("Ο Υπεργολάβος", st), Paragraph("Ο Επιβλέπων / Site Manager", st)]], colWidths=[(W - 24 * mm) / 2] * 2)]
-    doc.build(story)
 
 
 class PayPanel(QWidget):

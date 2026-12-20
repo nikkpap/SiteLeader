@@ -80,6 +80,25 @@ fun WebScreen(vm: MainViewModel, view: String) {
                     }
                     @JavascriptInterface
                     fun cloudLogin(u: String) { Handler(Looper.getMainLooper()).post { cloudUrl = u } }
+                    /** 💾 αρχείο από το web (PDF, Excel, zip) → αποθήκευση και άνοιγμα / αποστολή */
+                    @JavascriptInterface
+                    fun saveFile(name: String, b64: String, mime: String) {
+                        if (!cur[0].startsWith(origin)) return
+                        val safe = name.replace(Regex("[\\/:*?\"<>|]"), "_").take(120).ifBlank { "SiteLeader" }
+                        val f = java.io.File(java.io.File(ctx.cacheDir, "files").apply { mkdirs() }, safe)
+                        runCatching { f.writeBytes(android.util.Base64.decode(b64, android.util.Base64.DEFAULT)) }
+                            .onFailure { Handler(Looper.getMainLooper()).post { vm.message = MainViewModel.UiMsg("✖ ${it.message}") }; return }
+                        Handler(Looper.getMainLooper()).post {
+                            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                            val view = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType(mime).putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            val ch = android.content.Intent.createChooser(send, "📤 $safe").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                .putExtra(android.content.Intent.EXTRA_INITIAL_INTENTS, arrayOf(view))
+                            runCatching { ctx.startActivity(ch) }.onFailure { vm.message = MainViewModel.UiMsg("✔ $safe") }
+                        }
+                    }
                     @JavascriptInterface
                     fun toast(t: String) { Handler(Looper.getMainLooper()).post { vm.message = MainViewModel.UiMsg(t) } }
                 }, "SLAndroid")
