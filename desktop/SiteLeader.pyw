@@ -28,7 +28,7 @@ ALU DEV TEAM
 """
 
 APP_NAME = "SiteLeader"
-APP_VERSION = "1.64.0"
+APP_VERSION = "1.65.0"
 OLD_NAME = "SiteProgress"
 CREDIT = "Nikolaos K. Paridis (aka nikkpap)"
 TEAM = "ALU DEV TEAM"
@@ -742,6 +742,13 @@ def migrate_project(p):
         p["units"] = [{"id": new_id(), "name": "Γενικά"}]
     for t in p["tasks"]:
         migrate_task(t, p)
+    for e in p.get("log", []):                 # 🌐 παλιές εγγραφές του web: «crew» = λίστα → crew_lines + κείμενο
+        if isinstance(e, dict) and isinstance(e.get("crew"), list):
+            ls_ = [y for y in e["crew"] if isinstance(y, dict)]
+            if not e.get("crew_lines"):
+                e["crew_lines"] = ls_
+            e["crew"] = next((y.get("sub") for y in ls_ if y.get("sub")), "")
+            e["workers"] = sum(int(y.get("n") or 0) for y in ls_)
     hs_ = p.get("hs")
     if isinstance(hs_, dict) and hs_.get("tpl") and int(hs_.get("tpl_v", 1)) == 2:   # 🔢 H&S χωρίς αρίθμηση
         hs_strip_numbers(hs_)
@@ -1549,7 +1556,8 @@ TRADES = ["Σιδεράδες", "Καλουπατζήδες", "Μπετατζή�
 
 def crew_lines(x):
     """Γραμμές προσωπικού μιας εγγραφής (παλιές εγγραφές: συνεργείο + άτομα → μία γραμμή)."""
-    lines = [y for y in (x.get("crew_lines") or []) if isinstance(y, dict) and int(y.get("n") or 0) > 0]
+    cl_ = x.get("crew_lines") or (x.get("crew") if isinstance(x.get("crew"), list) else [])
+    lines = [y for y in cl_ if isinstance(y, dict) and int(y.get("n") or 0) > 0]
     if lines:
         return lines
     if int(x.get("workers") or 0) > 0:
@@ -1575,7 +1583,7 @@ def crew_text(x, short=False):
         tr = ", ".join(f"{int(y['n'])} {(y.get('trade') or 'άτομα').lower()}" + (f" ({', '.join(crew_names(y))})" if crew_names(y) else "")
                        for y in ys)
         parts.append(tr if short and sub == "—" else f"{sub}: {tr}")
-    return " · ".join(parts) or (x.get("crew") or "")
+    return " · ".join(parts) or (x.get("crew") if isinstance(x.get("crew"), str) else "")
 
 
 def crew_names(y):
@@ -2829,6 +2837,7 @@ SECRET_HINT = "PIN 4–8 ψηφία ή κωδικός 6+ χαρακτήρων"
 def user_public(u):
     return {"id": u.get("id", ""), "name": u.get("name", ""), "role": u.get("role", "viewer"),
             "label": role_label(u.get("role")), "active": u.get("active", True), "has_pw": has_pin(u),
+            "full_name": u.get("full_name", ""), "title": u.get("title", ""),
             "phone": u.get("phone", ""), "email": u.get("email", ""), "owner": bool(u.get("owner")),
             "mods": None if u.get("mods") is None else list(u["mods"])}
 
@@ -2877,6 +2886,9 @@ def manage_user(data, actor, j, delete=False):
     if new:
         u = {"id": new_id()}
         users.append(u)
+    for k_ in ("full_name", "title"):                # 👤 «Νικόλαος Παρίδης» · «Site Manager» – φαίνονται στο μενού & στις υπογραφές
+        if k_ in j:
+            u[k_] = str(j.get(k_) or "").strip()[:80]
     u.update(name=name, role=role, active=bool(j.get("active", u.get("active", True))),
              phone=str(j.get("phone", u.get("phone", "")) or "").strip(), email=str(j.get("email", u.get("email", "")) or "").strip())
     if pw:
@@ -2904,6 +2916,7 @@ def me_info(user):
     if not user:
         return {"name": "", "role": "viewer", "label": role_label("viewer"), "caps": []}
     return {"name": user.get("name", ""), "role": user.get("role", "viewer"), "label": role_label(user.get("role")),
+            "full_name": user.get("full_name", ""), "title": user.get("title", ""),
             "caps": sorted(role_caps(user.get("role"))), "owner": bool(user.get("owner")),
             "legacy": bool(user.get("legacy")), "shared": bool(user.get("shared")),
             **({"mods": list(user["mods"])} if user.get("mods") is not None else {})}
@@ -4169,6 +4182,30 @@ def build_view(data, pid=None, user=None):
                   "by": e.get("by", ""), "crew": crew_text(e), "machines": e.get("machines", ""),
                   "workers": entry_workers(e)}
                  for e in recent if e.get("date") == td]
+
+    def _line(e):
+        return {"id": e["id"], "task": c.by_id[e["task"]]["name"] if e.get("task") in c.by_id else "",
+                "task_id": e.get("task", ""), "part": e.get("part", ""),
+                "unit": c.unit_of(c.by_id[e["task"]]) if e.get("task") in c.by_id else "",
+                "notes": e.get("notes", ""), "qty": e.get("qty") or 0, "auto": bool(e.get("auto")),
+                "by": e.get("by", ""), "crew": crew_text(e), "machines": e.get("machines", ""), "workers": entry_workers(e)}
+    # 📓 ημερολόγιο προηγούμενων ημερών (οι 60 πιο πρόσφατες με εγγραφές ή διακοπή), με ανθρωποημέρες χωρίς διπλομέτρημα
+    stops_ = {x.get("date"): x.get("reason", "") for x in p.get("stop_days", [])}
+    dates_ = sorted({e.get("date", "") for e in recent if e.get("date") and e.get("date") < td} |
+                    {d for d in stops_ if d and d < td}, reverse=True)[:60]
+    by_d = {}
+    for e in recent:
+        if e.get("date") in dates_:
+            by_d.setdefault(e["date"], []).append(e)
+    days_ = []
+    for d in dates_:
+        es = by_d.get(d, [])
+        try:
+            ppl = sum(x["n"] for x in day_crew(p, es).values()) if es else 0
+        except Exception:
+            ppl = sum(entry_workers(e) for e in es if not e.get("auto"))
+        days_.append({"date": d, "stop": d in stops_, "stop_reason": stops_.get(d, ""), "weather": p.get("weather", {}).get(d),
+                      "people": ppl, "entries": [_line(e) for e in es]})
     try:
         extra = _view_extra(p, recent)
     except Exception as ex:                          # ένα χαλασμένο στοιχείο δεν «ρίχνει» όλη την εικόνα
@@ -4181,7 +4218,7 @@ def build_view(data, pid=None, user=None):
                       "delay": sc["delay"], "spi": round(sc["spi"], 2) if sc["spi"] else None} if sc else None),
         "stop_today": any(s.get("date") == td for s in p.get("stop_days", [])),
         "weather_today": p.get("weather", {}).get(td),
-        "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20],
+        "units": units, "today_log": today_log, "crews": crews[:12], "machines": machines[:20], "days": days_,
     }
     out["project"].update(extra)
     mm = mods_for(p, user)                             # 🧩 ενεργά στο έργο ∩ επιτρεπτά για τον χρήστη
@@ -7567,6 +7604,13 @@ class SiteServer:
             def do_HEAD(self):
                 self.do_GET()
 
+            def _who(self):
+                """✍ ποιος γράφει: «Νικόλαος Παρίδης (Site Manager)» από τον λογαριασμό, αλλιώς το όνομα της συσκευής"""
+                u_ = self.user or {}
+                if u_.get("full_name"):
+                    return u_["full_name"] + (f" ({u_['title']})" if u_.get("title") else "")
+                return self.headers.get("X-Device") or self.client_address[0]
+
             def _ip(self):
                 ip = self.client_address[0]
                 # 🔒 πίσω από tailscale serve (ο server ακούει μόνο στο 127.0.0.1): η πραγματική συσκευή
@@ -7739,7 +7783,7 @@ class SiteServer:
                 if path == "/api/me":
                     return self._send(200, {"ok": True, "me": me_info(self.user)})
                 if path == "/api/view":
-                    who = self.headers.get("X-Device") or self.client_address[0]
+                    who = self._who()
 
                     def mk():
                         v = dict(build_view(srv.store.data, q.get("project"), self.user), rev=srv.rev, me=me_info(self.user))
@@ -7832,7 +7876,7 @@ class SiteServer:
                     return self._send(200, {"ok": True, "token": "tok:" + tok, "device_id": u["_dev_id"], "me": me_info(u)})
                 if not self._auth(q):
                     return self._denied()
-                who = self.headers.get("X-Device") or self.client_address[0]
+                who = self._who()
                 try:
                     if path == "/api/sync":
                         j = self._json()
@@ -8040,6 +8084,22 @@ class SiteServer:
                             return self._send(200, {"ok": True, "map": i18n_auto(srv.store.dir, j.get("lang", ""), j.get("strings") or [])})
                         except Exception as ex:
                             return self._send(200, {"ok": False, "msg": str(ex), "map": {}})
+                    if path == "/api/me/profile":            # 👤 ο καθένας διορθώνει το ονοματεπώνυμο/τίτλο του
+                        j = self._json() or {}
+                        uid = (self.user or {}).get("id")
+                        if not uid:
+                            return self._send(200, {"ok": False, "msg": "Χωρίς χρήστη"})
+
+                        def fprof():
+                            me_ = next((x for x in srv.store.data.get("users", []) if x.get("id") == uid), None)
+                            if not me_:
+                                return {"ok": False, "msg": "Χωρίς χρήστη"}
+                            for k_ in ("full_name", "title"):
+                                if k_ in j:
+                                    me_[k_] = str(j.get(k_) or "").strip()[:80]
+                            srv.changed(actor=self.user, ip=self._ip(), act="profile", m="👤 ενημέρωσε το προφίλ του")
+                            return {"ok": True, "me": me_info(me_)}
+                        return self._send(200, srv.run(fprof, True))
                     if path == "/api/me/password":           # 🔑 ο καθένας αλλάζει τον δικό του κωδικό
                         j = self._json() or {}
                         uid = (self.user or {}).get("id")
@@ -21417,14 +21477,14 @@ class LoginDialog(QDialog):
 
 class UsersDialog(QDialog):
     """👥 Χρήστες & ρόλοι: ποιος κάνει τι · PIN ανά άτομο · πρόσκληση με ένα κλικ."""
-    COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός", "🧩 Modules"]
+    COLS = ["Όνομα", "Ρόλος", "PIN", "Τηλέφωνο", "Email", "Ενεργός", "🧩 Modules", "👤 Ονοματεπώνυμο", "Τίτλος / θέση"]
     MASK = "•••••• (ορισμένο)"
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
         self.setWindowTitle("👥 Χρήστες & ρόλοι")
-        self.resize(980, 640)
+        self.resize(1180, 660)
         self.me = win.me_user()
         self.is_admin = self.me.get("role") == "admin"
         self.users = copy.deepcopy(win.store.data.get("users", []))
@@ -21452,6 +21512,8 @@ class UsersDialog(QDialog):
             self.tbl.setColumnWidth(c_, w_)
         hh_.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hh_.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)        # Όνομα + Email μοιράζονται το πλάτος
+        hh_.moveSection(7, 1); hh_.moveSection(8, 2)        # 👤 ονοματεπώνυμο + τίτλος δίπλα στο όνομα χρήστη
+        self.tbl.horizontalHeaderItem(0).setText("Όνομα χρήστη")
         self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl.verticalHeader().setVisible(False)
         lay.addWidget(self.tbl, 1)
@@ -21512,6 +21574,10 @@ class UsersDialog(QDialog):
             self.tbl.setItem(r, 2, pin)
             self.tbl.setItem(r, 3, QTableWidgetItem(u.get("phone", "")))
             self.tbl.setItem(r, 4, QTableWidgetItem(u.get("email", "")))
+            self.tbl.setItem(r, 7, QTableWidgetItem(u.get("full_name", "")))
+            self.tbl.setItem(r, 8, QTableWidgetItem(u.get("title", "")))
+            self.tbl.item(r, 7).setToolTip("π.χ. Νικόλαος Παρίδης – φαίνεται στο μενού και στο «✍ ποιος έγραψε»")
+            self.tbl.item(r, 8).setToolTip("π.χ. Site Manager / Εργοδηγός")
             ck = QCheckBox(); ck.setChecked(u.get("active", True)); ck.setEnabled(not locked)
             w_ = QWidget(); hl = QHBoxLayout(w_); hl.setContentsMargins(8, 0, 0, 0); hl.addWidget(ck)
             self.tbl.setCellWidget(r, 5, w_)
@@ -21523,7 +21589,7 @@ class UsersDialog(QDialog):
             bm.clicked.connect(lambda _c=False, uid=u["id"]: self._mods(uid))
             self.tbl.setCellWidget(r, 6, bm)
             if locked:
-                for c in (0, 2, 3, 4):
+                for c in (0, 2, 3, 4, 7, 8):
                     self.tbl.item(r, c).setFlags(self.tbl.item(r, c).flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.tbl.resizeColumnsToContents()
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -21539,6 +21605,8 @@ class UsersDialog(QDialog):
             u["role"] = self.tbl.cellWidget(r, 1).currentData()
             u["phone"] = self.tbl.item(r, 3).text().strip()
             u["email"] = self.tbl.item(r, 4).text().strip()
+            u["full_name"] = self.tbl.item(r, 7).text().strip()
+            u["title"] = self.tbl.item(r, 8).text().strip()
             u["active"] = self.tbl.cellWidget(r, 5).findChild(QCheckBox).isChecked()
 
     def _row(self):

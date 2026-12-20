@@ -150,6 +150,8 @@ fun AdminScreen(vm: MainViewModel) {
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text((if (u.optBoolean("active", true)) "" else "⏸ ") + u.optString("name"), fontWeight = FontWeight.Bold)
+                            val fnt = listOf(u.optString("full_name"), u.optString("title")).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (fnt.isNotBlank()) Text(fnt, fontSize = 13.sp)
                             Text(u.optString("label") + (if (!u.optBoolean("has_pw")) " · ⚠ χωρίς κωδικό" else "") +
                                 (if (!u.isNull("mods")) " · 🧩 ${u.optJSONArray("mods")?.length() ?: 0} modules" else ""),
                                 fontSize = 13.sp, color = Grey)
@@ -332,6 +334,8 @@ fun UserDialog(vm: MainViewModel, u: JSONObject, m: JSONObject, onDone: (Boolean
     var showPw by remember { mutableStateOf(isNew) }
     var phone by remember { mutableStateOf(u.optString("phone")) }
     var email by remember { mutableStateOf(u.optString("email")) }
+    var fullName by remember { mutableStateOf(u.optString("full_name")) }
+    var title by remember { mutableStateOf(u.optString("title")) }
     var allMods by remember { mutableStateOf(u.isNull("mods") || !u.has("mods")) }
     val sel = remember { androidx.compose.runtime.mutableStateListOf<String>().apply { addAll(u.optJSONArray("mods").strs()) } }
     var roleOpen by remember { mutableStateOf(false) }
@@ -349,7 +353,12 @@ fun UserDialog(vm: MainViewModel, u: JSONObject, m: JSONObject, onDone: (Boolean
         Card(Modifier.fillMaxWidth(0.94f).padding(vertical = 24.dp)) {
             Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (isNew) "➕ Νέος χρήστης" else "✏ ${u.optString("name")}", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("👤 Όνομα χρήστη") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("👤 Όνομα χρήστη (για είσοδο)") }, singleLine = true,
+                    placeholder = { Text("π.χ. nikkpap") })
+                OutlinedTextField(fullName, { fullName = it }, Modifier.fillMaxWidth(), label = { Text("Ονοματεπώνυμο") }, singleLine = true,
+                    placeholder = { Text("π.χ. Νικόλαος Παρίδης") })
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Τίτλος / θέση") }, singleLine = true,
+                    placeholder = { Text("π.χ. Site Manager") })
                 Box {
                     OutlinedButton(onClick = { roleOpen = true }, Modifier.fillMaxWidth()) {
                         Text("Ρόλος: " + (roles.firstOrNull { it.optString("key") == role }?.optString("label") ?: role))
@@ -397,6 +406,7 @@ fun UserDialog(vm: MainViewModel, u: JSONObject, m: JSONObject, onDone: (Boolean
                             try {
                                 val b = JSONObject().put("id", u.optString("id")).put("name", name.trim()).put("role", role)
                                     .put("active", active).put("phone", phone).put("email", email)
+                                    .put("full_name", fullName.trim()).put("title", title.trim())
                                 if (pw.isNotBlank()) b.put("password", pw)
                                 if (isAdmin) b.put("mods", if (allMods || role == "admin") JSONObject.NULL else JSONArray(sel.toList()))
                                 val r = vm.aPost("/api/users/save", b)
@@ -642,6 +652,41 @@ fun MyPasswordCard(vm: MainViewModel) {
                         vm.message = MainViewModel.UiMsg(msg)
                     }
                 }) { Text("✔ Αλλαγή") }
+                TextButton(onClick = { open = false }) { Text("Άκυρο") }
+            }
+        }
+    }
+}
+
+/** 👤 Το προφίλ μου: ονοματεπώνυμο + τίτλος από τον λογαριασμό (αντί για χειροκίνητο «Το όνομά σου») */
+@Composable
+fun ProfileCard(vm: MainViewModel) {
+    val scope = rememberCoroutineScope()
+    val me = vm.me
+    var open by remember { mutableStateOf(false) }
+    var fn by remember(me.fullName) { mutableStateOf(me.fullName) }
+    var ti by remember(me.title) { mutableStateOf(me.title) }
+    SectionCard("👤 Εγώ") {
+        Text(me.fullName.ifBlank { me.name }, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(listOf(me.title, me.label).filter { it.isNotBlank() }.joinToString(" · ") +
+            "  ·  χρήστης: ${me.name}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (me.fullName.isBlank()) Text("Γράψε ονοματεπώνυμο & τίτλο – φαίνονται στο μενού και στο «✍ ποιος έγραψε».", fontSize = 12.sp)
+        if (!open) OutlinedButton(onClick = { open = true }) { Text("✏ Ονοματεπώνυμο & τίτλος") }
+        else {
+            OutlinedTextField(fn, { fn = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("Ονοματεπώνυμο") }, placeholder = { Text("π.χ. Νικόλαος Παρίδης") })
+            OutlinedTextField(ti, { ti = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("Τίτλος / θέση") }, placeholder = { Text("π.χ. Site Manager") })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    scope.launch {
+                        val m = try {
+                            val r = vm.aPost("/api/me/profile", JSONObject().put("full_name", fn.trim()).put("title", ti.trim()))
+                            if (r.optBoolean("ok")) { open = false; vm.refresh(); "✔ Αποθηκεύτηκε" } else "✖ " + r.optString("msg")
+                        } catch (e: Exception) { "✖ " + errText(e) }
+                        vm.message = MainViewModel.UiMsg(m)
+                    }
+                }) { Text("✔ Αποθήκευση") }
                 TextButton(onClick = { open = false }) { Text("Άκυρο") }
             }
         }

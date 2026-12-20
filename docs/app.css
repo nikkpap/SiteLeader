@@ -128,7 +128,8 @@ table.tbl{width:100%;border-collapse:collapse;font-size:.92rem}
 
 /* ── gantt */
 .gantt{overflow:auto;border:1px solid var(--border);border-radius:12px;background:var(--card);max-height:70vh}
-.gantt svg{display:block}
+.gantt{display:flex;align-items:flex-start}.gantt svg{display:block}
+.gantt .g-lab{position:sticky;left:0;z-index:2;flex:none;box-shadow:4px 0 6px -4px rgba(0,0,0,.35)}
 .gantt text{fill:var(--text);font-size:12px}
 .zoom{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
 .zoom button{border:0;background:var(--card2);width:40px;height:38px;cursor:pointer;font-size:1.1rem}
@@ -175,3 +176,25 @@ canvas{max-width:100%}
 label.btn input[hidden]{display:none}
 
 .icon-btn{color:inherit}.icon-btn:disabled{opacity:.3;cursor:default}
+.side-me{display:flex;flex-direction:column;gap:2px;padding:10px 12px 12px;margin-bottom:6px;border-bottom:1px solid var(--border)}
+.side-me b{font-size:15px;overflow-wrap:anywhere}.side-me span{font-size:12px;opacity:.75}
+/* 📱 μέσα στο APK: μόνο οι μπάρες του web (η εφαρμογή κρύβει τις δικές της) + «← πίσω στην εφαρμογή» */
+.app-only{display:none}
+html.in-app .app-only{display:inline-block}
+html.in-app .brand{display:none}
+@media (max-width:600px){
+  .me-badge{display:none}                 /* το όνομα φαίνεται στο ☰ μενού – όχι κομμένο «Ad…» στη μπάρα */
+  .top{gap:6px;padding-left:6px;padding-right:8px}
+  .top .icon-btn{width:36px}
+  .brand img{width:26px;height:26px}
+}
+@media (max-width:380px){.brand{display:none}.bottom a{font-size:.62rem}}
+#shade{display:none}
+@media (max-width:860px){
+  #shade.on{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:19}
+  .side{z-index:26}
+}
+@media (max-width:600px){
+  h1{font-size:1.2rem;overflow-wrap:anywhere}
+  main h1[data-notr]{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+}

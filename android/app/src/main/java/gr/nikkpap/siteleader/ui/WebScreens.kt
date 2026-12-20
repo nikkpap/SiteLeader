@@ -48,7 +48,7 @@ import org.json.JSONObject
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
-fun WebScreen(vm: MainViewModel, view: String) {
+fun WebScreen(vm: MainViewModel, view: String, onClose: () -> Unit = {}) {
     val ctx = LocalContext.current
     val base = Api.normUrl(vm.activeBase ?: vm.prefs.server).trimEnd('/')
     val origin = Uri.parse(base).let { "${it.scheme}://${it.authority}" }
@@ -78,6 +78,8 @@ fun WebScreen(vm: MainViewModel, view: String) {
                         return JSONObject().put("server", base).put("pin", vm.prefs.pin).put("devId", Api.devId)
                             .put("device", "📱 " + vm.deviceName()).put("pid", vm.prefs.projectId).toString()
                     }
+                    @JavascriptInterface
+                    fun close() { if (cur[0].startsWith(origin)) Handler(Looper.getMainLooper()).post { onClose() } }
                     @JavascriptInterface
                     fun cloudLogin(u: String) { Handler(Looper.getMainLooper()).post { cloudUrl = u } }
                     /** 💾 αρχείο από το web (PDF, Excel, zip) → αποθήκευση και άνοιγμα / αποστολή */

@@ -85,7 +85,7 @@ data class ProjectV(
     val id: String, val name: String, val location: String, val pct: Double,
     val done: Int, val progress: Int, val todo: Int, val total: Int, val sched: Sched?,
     val stopToday: Boolean, val weatherToday: String?, val units: List<UnitV>, val todayLog: List<LogLine>,
-    val crews: List<String>, val machines: List<String>,
+    val crews: List<String>, val machines: List<String>, val days: List<DayLogV> = emptyList(),
     val subs: List<SubV> = emptyList(), val trades: List<String> = emptyList(), val lastCrew: List<CrewLine> = emptyList(),
     val workHours: Double = 0.0, val hsAlerts: List<HsAlert> = emptyList(), val lock: LockV? = null,
     val hs: List<HsItemV> = emptyList(), val plan: PlanV? = null, val lg: LgV = LgV(),
@@ -105,9 +105,14 @@ data class ViewV(val today: String, val projects: List<Pair<String, String>>, va
 
 /** 👥 Ποιος είμαι στον server (ρόλος + δικαιώματα). legacy = ο server δεν έχει χρήστες → όλα επιτρέπονται. */
 data class MeV(val name: String = "", val role: String = "", val label: String = "", val caps: Set<String> = emptySet(),
-               val legacy: Boolean = true, val shared: Boolean = false) {
+               val legacy: Boolean = true, val shared: Boolean = false, val fullName: String = "", val title: String = "") {
     fun can(cap: String) = legacy || cap in caps
+    /** «Νικόλαος Παρίδης · Site Manager» (από τον λογαριασμό) */
+    val display: String get() = listOf(fullName.ifBlank { name }, title).filter { it.isNotBlank() }.joinToString(" · ")
 }
+
+/** 📓 Μία προηγούμενη ημέρα του ημερολογίου */
+data class DayLogV(val date: String, val stop: Boolean, val stopReason: String, val weather: String?, val people: Int, val entries: List<LogLine>)
 
 private fun JSONArray?.strings(): List<String> =
     if (this == null) emptyList() else (0 until length()).map { optString(it) }
@@ -123,7 +128,8 @@ fun parseView(js: JSONObject): ViewV {
     val p = js.optJSONObject("project")
     val m = js.optJSONObject("me")
     val me = if (m == null) MeV() else MeV(m.optString("name"), m.optString("role"), m.optString("label"),
-        m.optJSONArray("caps").strings().toSet(), m.optBoolean("legacy", false), m.optBoolean("shared", false))
+        m.optJSONArray("caps").strings().toSet(), m.optBoolean("legacy", false), m.optBoolean("shared", false),
+        m.optString("full_name"), m.optString("title"))
     return ViewV(js.optString("today"), list, p?.let { parseProject(it) }, me)
 }
 
@@ -154,6 +160,15 @@ fun parseProject(p: JSONObject): ProjectV {
         subs = p.optJSONArray("subs").objs().map { SubV(it.optString("name"), it.optJSONArray("trades").strings()) },
         trades = p.optJSONArray("trades").strings(),
         lastCrew = p.optJSONArray("last_crew").objs().map { CrewLine(it.optString("sub"), it.optString("trade"), it.optInt("n")) },
+        days = p.optJSONArray("days").objs().map { d ->
+            DayLogV(d.optString("date"), d.optBoolean("stop"), d.optString("stop_reason"),
+                if (d.isNull("weather")) null else d.optString("weather").takeIf { it.isNotBlank() }, d.optInt("people"),
+                d.optJSONArray("entries").objs().map { o ->
+                    LogLine(o.optString("id"), o.optString("task"), o.optString("unit"), o.optString("notes"),
+                        o.optDouble("qty", 0.0), o.optBoolean("auto"), o.optString("task_id"), o.optString("part"),
+                        o.optString("by"), o.optString("crew"), o.optString("machines"), o.optInt("workers"))
+                })
+        },
         workHours = p.optDouble("work_hours", 0.0),
         hsAlerts = p.optJSONArray("hs_alerts").objs().map { HsAlert(it.optInt("days"), it.optString("name"), it.optString("req")) },
         plan = p.optJSONObject("plan")?.let { o ->

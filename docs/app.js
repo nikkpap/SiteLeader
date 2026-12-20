@@ -3,7 +3,7 @@
    Δεδομένα: σε αυτή τη συσκευή (localStorage) ή σε SiteLeader server (/api/data · /api/sync),
    συμβατά με το siteleader_data.json του προγράμματος PC (σφραγίδες _u / _deleted). */
 "use strict";
-const APP_VER = "1.64.0";
+const APP_VER = "1.65.0";
 /** Η σελίδα ανοίχτηκε από τον ίδιο τον SiteLeader server (http://IP:8766/app/) → αυτόματη σύνδεση εκεί. */
 const ON_SERVER = /\/app(\/|$)/.test(location.pathname) && !/github\.io$/i.test(location.hostname) && /^https?:$/.test(location.protocol);
 const LS = { data: "sl.data", snap: "sl.snap", cfg: "sl.cfg", prev: "sl.prev" };
@@ -139,6 +139,7 @@ function migrateProject(p) {
     const td = { unit: p.units[0].id, category: "", weight: 5, uom: "", qty_total: 0, start: "", end: "", progress: 0, plan_start: "", plan_end: "", notes: "", deps: [], checklist: [], photos: [] };
     for (const k in td) if (t[k] === undefined) t[k] = td[k];
   }
+  for (const e of p.log || []) if (Array.isArray(e.crew)) setCrew(e, e.crew_lines && e.crew_lines.length ? e.crew_lines : e.crew.filter(Boolean));
   return p;
 }
 const P = () => (S.data.projects || []).find(p => p.id === S.pid) || null;
@@ -232,7 +233,14 @@ function isCivil(p, t) {
   const txt = fold([t.category, t.name, unit].join(" "));
   return kw.some(k => txt.includes(k));
 }
-function crewLines(e) { return (e.crew || []).filter(c => c && (+c.n || 0) > 0); }
+/** 👷 γραμμές προσωπικού – ίδιο σχήμα με PC/κινητό: crew_lines[] + crew (κείμενο) + workers */
+function crewLines(e) {
+  const l = Array.isArray(e.crew_lines) && e.crew_lines.length ? e.crew_lines : Array.isArray(e.crew) ? e.crew
+    : (+e.workers || 0) > 0 ? [{ sub: typeof e.crew === "string" ? e.crew : "", trade: "", n: +e.workers, hours: 0 }] : [];
+  return l.filter(c => c && (+c.n || 0) > 0)
+    .map(c => (typeof c.names === "string" ? { ...c, names: c.names.split(",").map(x => x.trim()).filter(Boolean) } : c));
+}
+function setCrew(e, lines) { e.crew_lines = lines; e.crew = (lines.find(l => l.sub) || {}).sub || ""; e.workers = lines.reduce((a, l) => a + (+l.n || 0), 0); }
 function workHours(p) { return num(p.work_hours, 8) || 8; }
 /** 👷 Συνεργεία της ημέρας χωρίς διπλομέτρημα (ίδιο με το PC): ανά εργολάβο + ειδικότητα το μέγιστο (άτομα ή διαφορετικά ονόματα) και οι μέγιστες ώρες. */
 function dayCrew(p, logs) {
@@ -632,14 +640,20 @@ const navVisible = k => (k !== "audit" || (isServer() && can("users"))) && (k !=
   && (!NAV_MOD[k] || modOn(NAV_MOD[k]));
 const BOTTOM = ["today", "tasks", "diary", "dash", "settings"];
 function renderNav() {
-  $("#side").innerHTML = NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (k === "project" ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
+  const me = S.me || {}, prof = isServer() && (me.full_name || me.name)
+    ? `<div class="side-me"><b>👤 ${esc(me.full_name || me.name)}</b><span>${esc([me.title, me.label].filter(Boolean).join(" · "))}</span></div>` : "";
+  $("#side").innerHTML = prof + NAV.filter(x => navVisible(x[0])).map(([k, i, l], n) => (k === "project" ? '<div class="sep"></div>' : "") + `<a href="#${k}" class="${S.view === k ? "active" : ""}"><span>${i}</span>${l}</a>`).join("")
     + `<div class="sep"></div><div class="faint small" style="padding:6px 12px">SiteLeader web v${APP_VER}<br>Nikolaos K. Paridis (aka nikkpap)<br>ALU DEV TEAM</div>`;
   $("#bottom").innerHTML = BOTTOM.map(k => { const [, i, l] = NAV.find(x => x[0] === k); return `<a href="#${k}" class="${S.view === k ? "active" : ""}"><b>${i}</b>${l}</a>`; }).join("");
 }
+/** ✍ «Νικόλαος Παρίδης (Site Manager)» – ίδιο με τον server */
+const myName = () => { const m = S.me || {}; return m.full_name ? m.full_name + (m.title ? ` (${m.title})` : "") : (m.name || ""); };
 function renderTop() {
   const sel = $("#projSel"); const ps = S.data.projects || [];
   sel.innerHTML = ps.length ? ps.map(p => opt(p.id, (p.site_code ? p.site_code + " · " : "") + p.name, p.id === S.pid)).join("") + opt("__new", "➕ Νέο έργο…") : opt("__new", "➕ Δημιούργησε το πρώτο έργο");
-  $("#meBadge").textContent = isServer() && S.me ? [S.me.name, S.me.label].filter(Boolean).join(" · ") : "📱 Τοπικά";
+  const mb = $("#meBadge");
+  mb.textContent = isServer() && S.me ? (S.me.full_name || S.me.name || "") : "📱 Τοπικά";
+  mb.title = isServer() && S.me ? [S.me.full_name, S.me.title, S.me.name && "χρήστης: " + S.me.name, S.me.label].filter(Boolean).join(" · ") : "";
   if (!isServer()) setDot("", "Χωρίς server – τα δεδομένα μένουν σε αυτή τη συσκευή");
 }
 function go(v) { if (location.hash !== "#" + v) location.hash = v; else { S.view = v; render(); } }
@@ -947,7 +961,7 @@ function editLog(e, taskId) {
    </div>
    <h3 style="margin-top:16px">👷 Ποιοι δούλεψαν</h3>
    ${subs.length ? `<div class="chips" id="subChips">${subs.map(s => `<button class="chip" data-sub="${esc(s.name)}">+ ${esc(s.name)}</button>`).join("")}</div>` : `<div class="faint small">Tip: βάλε τους υπεργολάβους στο 👷 μενού για γρήγορη επιλογή.</div>`}
-   <div id="crew" class="stack" style="margin-top:8px">${(e.crew || []).map(crewRow).join("")}</div>
+   <div id="crew" class="stack" style="margin-top:8px">${crewLines(e).map(crewRow).join("")}</div>
    <button class="btn small" id="addCrew" style="margin-top:6px">➕ Γραμμή συνεργείου</button>
    <datalist id="subl">${subs.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist><datalist id="trl">${TRADES.map(x => `<option value="${esc(x)}">`).join("")}</datalist><datalist id="ppl">${[...new Set(subs.flatMap(s => (s.people || []).filter(y => !y.inactive).map(y => y.name)))].map(x => `<option value="${esc(x)}">`).join("")}</datalist>
    <h3 style="margin-top:16px">🚜 Μηχανήματα</h3>
@@ -958,7 +972,7 @@ function editLog(e, taskId) {
     const crewBox = $("#crew", b);
     const addRow = l => { crewBox.insertAdjacentHTML("beforeend", crewRow(l || {})); bindRm(); };
     const bindRm = () => $$("[data-rm]", crewBox).forEach(x => x.onclick = () => x.parentElement.remove());
-    bindRm(); if (!(e.crew || []).length) addRow({});
+    bindRm(); if (!crewLines(e).length) addRow({});
     $("#addCrew", b).onclick = () => addRow({});
     $$("[data-sub]", b).forEach(x => x.onclick = () => {
       const s = subs.find(y => y.name === x.dataset.sub); const empty = $$(".crew-row", crewBox).find(r => !$('[name="c_sub"]', r).value);
@@ -980,8 +994,9 @@ function editLog(e, taskId) {
         if (names.length) l.names = names; return l;
       }).filter(l => l.n > 0);
       const pctS = fv(b, "pct"); const fin = fv(b, "fin");
-      Object.assign(e, { date: d, task: tid, qty: num(fv(b, "qty")) || "", pct: pctS === "" ? (fin ? 100 : "") : Math.max(0, Math.min(100, parseInt(pctS) || 0)), crew, machines: fv(b, "machines"), notes: fv(b, "notes") });
-      if (isNew) e.by = (S.me && S.me.name) || S.cfg.device || "web";
+      Object.assign(e, { date: d, task: tid, qty: num(fv(b, "qty")) || "", pct: pctS === "" ? (fin ? 100 : "") : Math.max(0, Math.min(100, parseInt(pctS) || 0)), machines: fv(b, "machines"), notes: fv(b, "notes") });
+      setCrew(e, crew);
+      if (isNew) e.by = myName() || S.cfg.device || "web";
       p.log = p.log || [];
       const i = p.log.findIndex(x => x.id === e.id); if (i >= 0) p.log[i] = e; else p.log.push(e);
       if (!t.start || t.start > d) t.start = d;
@@ -1023,7 +1038,9 @@ function ganttSvg(p) {
   const d0 = addDays(pdate(ds[0]), -3), d1 = addDays(pdate(ds[ds.length - 1]), 7); const n = dayDiff(d0, d1) + 1;
   const LW = Math.min(300, Math.max(170, innerWidth * .28)), RH = 28, HH = 42, W = LW + n * dw, H = HH + rows.length * RH + 4;
   const x = s => LW + dayDiff(d0, pdate(s)) * dw;
-  let g = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif">`;
+  let g = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif" style="flex:none;margin-left:-${LW}px">`;
+  // 📌 στήλη ονομάτων που μένει σταθερή αριστερά όταν κυλάς το χρονοδιάγραμμα
+  let lab = `<svg class="g-lab" width="${LW}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif"><rect x="0" y="0" width="${LW}" height="${H}" fill="var(--card)"/>`;
   // μήνες & ημέρες
   for (let i = 0; i < n; i++) {
     const d = addDays(d0, i), xx = LW + i * dw;
@@ -1035,8 +1052,9 @@ function ganttSvg(p) {
   g += `<line x1="0" y1="${HH}" x2="${W}" y2="${HH}" stroke="var(--border)"/>`;
   rows.forEach((r, i) => {
     const y = HH + i * RH;
-    if (r.u) { g += `<rect x="0" y="${y}" width="${W}" height="${RH}" fill="var(--card2)"/><text x="8" y="${y + 18}" font-weight="700">📍 ${esc(r.u.name)}</text>`; return; }
-    const t = r.t, pr = c.progress(t), late = c.late(t);
+    if (r.u) { g += `<rect x="0" y="${y}" width="${W}" height="${RH}" fill="var(--card2)"/>`; lab += `<rect x="0" y="${y}" width="${LW}" height="${RH}" fill="var(--card2)"/><text x="8" y="${y + 18}" font-weight="700">📍 ${esc(r.u.name.length > LW / 8 ? r.u.name.slice(0, Math.floor(LW / 8) - 1) + "…" : r.u.name)}<title>${esc(r.u.name)}</title></text>`; return; }
+    const t = r.t, pr = c.progress(t), late = c.late(t), mx = Math.max(12, Math.floor((LW - 20) / 7.2));
+    lab += `<g data-gt="${t.id}" style="cursor:pointer"><text x="14" y="${y + 18}">${esc((t.name || "").length > mx ? t.name.slice(0, mx - 1) + "…" : t.name)}<title>${esc(t.name)} · ${pr}%</title></text></g><line x1="0" y1="${y + RH}" x2="${LW}" y2="${y + RH}" stroke="var(--border)" opacity=".4"/>`;
     g += `<g data-gt="${t.id}" style="cursor:pointer"><rect x="0" y="${y}" width="${W}" height="${RH}" fill="transparent"/>
       <text x="14" y="${y + 18}">${esc((t.name || "").length > 34 ? t.name.slice(0, 33) + "…" : t.name)}<title>${esc(t.name)} · ${pr}%</title></text>`;
     if (t.plan_start && t.plan_end) g += `<rect x="${x(t.plan_start)}" y="${y + 5}" width="${Math.max(dw, (dayDiff(pdate(t.plan_start), pdate(t.plan_end)) + 1) * dw)}" height="18" rx="4" fill="none" stroke="var(--faint)" stroke-dasharray="4 3"/>`;
@@ -1049,7 +1067,8 @@ function ganttSvg(p) {
   });
   g += `<rect x="0" y="0" width="${LW}" height="${H}" fill="var(--card)" opacity=".0"/><line x1="${LW}" y1="0" x2="${LW}" y2="${H}" stroke="var(--border)"/>`;
   const tx = x(today()) + dw / 2; g += `<line id="todayLine" x1="${tx}" y1="${HH - 6}" x2="${tx}" y2="${H}" stroke="var(--warn)" stroke-width="2"/>`;
-  return g + "</svg>";
+  lab += `<line x1="0" y1="${HH}" x2="${LW}" y2="${HH}" stroke="var(--border)"/><line x1="${LW - 1}" y1="0" x2="${LW - 1}" y2="${H}" stroke="var(--border)"/></svg>`;
+  return lab + g + "</svg>";
 }
 
 /* ───────────────────────── 📊 Πίνακας */
@@ -1150,7 +1169,7 @@ function editSub(s) {
       s.machines = $$("#mch .crew-row", b).map(r => ({ ...(oldM[r.dataset.mid] || {}), id: r.dataset.mid, name: $('[name="m_n"]', r).value.trim(), type: $('[name="m_t"]', r).value, plate: $('[name="m_p"]', r).value.trim(), lph: num($('[name="m_l"]', r).value) })).filter(x => x.name);
       p.subs = p.subs || []; const i = p.subs.findIndex(x => x.id === s.id); if (i >= 0) {
         const old = p.subs[i].name; p.subs[i] = s;
-        if (old !== name) { (hsRoot(p).items).forEach(it => { if (it.kind === "sub" && it.name === old) it.name = name; if (it.sub === old) it.sub = name; }); (p.log || []).forEach(e => (e.crew || []).forEach(l => { if (l.sub === old) l.sub = name; })); }
+        if (old !== name) { (hsRoot(p).items).forEach(it => { if (it.kind === "sub" && it.name === old) it.name = name; if (it.sub === old) it.sub = name; }); (p.log || []).forEach(e => { const ls = crewLines(e).map(l => (l.sub === old ? { ...l, sub: name } : l)); if (ls.length) setCrew(e, ls); else if (e.crew === old) e.crew = name; }); }
       } else p.subs.push(s);
       hsSync(p); closeModal(); commit("💾 Ο υπεργολάβος αποθηκεύτηκε");
     };
@@ -1313,7 +1332,7 @@ function lgMoveDlg(p, type, item, code) {
         const nm = g("nname").value.trim().replace(/\s+/g, " ");
         if (nm) {
           const cd = g("ncode").value.trim(); if (cd && lgFind(p, cd)) return err("Ο κωδικός υπάρχει ήδη");
-          it = { id: newId(), name: nm, kind: g("nkind").value, unit: g("nunit").value.trim(), code: cd, min: "", sub: g("sub").value.trim(), notes: "", by: (S.me || {}).name || "" };
+          it = { id: newId(), name: nm, kind: g("nkind").value, unit: g("nunit").value.trim(), code: cd, min: "", sub: g("sub").value.trim(), notes: "", by: myName() };
         } else if (!gt) return err("Γράψε όνομα για το νέο είδος");
       } else if (g("item").value) it = items.find(x => x.id === g("item").value);
       if (!it && !gt) return err("Διάλεξε είδος");
@@ -1330,7 +1349,7 @@ function lgMoveDlg(p, type, item, code) {
       const d = new Date();
       (p.lg_moves = p.lg_moves || []).push({ id: newId(), type: t, date: today(), time: String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"),
         item: it ? it.id : "", qty: gt ? 0 : qty, who: g("who").value.trim(), sub: g("sub").value.trim(), doc: g("doc").value.trim(),
-        plate: g("plate").value.trim().toUpperCase(), notes: g("notes").value.trim(), photos, by: (S.me || {}).name || "" });
+        plate: g("plate").value.trim().toUpperCase(), notes: g("notes").value.trim(), photos, by: myName() });
       closeModal(); commit(`${LG_TYPES[t]}: ${it ? it.name : g("plate").value.trim().toUpperCase()}`);
       if (photos.length) flushPhotos(true);
     };
@@ -1400,7 +1419,7 @@ VIEWS.punch = {
           for (const f of g("ph").files || []) {
             try { const blob = await shrink(f); const path = `photos/${p.id}/pn_${newId()}.jpg`; await pdbPut({ id: newId(), path, project: p.id, blob, t: Date.now() }); photos.push(path); } catch (e) {}
           }
-          const who = (S.me || {}).name || "", no = Math.max(0, ...(p.punch || []).map(x => +x.no || 0)) + 1;
+          const who = myName(), no = Math.max(0, ...(p.punch || []).map(x => +x.no || 0)) + 1;
           (p.punch = p.punch || []).push({ id: newId(), no, title, unit: g("unit").value, sub: g("sub").value.trim(), due: g("due").value,
             prio: g("prio").value, status: "open", notes: g("notes").value.trim(), photos, photos_done: [], by: who, created: today(), hist: [[today(), who, "open", ""]] });
           closeModal(); commit(`📌 #${no} ${title}`); if (photos.length) flushPhotos(true);
@@ -1652,7 +1671,7 @@ function loadDemo() {
   p.subs = [{ id: newId(), name: "Χωματουργική Δυτ. Μακεδονίας", trades: ["Χειριστές μηχανημάτων", "Οδηγοί φορτηγών"], phone: "6900000001", email: "info@example.com", hs_tech: "Κ. Νικολάου", hs_tech_phone: "6900000002", people: [{ id: newId(), name: "Φώτης Κεμερλής", role: "Χειριστής" }, { id: newId(), name: "Νίκος Ιωάννου", role: "Οδηγός" }],
     machines: [{ id: newId(), name: "Εκσκαφέας CAT 320", type: "Εκσκαφέας ερπυστριοφόρος ~20 t", plate: "ΜΕ 123456", lph: 17 }, { id: newId(), name: "Φορτηγό 3αξονικό", type: "Φορτηγό 3αξονικό (ανατρεπόμενο)", plate: "ΚΖΗ 4455", lph: 14 }, { id: newId(), name: "JCB 3CX", type: "Σκαπτικοφορτωτής (JCB 3CX)", lph: 8 }] },
   { id: newId(), name: "Δομική Κατασκευαστική", trades: ["Σιδεράδες", "Καλουπατζήδες", "Μπετατζήδες"], phone: "6900000003", people: [{ id: newId(), name: "Γιώργος Δημητρίου", role: "Εργοδηγός" }, { id: newId(), name: "Πέτρος Αλεξίου", role: "Σιδεράς" }, { id: newId(), name: "Σάκης Μάρκου", role: "Καλουπατζής" }], machines: [{ id: newId(), name: "Αντλία σκυροδέματος", type: "Αντλία σκυροδέματος", lph: 14 }] }];
-  const lg = (t, d, qty, crew, mach, pct) => ({ id: newId(), date: D(d), task: t.id, qty: qty || "", pct: pct ?? "", crew, machines: mach || "", notes: "", by: "demo" });
+  const lg = (t, d, qty, crew, mach, pct) => { const e = { id: newId(), date: D(d), task: t.id, qty: qty || "", pct: pct ?? "", machines: mach || "", notes: "", by: "demo" }; setCrew(e, crew); return e; };
   const S1 = p.subs[0].name, S2 = p.subs[1].name;
   for (let d = -29; d <= -21; d++) if (pdate(D(d)).getDay()) p.log.push(lg(p.tasks[0], d, 50, [{ sub: S1, trade: "Χειριστές μηχανημάτων", n: 2, hours: 8 }], "Εκσκαφέας CAT 320, 2 Φορτηγό 3αξονικό"));
   for (let d = -20; d <= -10; d += 2) p.log.push(lg(p.tasks[1], d, "", [{ sub: S2, trade: "Σιδεράδες", n: 3, hours: 8 }, { sub: S2, trade: "Καλουπατζήδες", n: 2, hours: 8 }], "", Math.min(100, (d + 22) * 9)));
@@ -1671,6 +1690,8 @@ function fromApp() {
     const a = JSON.parse(SLAndroid.auth());
     if (!a || !a.server || !a.pin) return;
     S.inApp = true; document.documentElement.classList.add("in-app");
+    const ba = document.getElementById("btnApp");
+    if (ba) ba.onclick = () => { try { SLAndroid.close(); } catch (e) { history.back(); } };
     if (S.cfg.pin !== a.pin || S.cfg.server !== a.server) { S.data = { projects: [], _deleted: {} }; S.snap = null; S.rev = 0; }
     Object.assign(S.cfg, { server: a.server, pin: a.pin, devId: a.devId || S.cfg.devId, device: a.device || S.cfg.device, connected: true });
     if (a.pid) S.cfg.pid = a.pid;
@@ -1685,6 +1706,10 @@ function init() {
   applyTheme();
   $("#projSel").onchange = e => { if (e.target.value === "__new") { renderTop(); return editProject(null); } S.pid = S.cfg.pid = e.target.value; persist(); render(); };
   $("#btnMenu").onclick = () => $("#side").classList.toggle("open");
+  // ☰ σκίαση πίσω από το μενού στο κινητό – πάτημα έξω κλείνει
+  const shade = document.createElement("div"); shade.id = "shade"; document.body.appendChild(shade);
+  shade.onclick = () => $("#side").classList.remove("open");
+  new MutationObserver(() => shade.classList.toggle("on", $("#side").classList.contains("open"))).observe($("#side"), { attributes: true, attributeFilter: ["class"] });
   $("#syncDot").onclick = () => isServer() ? syncNow(true) : go("settings");
   $("#modal").addEventListener("mousedown", e => { if (e.target.id === "modal") closeModal(); });
   document.addEventListener("keydown", e => {

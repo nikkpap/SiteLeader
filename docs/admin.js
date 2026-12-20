@@ -28,15 +28,16 @@ VIEWS.admin = {
     const me = m.me || {}, adm = !!m.admin, cs = me.caps || [];
     const hasU = !!m.users, hasP = !!m.projects, hasS = !!m.server, mgr = hasU || adm;
     box.innerHTML = `<div class="grid cols-2">
-      <div class="card"><h2>👤 ${esc(me.name || "Εγώ")} · ${esc(me.label || "")}</h2>
+      <div class="card"><h2>👤 ${esc(me.full_name || me.name || "Εγώ")}${me.title ? " · " + esc(me.title) : ""}</h2>
+        <p class="small" style="margin-top:-6px">${me.name ? "Χρήστης: <b>" + esc(me.name) + "</b> · " : ""}${esc(me.label || "")}</p>
         <p class="muted small">${adm ? "👑 Admin: όλες οι λειτουργίες, από οποιαδήποτε συσκευή." : "Βλέπεις ό,τι επιτρέπει ο ρόλος σου:"}</p>
         ${CAP_TXT.map(([c, t]) => `<div class="small">${adm || cs.includes(c) ? "✔" : "—"} ${t}</div>`).join("")}
-        ${me.name ? `<div class="row" style="margin-top:12px"><button class="btn" id="adPw">🔑 Αλλαγή του κωδικού μου</button></div>` : ""}</div>
+        ${me.name ? `<div class="row" style="margin-top:12px"><button class="btn" id="adProf">👤 Ονοματεπώνυμο & τίτλος</button><button class="btn" id="adPw">🔑 Αλλαγή του κωδικού μου</button></div>` : ""}</div>
       ${hasS ? serverCard(m) : ""}
       ${hasU ? `<div class="card" style="grid-column:1/-1"><div class="row between"><h2>👥 Χρήστες & κωδικοί</h2>
         <button class="btn primary" id="adNew">➕ Νέος χρήστης</button></div><div class="tbl-wrap"><table class="tbl">
         <tr><th>Όνομα</th><th>Ρόλος</th><th>Κωδικός</th><th>Modules</th><th>Επικοινωνία</th><th></th></tr>
-        ${m.users.map(u => `<tr${u.active === false ? ' style="opacity:.55"' : ""}><td><b>${esc(u.name)}</b>${u.owner ? ' <span class="chip">👑</span>' : ""}${u.active === false ? ' <span class="chip">⏸ ανενεργός</span>' : ""}</td>
+        ${m.users.map(u => `<tr${u.active === false ? ' style="opacity:.55"' : ""}><td><b>${esc(u.name)}</b>${u.full_name || u.title ? `<div class="faint small">${esc([u.full_name, u.title].filter(Boolean).join(" · "))}</div>` : ""}${u.owner ? ' <span class="chip">👑</span>' : ""}${u.active === false ? ' <span class="chip">⏸ ανενεργός</span>' : ""}</td>
           <td>${esc(u.label)}</td><td>${u.has_pw ? "✔" : '<span style="color:var(--bad)">⚠ χωρίς</span>'}</td>
           <td class="small">${u.mods == null ? "όλα" : u.mods.length ? u.mods.map(k => esc((m.modules.find(x => x.key === k) || {}).title || k)).join(", ") : "κανένα"}</td>
           <td class="small">${esc([u.phone, u.email].filter(Boolean).join(" · "))}</td>
@@ -53,6 +54,7 @@ VIEWS.admin = {
           <div class="row"><button class="btn" id="adBk">💾 Λήψη backup</button><button class="btn" onclick="go('audit')">🕵 Ιστορικό & συσκευές</button></div></div>` : ""}
     </div>`;
     const pw = $("#adPw", v); if (pw) pw.onclick = myPasswordDlg;
+    const pf = $("#adProf", v); if (pf) pf.onclick = () => myProfileDlg(me);
     const nw = $("#adNew", v); if (nw) nw.onclick = () => userDlg({ id: "", role: "site_engineer", active: true }, m);
     $$("[data-ue]", v).forEach(b => b.onclick = () => userDlg(m.users.find(u => u.id === b.dataset.ue), m));
     $$("[data-mp]", v).forEach(cb => cb.onchange = async () => {
@@ -112,6 +114,22 @@ function jobDlg(title, id) {
   });
 }
 
+function myProfileDlg(me) {
+  modal(`<h2>👤 Το προφίλ μου</h2><div class="form">
+    ${fld("Ονοματεπώνυμο", inp("full_name", me.full_name || "", "text", 'placeholder="π.χ. Νικόλαος Παρίδης"'), true)}
+    ${fld("Τίτλος / θέση", inp("title", me.title || "", "text", 'placeholder="π.χ. Site Manager"'), true)}</div>
+    <p class="muted small">Φαίνονται στο μενού και στο «✍ ποιος έγραψε» του ημερολογίου, σε όλες τις συσκευές σου.</p>
+    <div class="acts"><button class="btn" onclick="closeModal()">Άκυρο</button><button class="btn primary" id="prGo">✔ Αποθήκευση</button></div>`, b => {
+    $("#prGo", b).onclick = async () => {
+      try {
+        const r = await api("/api/me/profile", { full_name: fv(b, "full_name"), title: fv(b, "title") });
+        if (!r.ok) return toast("✖ " + r.msg);
+        S.me = { ...S.me, ...r.me }; closeModal(); toast("✔ Αποθηκεύτηκε"); render();
+      } catch (e) { toast(e.message); }
+    };
+  });
+}
+
 function myPasswordDlg() {
   modal(`<h2>🔑 Ο κωδικός μου</h2><div class="form">
     ${fld("Τρέχων κωδικός", inp("old", "", "password", 'autocomplete="current-password"'), true)}
@@ -135,7 +153,8 @@ function userDlg(u, m) {
   const isNew = !u.id, adm = !!m.admin;
   const all = u.mods == null;
   modal(`<h2>${isNew ? "➕ Νέος χρήστης" : "✏ " + esc(u.name)}</h2><div class="form">
-    ${fld("👤 Όνομα χρήστη", inp("name", u.name || ""), true)}
+    ${fld("👤 Όνομα χρήστη (για είσοδο)", inp("name", u.name || "", "text", 'autocomplete="off" autocapitalize="off" placeholder="π.χ. nikkpap"'), true)}
+    ${fld("Ονοματεπώνυμο", inp("full_name", u.full_name || "", "text", 'placeholder="π.χ. Νικόλαος Παρίδης"'))}${fld("Τίτλος / θέση", inp("title", u.title || "", "text", 'placeholder="π.χ. Site Manager"'))}
     ${fld("Ρόλος", `<select name="role">${m.roles.map(r => opt(r.key, r.label, r.key === u.role)).join("")}</select>`)}
     ${fld("Κατάσταση", `<select name="active">${opt("1", "✔ Ενεργός", u.active !== false)}${opt("0", "⏸ Ανενεργός (δεν μπαίνει)", u.active === false)}</select>`)}
     ${fld(isNew ? "🔑 Κωδικός" : "🔑 Νέος κωδικός (κενό = μένει ο ίδιος)", `<div class="row" style="flex-wrap:nowrap"><input type="text" name="pw" autocomplete="new-password" style="flex:1"><button type="button" class="btn small" id="uGen" title="Τυχαίος">🎲</button></div>`, true)}
@@ -150,7 +169,7 @@ function userDlg(u, m) {
     const rs = $('[name="role"]', b), um = $("#uMods", b);
     const syncRole = () => { if (um) um.style.display = rs.value === "admin" ? "none" : ""; }; rs.onchange = syncRole; syncRole();
     $("#uSave", b).onclick = async () => {
-      const body = { id: u.id || "", name: fv(b, "name"), role: fv(b, "role"), active: fv(b, "active") === "1", phone: fv(b, "phone"), email: fv(b, "email") };
+      const body = { id: u.id || "", name: fv(b, "name"), role: fv(b, "role"), active: fv(b, "active") === "1", phone: fv(b, "phone"), email: fv(b, "email"), full_name: fv(b, "full_name"), title: fv(b, "title") };
       const pw = $('[name="pw"]', b).value; if (pw) body.password = pw;
       if (adm) body.mods = am.checked || body.role === "admin" ? null : $$("[data-mod]", b).filter(x => x.checked).map(x => x.dataset.mod);
       try {

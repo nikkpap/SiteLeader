@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import gr.nikkpap.siteleader.BuildConfig
 import gr.nikkpap.siteleader.data.CrewLine
+import gr.nikkpap.siteleader.data.DayLogV
 import gr.nikkpap.siteleader.data.LockV
 import gr.nikkpap.siteleader.data.LogLine
 import gr.nikkpap.siteleader.data.ProjectV
@@ -350,8 +351,9 @@ fun Main(vm: MainViewModel) {
     fun go(s: Scr) { stack.add(s) }
     /** Κύριες ενότητες (κάτω μπάρα / πλαϊνό μενού): ξεκινούν «καθαρά», χωρίς ιστορικό πίσω */
     fun root(s: Scr) { stack.clear(); stack.add(s); navScope.launch { drawer.close() } }
-    fun back() { if (stack.size > 1) stack.removeAt(stack.size - 1) }
-    BackHandler(enabled = stack.size > 1 || drawer.isOpen) { if (drawer.isOpen) navScope.launch { drawer.close() } else back() }
+    vm.openWeb = { v -> go(Scr.WebS(v, "🖥")) }
+    fun back() { if (stack.size > 1) stack.removeAt(stack.size - 1) else if (stack.last() is Scr.WebS) root(Scr.Home) }
+    BackHandler(enabled = stack.size > 1 || drawer.isOpen || stack.last() is Scr.WebS) { if (drawer.isOpen) navScope.launch { drawer.close() } else back() }
 
     LaunchedEffect(vm.message) {
         val m = vm.message ?: return@LaunchedEffect
@@ -414,6 +416,9 @@ fun Main(vm: MainViewModel) {
                         Text("SiteLeader", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
                         Text(p0?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!vm.me.legacy && vm.me.display.isNotBlank())
+                            Text("👤 ${vm.me.display}" + (if (vm.me.label.isNotBlank()) " · ${vm.me.label}" else ""),
+                                maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Blue)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -466,7 +471,7 @@ fun Main(vm: MainViewModel) {
     }) {
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (top !is Scr.WebS) TopAppBar(
                 title = { TopTitle(vm, top) },
                 navigationIcon = {
                     if (stack.size > 1) IconButton(onClick = { back() }) {
@@ -485,7 +490,7 @@ fun Main(vm: MainViewModel) {
         },
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+            if (top !is Scr.WebS) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
                 bottom.forEach { s ->
                     val (ic, nm) = when (s) {
                         Scr.Home -> "🏠" to "Σήμερα"; Scr.TasksS -> "🧱" to "Εργασίες"; Scr.DiaryS -> "📓" to "Ημερολόγιο"
@@ -493,7 +498,7 @@ fun Main(vm: MainViewModel) {
                     }
                     NavigationBarItem(selected = rootOf == s, onClick = { root(s) },
                         icon = { Text(ic, fontSize = 22.sp) },
-                        label = { Text(nm, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        label = { Text(nm, fontSize = if (nm.length > 8) 10.sp else 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip) },
                         colors = NavigationBarItemDefaults.colors(selectedTextColor = Blue, indicatorColor = Blue.copy(alpha = 0.18f)))
                 }
             }
@@ -511,7 +516,7 @@ fun Main(vm: MainViewModel) {
                 is Scr.Pick -> if (p != null) PickScreen(vm, p, top.start, withChecks) { back() } else Empty("Χωρίς έργο")
                 Scr.Settings -> SettingsScreen(vm) { go(Scr.AdminS) }
                 Scr.AdminS -> AdminScreen(vm)
-                is Scr.WebS -> WebScreen(vm, top.view)
+                is Scr.WebS -> WebScreen(vm, top.view) { back() }
                 Scr.PlanS -> if (p != null) PlanScreen(vm, p) { pin ->
                     when {
                         pin.task.isNotEmpty() -> go(Scr.TaskS(pin.task))
@@ -555,7 +560,8 @@ fun TopTitle(vm: MainViewModel, top: Scr) {
     val title = when (top) {
         is Scr.UnitS -> "🧱 " + (vm.project?.units?.firstOrNull { it.id == top.id }?.name ?: "")
         is Scr.TaskS -> vm.project?.task(top.id)?.let { "${it.first.name} · ${it.second.name}" } ?: ""
-        is Scr.LogS -> "📓 Τι έγινε σήμερα"
+        is Scr.LogS -> if (vm.diaryDate == java.time.LocalDate.now().toString()) "📓 Τι έγινε σήμερα"
+            else "📓 Εγγραφή " + vm.diaryDate.split("-").reversed().take(2).joinToString("/")
         is Scr.Pick -> if (top.start) "▶ Τι ξεκινάει;" else "✔ Τι τελείωσε;"
         Scr.Settings -> "⚙ Ρυθμίσεις"
         Scr.AdminS -> "🛠 Διαχείριση"
@@ -866,26 +872,87 @@ fun TasksScreen(vm: MainViewModel, p: ProjectV, a: Actions) {
     }
 }
 
-// ════════════════════════════ 📓 ΗΜΕΡΟΛΟΓΙΟ ════════════════════════════
+// ════════════════════════════ 📓 ΗΜΕΡΟΛΟΓΙΟ (σήμερα + προηγούμενες ημέρες) ════════════════════════════
 @Composable
 fun DiaryScreen(vm: MainViewModel, p: ProjectV, a: Actions) {
+    val today = java.time.LocalDate.now()
+    var sel by remember { mutableStateOf(today) }
+    val iso = sel.toString()
+    val isToday = sel == today
+    val day = p.days.firstOrNull { it.date == iso }
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("EEEE dd/MM/yyyy", java.util.Locale("el"))
+    val known = (listOf(today.toString()) + p.days.map { it.date }).distinct()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("📅 " + java.text.SimpleDateFormat("EEEE dd/MM/yyyy", java.util.Locale("el")).format(java.util.Date()) +
-            (p.weatherToday?.let { " · $it" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        if (p.stopToday) GuideCard("⛔ Σήμερα είναι καταχωρισμένη ημέρα διακοπής.", Color(0xFFFDECEA))
-        if (vm.can("diary")) {
-            BigButton("📓 Γράψε τι έγινε σήμερα", Navy, Modifier.fillMaxWidth()) { a.log(null) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BigButton("▶ Ξεκινάει κάτι", Blue, Modifier.weight(1f)) { a.pick(true) }
-                BigButton("✔ Τελείωσε κάτι", Green, Modifier.weight(1f)) { a.pick(false) }
+        // 📅 ◀ ημέρα ▶ – και γρήγορη επιλογή από τις ημέρες με εγγραφές
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { sel = sel.minusDays(1) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("◀") }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("📅 " + sel.format(fmt), fontWeight = FontWeight.Bold, fontSize = 16.sp, textAlign = TextAlign.Center)
+                Text(if (isToday) "σήμερα" + (p.weatherToday?.let { " · $it" } ?: "") else (day?.weather ?: ""),
+                    fontSize = 12.sp, color = Grey, textAlign = TextAlign.Center)
             }
-            BigButton("⛔ Δεν δουλέψαμε σήμερα", Red, Modifier.fillMaxWidth()) { a.stop() }
-        } else GuideCard("👁 Ο ρόλος σου βλέπει το ημερολόγιο αλλά δεν γράφει σε αυτό.")
-        val pl = vm.pendingLogs()
-        if (pl.isNotEmpty()) GuideCard("⏳ Περιμένουν να σταλούν:" + pl.take(8).joinToString("") { "\n   📓 $it" }, Color(0xFFE8EAF6))
-        TodayCard(p)
+            OutlinedButton(onClick = { if (sel < today) sel = sel.plusDays(1) }, enabled = sel < today,
+                contentPadding = PaddingValues(horizontal = 12.dp)) { Text("▶") }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(known) { d ->
+                val ld = java.time.LocalDate.parse(d)
+                val dd = p.days.firstOrNull { it.date == d }
+                FilterChip(selected = d == iso, onClick = { sel = ld },
+                    label = { Text((if (ld == today) "Σήμερα" else ld.format(java.time.format.DateTimeFormatter.ofPattern("EEE dd/MM", java.util.Locale("el")))) +
+                        (if (dd?.stop == true) " ⛔" else if ((dd?.entries?.count { !it.auto } ?: 0) > 0) " · ${dd!!.entries.count { !it.auto }}" else "")) })
+            }
+        }
+        if (isToday) {
+            if (p.stopToday) GuideCard("⛔ Σήμερα είναι καταχωρισμένη ημέρα διακοπής.", Color(0xFFFDECEA))
+            if (vm.can("diary")) {
+                BigButton("📓 Γράψε τι έγινε σήμερα", Navy, Modifier.fillMaxWidth()) { vm.diaryDate = iso; a.log(null) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BigButton("▶ Ξεκινάει κάτι", Blue, Modifier.weight(1f)) { a.pick(true) }
+                    BigButton("✔ Τελείωσε κάτι", Green, Modifier.weight(1f)) { a.pick(false) }
+                }
+                BigButton("⛔ Δεν δουλέψαμε σήμερα", Red, Modifier.fillMaxWidth()) { a.stop() }
+            } else GuideCard("👁 Ο ρόλος σου βλέπει το ημερολόγιο αλλά δεν γράφει σε αυτό.")
+            val pl = vm.pendingLogs()
+            if (pl.isNotEmpty()) GuideCard("⏳ Περιμένουν να σταλούν:" + pl.take(8).joinToString("") { "\n   📓 $it" }, Color(0xFFE8EAF6))
+            TodayCard(p)
+        } else {
+            if (vm.can("diary")) BigButton("📓 Συμπλήρωσε την " + sel.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM")), Navy,
+                Modifier.fillMaxWidth()) { vm.diaryDate = iso; a.log(null) }
+            DayCard(day, sel.isBefore(today.minusDays(60)))
+            if (vm.can("reports")) OutlinedButton(onClick = { vm.openWeb?.invoke("diary") }, Modifier.fillMaxWidth()) {
+                Text("🖥 Πλήρες ημερολόγιο (διόρθωση, ώρες, φύλλο PDF)")
+            }
+        }
         Spacer(Modifier.height(30.dp))
+    }
+}
+
+@Composable
+fun DayCard(d: DayLogV?, old: Boolean) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            if (d == null) {
+                Text(if (old) "Πολύ παλιά ημέρα για το κινητό – δες την στο 🖥 Πλήρες ημερολόγιο." else "Καμία εγγραφή αυτή την ημέρα.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                return@Column
+            }
+            if (d.stop) Text("⛔ Ημέρα διακοπής" + (if (d.stopReason.isNotBlank()) ": ${d.stopReason}" else ""), color = Red, fontWeight = FontWeight.Bold)
+            val es = d.entries.filter { !it.auto }
+            if (es.isNotEmpty()) Text("📋 ${es.size} εγγραφές" + (if (d.people > 0) " · 👷 ${d.people} άτομα" else ""), fontWeight = FontWeight.Bold)
+            d.entries.forEach { l ->
+                if (l.auto) Text("${l.notes} — ${l.unit} · ${l.task}", fontSize = 13.sp)
+                else Column(Modifier.padding(vertical = 4.dp)) {
+                    Text("📓 ${l.unit} · ${l.task}" + (if (l.qty > 0) " — ${fmtQ(l.qty)}" else ""), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    val sub = listOfNotNull(l.crew.takeIf { it.isNotBlank() }?.let { "👷 $it" },
+                        l.machines.takeIf { it.isNotBlank() }?.let { "🚜 $it" },
+                        l.notes.takeIf { it.isNotBlank() }?.let { "📝 $it" },
+                        l.by.takeIf { it.isNotBlank() }?.let { "✍ $it" }).joinToString("  ·  ")
+                    if (sub.isNotBlank()) Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }
 
@@ -1052,10 +1119,10 @@ fun StepBar(step: Int) {
 
 @Composable
 fun LogScreen(vm: MainViewModel, p: ProjectV, taskId: String?, done: () -> Unit) {
-    DisposableEffect(Unit) { vm.diaryEnter(); onDispose { vm.diaryExit() } }
+    DisposableEffect(Unit) { vm.diaryEnter(); onDispose { vm.diaryExit(); vm.diaryDate = java.time.LocalDate.now().toString() } }
     vm.diaryBusy?.let { DiaryBusy(vm, it, done); return }
     val ctx = LocalContext.current
-    val all = remember(p) { p.allTasks.filter { it.second.status != "done" || it.second.end == java.time.LocalDate.now().toString() }
+    val all = remember(p) { p.allTasks.filter { it.second.status != "done" || it.second.end >= vm.diaryDate }
         .sortedBy { when (it.second.status) { "progress" -> 0; "todo" -> if (it.second.depsOpen.isEmpty()) 1 else 2; else -> 3 } } }
     var sel by remember { mutableStateOf(p.allTasks.firstOrNull { it.second.id == taskId }) }
     var step by remember { mutableIntStateOf(if (sel != null) 2 else 1) }
@@ -1265,7 +1332,9 @@ fun LogScreen(vm: MainViewModel, p: ProjectV, taskId: String?, done: () -> Unit)
                 else -> {
                     val blocked = finished && t != null && t.checklist.any { !it.done }
                     BigButton("💾 Αποθήκευση", Green, Modifier.weight(2f), enabled = t != null && !blocked) {
-                        val same = p.todayLog.firstOrNull { !it.auto && it.taskId == t?.id }
+                        val dayLog = if (vm.diaryDate == java.time.LocalDate.now().toString()) p.todayLog
+                            else p.days.firstOrNull { it.date == vm.diaryDate }?.entries ?: emptyList()
+                        val same = dayLog.firstOrNull { !it.auto && it.taskId == t?.id }
                         if (same != null) dup = same else save(null)
                     }
                 }
@@ -1506,7 +1575,8 @@ fun SettingsScreen(vm: MainViewModel, openAdmin: () -> Unit = {}) {
                 }) { Text("🖥 Άνοιγμα ελέγχου server") }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
+        if (!vm.me.legacy && vm.me.name.isNotBlank()) ProfileCard(vm)
+        else Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("👷 Το όνομά σου", fontWeight = FontWeight.Bold)
                 OutlinedTextField(dev, { dev = it; vm.prefs.device = it }, Modifier.fillMaxWidth(), singleLine = true,

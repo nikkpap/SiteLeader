@@ -378,9 +378,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return a
     }
 
+    /** 📓 ημέρα για την οποία γράφουμε (σήμερα ή προηγούμενη ημέρα από το ημερολόγιο) */
+    var diaryDate by mutableStateOf(LocalDate.now().toString())
+    /** 🖥 άνοιγμα οθόνης του web μέσα στην εφαρμογή (το ορίζει η πλοήγηση) */
+    var openWeb: ((String) -> Unit)? = null
+
     fun log(task: TaskV, qty: Double, pct: Int?, lines: List<CrewLine>, machines: String, notes: String, done: Boolean) {
         val id = UUID.randomUUID().toString().take(12)
-        val e = JSONObject().put("id", id).put("date", LocalDate.now().toString()).put("task", task.id)
+        val e = JSONObject().put("id", id).put("date", diaryDate.ifBlank { LocalDate.now().toString() }).put("task", task.id)
             .put("qty", qty).put("pct", pct ?: -1).put("crew", lines.firstOrNull()?.sub ?: "")
             .put("workers", lines.sumOf { it.n }).put("crew_lines", crewJson(lines))
             .put("machines", machines).put("notes", notes)
